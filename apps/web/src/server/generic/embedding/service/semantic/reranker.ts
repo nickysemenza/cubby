@@ -21,6 +21,8 @@ import type { Database } from "~/server/db";
 import { createLogger } from "~/server/observability/log";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
+import { unwrapWorkersAiResult } from "./embeddings";
+
 const log = createLogger("search-rerank");
 
 // `DEFAULT_RERANKER_MODEL` accepts up to 512 tokens across (query + context).
@@ -91,15 +93,7 @@ function clipText(text: string, maxChars: number): string {
 }
 
 function parseRerankResponse(json: unknown, contextCount: number): RerankHit[] {
-  const inner =
-    json &&
-    typeof json === "object" &&
-    "result" in json &&
-    json.result &&
-    typeof json.result === "object"
-      ? json.result
-      : json;
-  const parsed = rerankPayloadSchema.parse(inner);
+  const parsed = rerankPayloadSchema.parse(unwrapWorkersAiResult(json));
   return parsed.response
     .filter((entry) => entry.id < contextCount)
     .map((entry) => ({ index: entry.id, score: entry.score }))

@@ -99,11 +99,6 @@ export async function reparseRecipeLine(
       "CONSTRAINT_VIOLATION",
       "This line has no source line to re-parse",
     );
-  if (line.ingredient === null && line.recipe === null)
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "This line has no ingredient or sub-recipe target to re-parse",
-    );
 
   const [fresh] = await parseIngredientLinesHybrid([line.rawLine], {
     ai: {
@@ -146,8 +141,7 @@ export async function reparseRecipeLine(
   }
   const primaryName = primaryItem.name;
   const freshCanonical = (
-    primaryItem?.canonical_name ||
-    wasm.canonicalize_ingredient_name(primaryName)
+    primaryItem.canonical_name || wasm.canonicalize_ingredient_name(primaryName)
   ).toLowerCase();
 
   const drift = computeParseDrift(
@@ -186,7 +180,7 @@ export async function reparseRecipeLine(
   if (isSubRecipeLine) {
     const lookupKeys = [
       ...new Set(
-        [primaryItem?.canonical_name, primaryName, line.recipe.name]
+        [primaryItem.canonical_name, primaryName, line.recipe.name]
           .map((s) => s?.trim())
           .filter((s): s is string => Boolean(s)),
       ),
@@ -235,7 +229,7 @@ export async function reparseRecipeLine(
     parserVersion: fresh.parser_version,
     optional: fresh.optional ?? false,
     usage: fresh.usage,
-    form: primaryItem?.form ?? null,
+    form: primaryItem.form ?? null,
     densityQualifier: fresh.density_qualifier ?? null,
     itemsRelation: fresh.items_relation,
     quantity: freshQuantity,

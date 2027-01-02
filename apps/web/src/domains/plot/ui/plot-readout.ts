@@ -4,29 +4,9 @@ import type {
   PlotUnit,
 } from "@cubby/schemas/plot";
 
-type PlotBucketQuality =
-  | "observed"
-  | "missing"
-  | "partial"
-  | "estimated"
-  | "projected";
-
-interface PlotSeriesExclusion {
-  reason: string;
-  count: number;
-}
-
-/**
- * Forward-compatible per-bucket metadata contract defined in `coordination.md`.
- * Absent arrays mean unknown; callers must never synthesize per-bucket counts
- * from whole-window totals.
- */
-interface PlotSeriesBucketMetaExt {
-  sampleCounts?: readonly number[];
-  eligibleCounts?: readonly number[];
-  exclusions?: readonly PlotSeriesExclusion[];
-  quality?: readonly PlotBucketQuality[];
-}
+type PlotSeriesMeta = NonNullable<PlotSeriesOut["meta"]>;
+type PlotBucketQuality = NonNullable<PlotSeriesMeta["quality"]>[number];
+type PlotSeriesExclusion = NonNullable<PlotSeriesMeta["exclusions"]>[number];
 
 interface PlotBucketMetadata {
   sampleCount: number | null;
@@ -40,7 +20,7 @@ export function readSeriesBucketMeta(
   series: Pick<PlotSeriesOut, "meta">,
   bucketIndex: number,
 ): PlotBucketMetadata {
-  const ext: PlotSeriesBucketMetaExt | undefined = series.meta;
+  const ext = series.meta;
   if (!ext) {
     return {
       sampleCount: null,
@@ -85,23 +65,13 @@ export interface PlotReadoutSource {
   compareValues: readonly (number | null)[] | null;
 }
 
-function sumAt(series: readonly PlotSeriesOut[], index: number): number | null {
-  let sum: number | null = null;
-  for (const s of series) {
-    const value = s.values[index];
-    if (value == null || !Number.isFinite(value)) continue;
-    sum = (sum ?? 0) + value;
-  }
-  return sum;
-}
-
-function sumCompareAt(
-  series: readonly PlotSeriesOut[],
-  index: number,
+export function sumSeriesAt<T>(
+  series: readonly T[],
+  pick: (s: T) => number | null | undefined,
 ): number | null {
   let sum: number | null = null;
   for (const s of series) {
-    const value = s.compareValues?.[index];
+    const value = pick(s);
     if (value == null || !Number.isFinite(value)) continue;
     sum = (sum ?? 0) + value;
   }
@@ -200,9 +170,13 @@ export function resolvePlotReadout({
         data.compare === "none"
           ? null
           : sumTotals(summed, (s) => s.compareTotal, hasNegated),
-      values: data.buckets.map((_, index) => sumAt(summed, index)),
+      values: data.buckets.map((_, index) =>
+        sumSeriesAt(summed, (s) => s.values[index]),
+      ),
       compareValues: hasCompare
-        ? data.buckets.map((_, index) => sumCompareAt(summed, index))
+        ? data.buckets.map((_, index) =>
+            sumSeriesAt(summed, (s) => s.compareValues?.[index]),
+          )
         : null,
     };
   }

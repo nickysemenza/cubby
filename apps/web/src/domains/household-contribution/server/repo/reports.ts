@@ -171,6 +171,25 @@ async function loadExpenseFacts(
   return result.rows;
 }
 
+function assertDateWindow(since: string | undefined, asOf: string): void {
+  if (since && since > asOf) {
+    throw createAppError(
+      "INVALID_INPUT",
+      "Start date must be on or before as-of date.",
+    );
+  }
+}
+
+function unpricedExpenseGaps(facts: readonly ExpenseFact[]): Gap[] {
+  return facts
+    .filter((row) => row.costCents === null && !row.unpricedAccountedFor)
+    .map((row) => ({
+      code: "unpriced_expense",
+      targetIds: [parseShortcodeFor("expense", row.shortcode)],
+      date: row.date ?? undefined,
+    }));
+}
+
 /**
  * Turn allocation rows into user-facing gaps.
  *
@@ -436,12 +455,7 @@ export async function householdContributionLedger(
 ): Promise<HouseholdContributionLedgerOut> {
   const since = input.since;
   const asOf = input.asOf ?? householdLocalDate();
-  if (since && since > asOf) {
-    throw createAppError(
-      "INVALID_INPUT",
-      "Start date must be on or before as-of date.",
-    );
-  }
+  assertDateWindow(since, asOf);
   const scope = {
     since,
     asOf,
@@ -593,16 +607,9 @@ export async function householdContributionLedger(
       (row) => row.initiallyOutlaid + row.sent - row.received - row.consumed,
     ),
   );
-  const unpricedGaps: Gap[] = expenseFacts
-    .filter((row) => row.costCents === null && !row.unpricedAccountedFor)
-    .map((row) => ({
-      code: "unpriced_expense",
-      targetIds: [parseShortcodeFor("expense", row.shortcode)],
-      date: row.date ?? undefined,
-    }));
   const allGaps = newestGapsFirst([
     ...attributionGaps(allocations, factDates(expenseFacts)),
-    ...unpricedGaps,
+    ...unpricedExpenseGaps(expenseFacts),
     ...transferGaps,
   ]);
   const gapLimit = 200;
@@ -704,13 +711,7 @@ export async function projectContribution(
   );
   const gaps: Gap[] = newestGapsFirst([
     ...attributionGaps(allocations, factDates(facts)),
-    ...facts
-      .filter((row) => row.costCents === null && !row.unpricedAccountedFor)
-      .map((row) => ({
-        code: "unpriced_expense" as const,
-        targetIds: [parseShortcodeFor("expense", row.shortcode)],
-        date: row.date ?? undefined,
-      })),
+    ...unpricedExpenseGaps(facts),
   ]);
   // Same cap the household ledger applies so a large project page cannot ship
   // thousands of unaggregated gap rows.
@@ -853,12 +854,7 @@ export async function householdContributionTermEvidence(
 ): Promise<HouseholdContributionTermEvidenceOut> {
   const since = input.since;
   const asOf = input.asOf ?? householdLocalDate();
-  if (since && since > asOf) {
-    throw createAppError(
-      "INVALID_INPUT",
-      "Start date must be on or before as-of date.",
-    );
-  }
+  assertDateWindow(since, asOf);
   const limit = input.limit ?? 200;
   const offset = input.offset ?? 0;
 

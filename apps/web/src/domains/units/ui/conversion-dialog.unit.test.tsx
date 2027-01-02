@@ -292,18 +292,10 @@ it("shows averaged prices for products passed through UnitMappingDisplay", () =>
   );
   fireEvent.click(screen.getByRole("button", { name: "Convert" }));
   const dialog = screen.getByRole("dialog");
-  const enter = (value: string, unit: string) => {
-    const amountValue = within(dialog).getByLabelText("Amount Value");
-    fireEvent.change(amountValue, { target: { value } });
-    fireEvent.blur(amountValue);
-    fireEvent.change(within(dialog).getByLabelText("Amount Unit"), {
-      target: { value: unit },
-    });
-    return within(dialog).getByRole("heading", { name: "Conversion Results" })
-      .parentElement!;
-  };
-  expect(within(enter("120", "g")).getByText("$4")).toBeTruthy();
-  expect(within(enter("4", "dollar")).getByText("120 g")).toBeTruthy();
+  expect(within(openAndEnter(dialog, "120", "g")).getByText("$4")).toBeTruthy();
+  expect(
+    within(openAndEnter(dialog, "4", "dollar")).getByText("120 g"),
+  ).toBeTruthy();
 });
 
 const openAndEnter = (

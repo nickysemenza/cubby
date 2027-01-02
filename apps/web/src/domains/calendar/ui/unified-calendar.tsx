@@ -163,9 +163,10 @@ import {
 import { CalendarSchedule } from "./calendar-schedule";
 import {
   type CalendarRecordRef,
+  type CalendarYearLayout,
   formatCalendarRecord,
+  yearLayouts,
 } from "./calendar-search";
-import { type CalendarYearLayout, yearLayouts } from "./calendar-search";
 import { defaultEventOrder } from "./event-calendar/event-calendar-lib";
 import { useCalendarDayRefresh } from "./use-calendar-day-refresh";
 

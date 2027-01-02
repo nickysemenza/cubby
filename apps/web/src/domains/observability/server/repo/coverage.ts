@@ -16,6 +16,30 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { reportRow, reportRows } from "./query";
 const shape = sourcesOverviewData.shape;
 const coverageState = shape.coverageCalendar.element.shape.mailState.enum;
+
+function mailStateCaseSql(
+  countExpr: ReturnType<typeof sql>,
+  partyFilter = sql``,
+) {
+  return sql`CASE
+      WHEN EXISTS(SELECT FROM mail_search ms WHERE ${partyFilter}ms.hits>0 AND ms.lo>=m.lo AND ms.hi<=m.hi) THEN ${coverageState.searched_with_hits}
+      WHEN coalesce(${countExpr},0)>0 THEN ${coverageState.observed_only}
+      WHEN (SELECT range_agg(tstzrange(ms.lo,ms.hi)) FROM mail_search ms WHERE ${partyFilter}ms.hits=0 AND ms.lo<m.hi AND ms.hi>m.lo) @> tstzrange(m.lo,m.hi) THEN ${coverageState.completed_empty}
+      ELSE ${coverageState.unknown}
+    END AS "mailState"`;
+}
+
+function shopStateCaseSql(
+  countExpr: ReturnType<typeof sql>,
+  partyFilter = sql``,
+) {
+  return sql`CASE
+      WHEN EXISTS(SELECT FROM "ShopSyncWindowReceipt" w WHERE ${partyFilter}w."windowFrom"<m.hi AND w."windowTo">m.lo AND w."nativeOrders"+w."emailOrders">0 AND w."windowFrom">=m.lo AND w."windowTo"<=m.hi) THEN ${coverageState.searched_with_hits}
+      WHEN coalesce(${countExpr},0)>0 THEN ${coverageState.observed_only}
+      WHEN (SELECT range_agg(tstzrange(w."windowFrom",w."windowTo")) FROM "ShopSyncWindowReceipt" w WHERE ${partyFilter}w."windowFrom"<m.hi AND w."windowTo">m.lo AND w."nativeOrders"+w."emailOrders"=0) @> tstzrange(m.lo,m.hi) THEN ${coverageState.completed_empty}
+      ELSE ${coverageState.unknown}
+    END AS "shopState"`;
+}
 function attachmentSearchSql() {
   return sql`WITH images AS (
     SELECT *, "contentType"=${PDF_CONTENT_TYPE} AS pdf,
@@ -90,7 +114,8 @@ export function readCoverageCalendar(db: Database) {
  ), members AS (
   SELECT lp.id, lp.shortcode
   FROM "LedgerParty" lp
-  WHERE lp.id IN (
+  WHERE ${notDeleted("lp")}
+    AND lp.id IN (
     SELECT "ledgerPartyId" FROM email_month_member
     UNION
     SELECT "ledgerPartyId" FROM shop_month_member
@@ -109,29 +134,15 @@ export function readCoverageCalendar(db: Database) {
   SELECT m.month, p.shortcode AS "ledgerPartyId",
     coalesce(em.n,0) AS "emailCount",
     coalesce(sm.n,0) AS "shopOrderCount",
-    CASE
-      WHEN EXISTS(SELECT FROM mail_search ms WHERE ms."ledgerPartyId"=p.id AND ms.hits>0 AND ms.lo>=m.lo AND ms.hi<=m.hi) THEN ${coverageState.searched_with_hits}
-      WHEN coalesce(em.n,0)>0 THEN ${coverageState.observed_only}
-      WHEN (SELECT range_agg(tstzrange(ms.lo,ms.hi)) FROM mail_search ms WHERE ms."ledgerPartyId"=p.id AND ms.hits=0 AND ms.lo<m.hi AND ms.hi>m.lo) @> tstzrange(m.lo,m.hi) THEN ${coverageState.completed_empty}
-      ELSE ${coverageState.unknown}
-    END AS "mailState",
-    CASE
-      WHEN EXISTS(SELECT FROM "ShopSyncWindowReceipt" w WHERE w."ledgerPartyId"=p.id AND w."windowFrom"<m.hi AND w."windowTo">m.lo AND w."nativeOrders"+w."emailOrders">0 AND w."windowFrom">=m.lo AND w."windowTo"<=m.hi) THEN ${coverageState.searched_with_hits}
-      WHEN coalesce(sm.n,0)>0 THEN ${coverageState.observed_only}
-      WHEN (SELECT range_agg(tstzrange(w."windowFrom",w."windowTo")) FROM "ShopSyncWindowReceipt" w WHERE w."ledgerPartyId"=p.id AND w."windowFrom"<m.hi AND w."windowTo">m.lo AND w."nativeOrders"+w."emailOrders"=0) @> tstzrange(m.lo,m.hi) THEN ${coverageState.completed_empty}
-      ELSE ${coverageState.unknown}
-    END AS "shopState"
+    ${mailStateCaseSql(sql`em.n`, sql`ms."ledgerPartyId"=p.id AND `)},
+    ${shopStateCaseSql(sql`sm.n`, sql`w."ledgerPartyId"=p.id AND `)}
   FROM months m
   CROSS JOIN members p
   LEFT JOIN email_month_member em ON em.month=m.month AND em."ledgerPartyId"=p.id
   LEFT JOIN shop_month_member sm ON sm.month=m.month AND sm."ledgerPartyId"=p.id
  ) SELECT to_char(m.month,'YYYY-MM') AS month, coalesce(e.n,0) AS "emailCount",coalesce(s.n,0) AS "shopOrderCount",
- CASE WHEN EXISTS(SELECT FROM mail_search WHERE hits>0 AND lo>=m.lo AND hi<=m.hi) THEN ${coverageState.searched_with_hits}
- WHEN coalesce(e.n,0)>0 THEN ${coverageState.observed_only}
- WHEN (SELECT range_agg(tstzrange(lo,hi)) FROM mail_search WHERE hits=0 AND lo<m.hi AND hi>m.lo) @> tstzrange(m.lo,m.hi) THEN ${coverageState.completed_empty} ELSE ${coverageState.unknown} END AS "mailState",
- CASE WHEN EXISTS(SELECT FROM "ShopSyncWindowReceipt" w WHERE w."windowFrom"<m.hi AND w."windowTo">m.lo AND w."nativeOrders"+w."emailOrders">0 AND w."windowFrom">=m.lo AND w."windowTo"<=m.hi) THEN ${coverageState.searched_with_hits}
- WHEN coalesce(s.n,0)>0 THEN ${coverageState.observed_only}
- WHEN (SELECT range_agg(tstzrange("windowFrom","windowTo")) FROM "ShopSyncWindowReceipt" WHERE "windowFrom"<m.hi AND "windowTo">m.lo AND "nativeOrders"+"emailOrders"=0) @> tstzrange(m.lo,m.hi) THEN ${coverageState.completed_empty} ELSE ${coverageState.unknown} END AS "shopState",
+ ${mailStateCaseSql(sql`e.n`)},
+ ${shopStateCaseSql(sql`s.n`)},
  coalesce((
   SELECT jsonb_agg(
     jsonb_build_object(

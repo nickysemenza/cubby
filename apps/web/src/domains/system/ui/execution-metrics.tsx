@@ -1,4 +1,8 @@
 import type { ExecutionMetrics } from "@cubby/schemas/ai";
+import {
+  QUIET_HOURS_END,
+  QUIET_HOURS_START,
+} from "@cubby/schemas/values/client-constants";
 import { useQuery } from "@tanstack/react-query";
 import type { EChartsCoreOption } from "echarts/core";
 import { useMemo } from "react";
@@ -47,7 +51,7 @@ const NUM_HEAD = "text-right";
 
 /** 23:00–07:00 Pacific: routine work holds, so a wake here is unexpected. */
 const isQuietHour = (pacificHour: number) =>
-  pacificHour >= 23 || pacificHour < 7;
+  pacificHour >= QUIET_HOURS_START || pacificHour < QUIET_HOURS_END;
 
 const sum = (values: readonly number[]) =>
   values.reduce((total, value) => total + value, 0);

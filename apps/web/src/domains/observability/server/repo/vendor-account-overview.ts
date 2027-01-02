@@ -31,6 +31,10 @@ import {
 } from "@cubby/schemas/values/work-goals";
 import { and, eq, sql } from "drizzle-orm";
 
+import {
+  IMPORT_ORDER_EMAIL_UNLINKED_SQL,
+  UNLINKED_EMAIL_STATES,
+} from "~/domains/email/server/repo/import-order-email-sql";
 import { loadGmailCursor } from "~/domains/purchase-import/server/repo/gmail/persistence";
 import {
   loadMailImportBucketContext,
@@ -63,10 +67,6 @@ import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { waitingQualitySql } from "~/server/generic/data-quality/repo/exception-reasons";
 import { isDirectMember } from "~/server/lib/member-actor";
 
-import {
-  IMPORT_ORDER_EMAIL_UNLINKED_SQL,
-  UNLINKED_EMAIL_STATES,
-} from "./import-order-email-progress";
 import {
   describeOverviewRun,
   GOAL_META,
@@ -126,18 +126,10 @@ const accountGoal = (
   ...params,
 });
 
-/**
- * Live, on-demand cross-goal overview for a single `VendorAccount` (outside the
- * night-snapshot guarantee). Restricted views (other members and delegated
- * agents) get no private mail, Chrome details, or private Runs.
- */
-export async function readVendorAccountOverview(
-  db: Database,
-  viewer: ActorContext,
+async function loadVendorAccountIdentity(
+  q: ReturnType<typeof repositoryQueries>,
   accountCode: VendorAccountShortcode,
-  now: Date = new Date(),
-): Promise<VendorAccountOverview> {
-  const q = repositoryQueries(db);
+): Promise<AccountIdentityRow> {
   const [accountRow] = await q
     .select({
       id: vendorAccount.id,
@@ -177,53 +169,36 @@ export async function readVendorAccountOverview(
       message: `VendorAccount ${accountCode} was not found.`,
     });
   }
-
-  const identity: AccountIdentityRow = {
+  return {
     ...accountRow,
     browserDomains: accountRow.browserDomains ?? [],
     orderEmailSenders: accountRow.orderEmailSenders ?? [],
   };
-  const isOwner =
-    isDirectMember(viewer) &&
-    identity.ownerUserId !== null &&
-    identity.ownerUserId === viewer.userId;
+}
 
-  const { queries: discoveryQueries } = await loadVerifiedVendorMailTargets(
-    db,
-    {
-      id: identity.vendorId,
-      shortcode: identity.vendorShortcode,
-      website: identity.website,
-      orderEmailSenders: identity.orderEmailSenders,
-    },
-  );
+async function loadSharedBrandCount(
+  q: ReturnType<typeof repositoryQueries>,
+  identity: AccountIdentityRow,
+  allSenders: readonly string[],
+) {
+  if (!allSenders.length) return 1;
+  const count =
+    (
+      await q.execute<{ count: number }>(sql`
+        SELECT count(*)::int AS count FROM "Vendor" v
+        WHERE ${notDeleted("v")} AND (
+          v.id = ${identity.vendorId}::uuid
+          OR EXISTS (SELECT 1 FROM unnest(v."orderEmailSenders") s WHERE lower(btrim(s)) = ANY(${textArrayParam(allSenders)}))
+        )
+      `)
+    ).rows[0]?.count ?? 1;
+  return Math.max(1, count);
+}
 
-  const allSenders = [
-    ...new Set(
-      identity.orderEmailSenders
-        .map((s) => s.trim().toLowerCase())
-        .filter(Boolean),
-    ),
-  ];
-  const sharedBrandCount = allSenders.length
-    ? Math.max(
-        1,
-        (
-          await q.execute<{ count: number }>(sql`
-            SELECT count(*)::int AS count FROM "Vendor" v
-            WHERE ${notDeleted("v")} AND (
-              v.id = ${identity.vendorId}::uuid
-              OR EXISTS (SELECT 1 FROM unnest(v."orderEmailSenders") s WHERE lower(btrim(s)) = ANY(${textArrayParam(allSenders)}))
-            )
-          `)
-        ).rows[0]?.count ?? 1,
-      )
-    : 1;
-  const mailCountsShared = sharedBrandCount > 1;
-  const sharedBrandNote = mailCountsShared
-    ? `${sharedBrandCount} brands share order email senders with ${identity.vendorName}. Mail counts below include emails from those brands too.`
-    : null;
-
+async function loadAccountPurchaseProgress(
+  q: ReturnType<typeof repositoryQueries>,
+  identity: AccountIdentityRow,
+) {
   const purchaseRulesVersion = storedEntryFor("purchase").rulesVersion;
   const purchaseStats = (
     await q.execute<{
@@ -250,7 +225,7 @@ export async function readVendorAccountOverview(
     unassessedCount: 0,
     missingAccountForVendorCount: 0,
   };
-  const purchaseDetailParts = [
+  const detailParts = [
     ...(purchaseStats.unassessedCount > 0
       ? [`${purchaseStats.unassessedCount} unassessed`]
       : []),
@@ -268,13 +243,15 @@ export async function readVendorAccountOverview(
     ),
     purchaseStats.checkedItemizationCount,
     "purchases itemized",
-    {
-      detail: purchaseDetailParts.length
-        ? purchaseDetailParts.join(" · ")
-        : null,
-    },
+    { detail: detailParts.length ? detailParts.join(" · ") : null },
   );
+  return { purchaseStats, purchaseProgress };
+}
 
+async function loadAccountPaymentProgress(
+  q: ReturnType<typeof repositoryQueries>,
+  identity: AccountIdentityRow,
+) {
   const merchantKey = statementMerchantKey(identity.vendorName);
   const compactMerchantKey = compactStatementMerchantKey(identity.vendorName);
   const chargeRows = (
@@ -320,7 +297,13 @@ export async function readVendorAccountOverview(
           : "No unmatched charges",
     },
   );
+  return { paymentStats, paymentsProgress };
+}
 
+async function loadAccountProductProgress(
+  q: ReturnType<typeof repositoryQueries>,
+  identity: AccountIdentityRow,
+) {
   const productRulesVersion = storedEntryFor("product").rulesVersion;
   const productStats = (
     await q.execute<{
@@ -367,9 +350,9 @@ export async function readVendorAccountOverview(
     productStats.waitingEvidenceCount > 0 ||
     productStats.unassessedCount > 0 ||
     productStats.completeCount < productStats.totalCount;
-  const productDetailParts = productsIncomplete
+  const detailParts = productsIncomplete
     ? [
-        `${productStats.researchGapCount} research gap${productStats.researchGapCount === 1 ? "" : "s"}`,
+        countLabel(productStats.researchGapCount, "research gap"),
         `${productStats.waitingEvidenceCount} waiting for evidence`,
         ...(productStats.unassessedCount > 0
           ? [`${productStats.unassessedCount} unassessed`]
@@ -383,23 +366,78 @@ export async function readVendorAccountOverview(
     productStats.completeCount,
     productStats.totalCount,
     "products complete",
+    { detail: detailParts.length ? detailParts.join(" · ") : null },
+  );
+  return { productStats, productsProgress, productsIncomplete };
+}
+
+/**
+ * Live, on-demand cross-goal overview for a single `VendorAccount` (outside the
+ * night-snapshot guarantee). Restricted views (other members and delegated
+ * agents) get no private mail, Chrome details, or private Runs.
+ */
+export async function readVendorAccountOverview(
+  db: Database,
+  viewer: ActorContext,
+  accountCode: VendorAccountShortcode,
+  now: Date = new Date(),
+): Promise<VendorAccountOverview> {
+  const q = repositoryQueries(db);
+  const identity = await loadVendorAccountIdentity(q, accountCode);
+  const isOwner =
+    isDirectMember(viewer) &&
+    identity.ownerUserId !== null &&
+    identity.ownerUserId === viewer.userId;
+
+  const { queries: discoveryQueries } = await loadVerifiedVendorMailTargets(
+    db,
     {
-      detail: productDetailParts.length ? productDetailParts.join(" · ") : null,
+      id: identity.vendorId,
+      shortcode: identity.vendorShortcode,
+      website: identity.website,
+      orderEmailSenders: identity.orderEmailSenders,
     },
   );
 
-  const { mail, mailBuckets, chromeStatus, runs } = isOwner
-    ? await readOwnerPrivateDetails(
-        db,
-        viewer,
-        identity,
-        allSenders,
-        discoveryQueries,
-        mailCountsShared,
-        sharedBrandCount,
-        now,
-      )
-    : { mail: null, mailBuckets: null, chromeStatus: null, runs: [] };
+  const allSenders = [
+    ...new Set(
+      identity.orderEmailSenders
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean),
+    ),
+  ];
+  const sharedBrandCount = await loadSharedBrandCount(q, identity, allSenders);
+  const mailCountsShared = sharedBrandCount > 1;
+  const sharedBrandNote = mailCountsShared
+    ? `${sharedBrandCount} brands share order email senders with ${identity.vendorName}. Mail counts below include emails from those brands too.`
+    : null;
+
+  const { purchaseStats, purchaseProgress } = await loadAccountPurchaseProgress(
+    q,
+    identity,
+  );
+  const { paymentStats, paymentsProgress } = await loadAccountPaymentProgress(
+    q,
+    identity,
+  );
+  const { productStats, productsProgress, productsIncomplete } =
+    await loadAccountProductProgress(q, identity);
+
+  const ownerUserId = isDirectMember(viewer) ? identity.ownerUserId : null;
+  const { mail, mailBuckets, chromeStatus, runs } =
+    ownerUserId !== null && ownerUserId === viewer.userId
+      ? await readOwnerPrivateDetails(
+          db,
+          viewer,
+          identity,
+          ownerUserId,
+          allSenders,
+          discoveryQueries,
+          mailCountsShared,
+          sharedBrandCount,
+          now,
+        )
+      : { mail: null, mailBuckets: null, chromeStatus: null, runs: [] };
 
   const goals = buildVendorAccountGoals({
     mail,
@@ -539,7 +577,7 @@ function buildVendorAccountGoals(params: {
         purchaseStats.needsItemizationCount > 0
           ? `${purchaseStats.needsItemizationCount} of ${purchaseStats.checkedItemizationCount} checked purchases still need line items${purchaseStats.unassessedCount > 0 ? ` (${purchaseStats.unassessedCount} unassessed)` : ""}.`
           : purchaseStats.unassessedCount > 0
-            ? `${purchaseStats.unassessedCount} purchase${purchaseStats.unassessedCount === 1 ? "" : "s"} on this account ${purchaseStats.unassessedCount === 1 ? "has" : "have"} not been assessed yet.`
+            ? `${countLabel(purchaseStats.unassessedCount, "purchase")} on this account ${purchaseStats.unassessedCount === 1 ? "has" : "have"} not been assessed yet.`
             : "No checked purchases on this account need line items.",
       blocker: purchaseBlocker,
     }),
@@ -549,7 +587,7 @@ function buildVendorAccountGoals(params: {
       stateLabel: goalStateLabel(paymentState, { waiting: "Unmatched" }),
       reason:
         paymentStats.unmatchedChargeCount > 0
-          ? `${paymentStats.unmatchedChargeCount} bank charge${paymentStats.unmatchedChargeCount === 1 ? "" : "s"} without a linked order.`
+          ? `${countLabel(paymentStats.unmatchedChargeCount, "bank charge")} without a linked order.`
           : "No unmatched bank charges for this merchant.",
     }),
     accountGoal("research_products", {
@@ -561,8 +599,8 @@ function buildVendorAccountGoals(params: {
       }),
       reason: productsIncomplete
         ? onlyUnassessedProducts
-          ? `${productStats.unassessedCount} product${productStats.unassessedCount === 1 ? "" : "s"} bought on this account ${productStats.unassessedCount === 1 ? "has" : "have"} not been assessed yet.`
-          : `${productStats.researchGapCount} research gap${productStats.researchGapCount === 1 ? "" : "s"}, ${productStats.waitingEvidenceCount} waiting for evidence${productStats.unassessedCount > 0 ? `, ${productStats.unassessedCount} unassessed` : ""}, ${Math.max(0, productStats.totalCount - productStats.completeCount)} incomplete.`
+          ? `${countLabel(productStats.unassessedCount, "product")} bought on this account ${productStats.unassessedCount === 1 ? "has" : "have"} not been assessed yet.`
+          : `${countLabel(productStats.researchGapCount, "research gap")}, ${productStats.waitingEvidenceCount} waiting for evidence${productStats.unassessedCount > 0 ? `, ${productStats.unassessedCount} unassessed` : ""}, ${Math.max(0, productStats.totalCount - productStats.completeCount)} incomplete.`
         : "All products bought on this account are complete.",
       blocker: productBlocker,
       countsShared: productStats.countsShared,
@@ -640,7 +678,7 @@ function buildAccountMailGoals(
       stateLabel: goalStateLabel(sortState),
       reason:
         mail.undecidedCount > 0
-          ? `${mail.undecidedCount} saved email${mail.undecidedCount === 1 ? "" : "s"} awaiting classification.`
+          ? `${countLabel(mail.undecidedCount, "saved email")} awaiting classification.`
           : "No undecided saved emails for this store.",
       countsShared: mail.shared,
     }),
@@ -652,7 +690,7 @@ function buildAccountMailGoals(
           : "unlinked order emails",
         {
           shared: mail.shared,
-          detail: `${mail.linkedOrderCount} linked order${mail.linkedOrderCount === 1 ? "" : "s"}${mail.shared ? " · shared across sibling brands" : ""}`,
+          detail: `${countLabel(mail.linkedOrderCount, "linked order")}${mail.shared ? " · shared across sibling brands" : ""}`,
         },
       ),
       state: importState,
@@ -663,10 +701,18 @@ function buildAccountMailGoals(
   ];
 }
 
+function unattributedSenderFallbackSql(
+  tableAlias: string,
+  senders: readonly string[],
+) {
+  return sql`(${sql.raw(tableAlias)}."attributedVendorId" IS NULL AND ${senderAddressSql(sql`${sql.raw(tableAlias)}.sender`)} = ANY(${textArrayParam([...senders])}))`;
+}
+
 async function readOwnerPrivateDetails(
   db: Database,
   viewer: ActorContext,
   identity: AccountIdentityRow,
+  ownerUserId: string,
   allSenders: string[],
   discoveryQueries: Awaited<
     ReturnType<typeof loadVerifiedVendorMailTargets>
@@ -683,17 +729,15 @@ async function readOwnerPrivateDetails(
   const q = repositoryQueries(db);
   const mailSettings = await readMailImportSettings(db);
   const historicalSearchEnabled = mailSettings.historyEnabledAt !== null;
-  const mailboxes = identity.ownerUserId
-    ? await q
-        .select({ mailboxId: authAccount.accountId })
-        .from(authAccount)
-        .where(
-          and(
-            eq(authAccount.userId, identity.ownerUserId),
-            eq(authAccount.providerId, "google"),
-          ),
-        )
-    : [];
+  const mailboxes = await q
+    .select({ mailboxId: authAccount.accountId })
+    .from(authAccount)
+    .where(
+      and(
+        eq(authAccount.userId, ownerUserId),
+        eq(authAccount.providerId, "google"),
+      ),
+    );
 
   let searchesDone = 0;
   let searchesTotal = 0;
@@ -708,10 +752,9 @@ async function readOwnerPrivateDetails(
   }
 
   // Explicit attribution wins over shared senders; sender fallback only when attributedVendorId IS NULL.
-  const fallbackSenders = allSenders;
   const unattributedSenderFilter =
-    fallbackSenders.length > 0
-      ? sql`("Email"."attributedVendorId" IS NULL AND ${senderAddressSql(sql`"Email".sender`)} = ANY(${textArrayParam(fallbackSenders)}))`
+    allSenders.length > 0
+      ? unattributedSenderFallbackSql('"Email"', allSenders)
       : sql`false`;
 
   const bucketContext = await loadMailImportBucketContext(
@@ -856,7 +899,7 @@ async function readOwnerPrivateDetails(
       ledgerPartyId: identity.ledgerPartyId,
       viewerUserId: viewer.userId,
       mailCutoff,
-      fallbackSenders,
+      fallbackSenders: allSenders,
     }),
   );
 
@@ -903,7 +946,7 @@ export function buildVendorAccountRunsSql(params: {
   const limit = params.limit ?? RECENT_ACCOUNT_RUN_LIMIT;
   const emMatchSql =
     params.fallbackSenders.length > 0
-      ? sql`(em."attributedVendorId" = ${params.vendorId}::uuid OR (em."attributedVendorId" IS NULL AND ${senderAddressSql(sql`em.sender`)} = ANY(${textArrayParam([...params.fallbackSenders])})))`
+      ? sql`(em."attributedVendorId" = ${params.vendorId}::uuid OR ${unattributedSenderFallbackSql("em", params.fallbackSenders)})`
       : sql`em."attributedVendorId" = ${params.vendorId}::uuid`;
 
   return sql`

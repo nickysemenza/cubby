@@ -86,9 +86,7 @@ const columnMoney = (value: number) =>
 const seriesColor = (index: number) =>
   `var(--chart-${(index % SERIES_COLORS) + 1})`;
 
-// ---------------------------------------------------------------------------
-// Model: every figure below is read from a server aggregate, never invented.
-// ---------------------------------------------------------------------------
+// Every figure below is read from a server aggregate, never invented.
 
 interface BudgetFigures {
   estimate: number | null;
@@ -370,10 +368,6 @@ function contributionRows(data: ProjectContributionOut): ContributionRow[] {
   return [...rows.values()].sort((a, b) => b.funded - a.funded);
 }
 
-// ---------------------------------------------------------------------------
-// Shared pieces
-// ---------------------------------------------------------------------------
-
 function SectionHeading({
   children,
   aside,
@@ -585,10 +579,6 @@ function VendorRows({ analytics }: { analytics: ExpenseAnalyticsOut }) {
     />
   );
 }
-
-// ---------------------------------------------------------------------------
-// Financials mode: the precision brief
-// ---------------------------------------------------------------------------
 
 function SubProjectRow({
   sub,
@@ -1073,10 +1063,6 @@ function FinancialsMode({
     </div>
   );
 }
-
-// ---------------------------------------------------------------------------
-// Entry
-// ---------------------------------------------------------------------------
 
 const TASK_ROWS = 16;
 /** The most projects one photo read accepts. */

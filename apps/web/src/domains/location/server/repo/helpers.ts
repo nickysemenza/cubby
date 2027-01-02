@@ -1,9 +1,5 @@
 import { extractDbTimestampsFromDBRec } from "@cubby/schemas/common";
 import type { DataQuality } from "@cubby/schemas/data-quality";
-/**
- * Location repository helper functions.
- * Includes DB-to-API transformations and utility functions.
- */
 import type { DisplayImageSummary } from "@cubby/schemas/display-images";
 import { entityRefKey } from "@cubby/schemas/entity";
 import { type LocationId, parseShortcodeFor } from "@cubby/schemas/identifiers";

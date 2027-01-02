@@ -217,10 +217,8 @@ package final class PhotoImportManifest {
     }
 
     /// The capture date every editor/stage call site prefills from — `scopedHeroItems`, not
-    /// `selectedItems`, so an emptied selection (deselect, an auto-assign, the analyzer) still
-    /// falls back to the whole batch instead of losing the date entirely (A1: the observed-date
-    /// bug was every call site reading `selectedItems.compactMap(\.capturedAt).min()` with no
-    /// such fallback).
+    /// `selectedItems`, so an emptied selection still falls back to the whole batch instead of
+    /// losing the date.
     package var scopedCaptureDate: Date? {
         scopedHeroItems.compactMap(\.capturedAt).min()
     }
@@ -970,18 +968,23 @@ package final class PhotoImportManifest {
     ) {
         // A disabled route (project, cookbook, …) is shown so its reason is visible, but is never
         // an actual staging target — belt-and-suspenders alongside the UI disabling its row.
-        guard option.route.enabled, !isCommitting, !hasCommitted, !commitRequiresReview,
-            option.route.kind == .createSelf || (option.route.kind == .createRelated && source != nil)
-        else { return }
-        if !automatic { rememberMove(photoIDs: photoIDs) }
+        guard option.route.enabled, !isCommitting, !hasCommitted, !commitRequiresReview else { return }
         let itemsToStage = items.filter {
             !isLocked($0.id) && (photoIDs?.contains($0.id) ?? selectedIDs.contains($0.id))
         }
-        if option.route.kind == .createSelf {
+        let resolvedSource: EntityRow
+        switch option.route.kind {
+        case .createSelf:
+            if !automatic { rememberMove(photoIDs: photoIDs) }
             stageCreateSelf(option: option, body: body, items: itemsToStage, decision: decision)
             return
+        case .createRelated:
+            guard let source else { return }
+            if !automatic { rememberMove(photoIDs: photoIDs) }
+            resolvedSource = source
+        case .`self`, .existingRelated:
+            return
         }
-        guard let source else { return }
         let grouped = Dictionary(grouping: itemsToStage) { item in
             item.capturedAt.map(HouseholdDay.string(for:)) ?? "undated"
         }
@@ -1011,12 +1014,12 @@ package final class PhotoImportManifest {
                 .map { ":" + $0.joined(separator: ",") }
                 .joined()
             let draft = PhotoCreateDraft(
-                id: "\(option.id):\(source.id):\(draftDay)\(sourceListKey)", route: option.route,
-                source: EntityRef(entity: option.route.source, id: source.id), body: dayBody,
-                title: source.title,
+                id: "\(option.id):\(resolvedSource.id):\(draftDay)\(sourceListKey)", route: option.route,
+                source: EntityRef(entity: option.route.source, id: resolvedSource.id), body: dayBody,
+                title: resolvedSource.title,
                 captureDate: group.compactMap(\.capturedAt).first)
             let assignment = PhotoDestinationAssignment(
-                route: option.route, source: draft.source, sourceRow: source, recordID: nil,
+                route: option.route, source: draft.source, sourceRow: resolvedSource, recordID: nil,
                 title: draft.title,
                 replaceConfirmed: false,
                 evidence:
@@ -1321,6 +1324,7 @@ package final class PhotoImportManifest {
             finishCommit(committed: committedClientIDs)
             return committedClientIDs
         } catch let failure as PhotoImportTransaction.Failure {
+            let activeTransaction = transaction
             switch failure {
             case .commitOutcomeUncertain, .commitInvariant:
                 commitRequiresReview = true
@@ -1333,22 +1337,16 @@ package final class PhotoImportManifest {
             default:
                 progress = "Try again"
             }
-            if let transaction { await recordPartialCommit(transaction) }
-            errorMessage = failure.userMessage
-            appendAnalysisLog(
-                "Commit stopped",
-                detail: Self.importErrorDebugDetail(failure),
-                kind: .fallback)
-            Diagnostics.report(failure, context: "photos.manifest.commit")
+            if let activeTransaction { await recordPartialCommit(activeTransaction) }
+            reportCommitError(
+                failure, title: "Commit stopped", context: "photos.manifest.commit",
+                userMessage: failure.userMessage)
             return nil
         } catch {
-            errorMessage = Self.importErrorMessage(error)
-            progress = "Try again"
-            appendAnalysisLog(
-                "Commit failed",
-                detail: Self.importErrorDebugDetail(error),
-                kind: .fallback)
-            Diagnostics.report(error, context: "photos.manifest.commit")
+            if let activeTransaction = transaction { await recordPartialCommit(activeTransaction) }
+            reportCommitError(
+                error, title: "Commit failed", context: "photos.manifest.commit",
+                userMessage: Self.importErrorMessage(error), progress: "Try again")
             return nil
         }
     }
@@ -1381,22 +1379,25 @@ package final class PhotoImportManifest {
                 // only way forward.
                 break
             }
-            errorMessage = failure.userMessage
-            appendAnalysisLog(
-                "Status check stopped",
-                detail: Self.importErrorDebugDetail(failure),
-                kind: .fallback)
-            Diagnostics.report(failure, context: "photos.manifest.checkCommitStatus")
+            reportCommitError(
+                failure, title: "Status check stopped", context: "photos.manifest.checkCommitStatus",
+                userMessage: failure.userMessage)
             return nil
         } catch {
-            errorMessage = Self.importErrorMessage(error)
-            appendAnalysisLog(
-                "Status check failed",
-                detail: Self.importErrorDebugDetail(error),
-                kind: .fallback)
-            Diagnostics.report(error, context: "photos.manifest.checkCommitStatus")
+            reportCommitError(
+                error, title: "Status check failed", context: "photos.manifest.checkCommitStatus",
+                userMessage: Self.importErrorMessage(error))
             return nil
         }
+    }
+
+    private func reportCommitError(
+        _ error: Error, title: String, context: String, userMessage: String, progress: String? = nil
+    ) {
+        errorMessage = userMessage
+        if let progress { self.progress = progress }
+        appendAnalysisLog(title, detail: Self.importErrorDebugDetail(error), kind: .fallback)
+        Diagnostics.report(error, context: context)
     }
 
     private func finishCommit(committed: [String]) {
@@ -1568,12 +1569,8 @@ package final class PhotoImportManifest {
         return Dictionary(
             uniqueKeysWithValues: libraryItems.map { item, asset in
                 let cloudIdentifier = cloudIdentifierCache[item.id].flatMap { $0.isEmpty ? nil : $0 }
-                let facts = PHAssetLibraryFacts(asset: asset)
-                let base = LibrarySightingBuilder.metadata(from: facts, cloudIdentifier: cloudIdentifier)
-                let file = filesByID[item.id]
-                let merged = base.mergingFileEXIF(
-                    camera: file?.camera, gpsLocation: file?.gpsLocation,
-                    captureTimeZoneOffsetMinutes: file?.captureTimeZoneOffsetMinutes)
+                let merged = PhotoSelectionItem.libraryMetadata(
+                    for: asset, cloudIdentifier: cloudIdentifier, file: filesByID[item.id])
                 return (item.id, merged)
             })
     }
@@ -1694,7 +1691,7 @@ package final class PhotoImportManifest {
         return (best.entity, "Suggested: \(EntityCatalog[best.entity].plural) · \(best.identifier)")
     }
 
-    /// Internal (not `private`) so `applyRoutingDecisions` can build one from a test target.
+    /// Package (not `private`) so `applyRoutingDecisions` can build one from a test target.
     package struct Candidate: Sendable {
         package let option: PhotoDestinationOption
         package let row: EntityRow
@@ -2212,13 +2209,13 @@ package final class PhotoImportManifest {
     }
 }
 
-/// One thing a destination needs from the member before photos can go there.
 /// One hand-off frozen for `PendingPhotoCommitQueue`: the commit and each photo's local file.
 package struct PhotoPendingCommit: Sendable {
     package let payload: PhotoImportCommitPayload
     package let files: [String: PhotoFile]
 }
 
+/// One thing a destination needs from the member before photos can go there.
 package enum PhotoIngressRequirement: Sendable, Hashable {
     /// The type's routes are `.prompt`: the member chooses which route every time.
     case chooseRoute
@@ -2241,8 +2238,9 @@ private enum PhotoImportManifestError: LocalizedError {
     }
 }
 
-// Internal, not `private`: `PhotoImportRunFlow` (Photo/Import/PhotoImportRunSheet.swift) needs the
-// same source→provenance mapping to build `PhotoAnalysisProvenance` for its own bulk-upload path.
+// Package, not `private`: `PhotoImportRunFlow` (CubbyPhotoServices/Import/PhotoImportRunFlow.swift)
+// needs the same source→provenance mapping to build `PhotoAnalysisProvenance` for its own
+// bulk-upload path.
 package extension PhotoSelectionItem {
     var provenanceSource: PhotoAnalysisProvenance.Source {
         switch source {

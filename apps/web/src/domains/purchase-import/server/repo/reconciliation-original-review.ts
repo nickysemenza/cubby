@@ -141,10 +141,6 @@ export async function recordReviewedOriginal(
 ) {
   const { target, order, extraction, source } =
     await readReviewedOriginalEvidence(tx, association, family, review, actor);
-  if (source.externalKey !== family.root.externalKey)
-    throw new HistoricalOriginalUnavailable(
-      "The reviewed original must have its canonical source identity before publication.",
-    );
   return recordSourceOrderObservation(
     tx,
     {

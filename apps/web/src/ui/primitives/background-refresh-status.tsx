@@ -13,6 +13,11 @@ import { InlineLoadFailure } from "./error-display";
 import { LazyPopover } from "./popover";
 import { Spinner } from "./spinner";
 
+const isErroredShellBadgeQuery = (query: {
+  queryKey: readonly unknown[];
+  state: { status: string };
+}) => isShellBadgeKey(query.queryKey) && query.state.status === "error";
+
 export function BackgroundRefreshStatus() {
   const client = useQueryClient();
   const cache = client.getQueryCache();
@@ -21,8 +26,7 @@ export function BackgroundRefreshStatus() {
     () =>
       cache.findAll({
         type: "active",
-        predicate: (query) =>
-          isShellBadgeKey(query.queryKey) && query.state.status === "error",
+        predicate: isErroredShellBadgeQuery,
       })[0],
     () => undefined,
   );
@@ -44,8 +48,7 @@ export function BackgroundRefreshStatus() {
         onClick={() =>
           void client.refetchQueries({
             type: "active",
-            predicate: (query) =>
-              isShellBadgeKey(query.queryKey) && query.state.status === "error",
+            predicate: isErroredShellBadgeQuery,
           })
         }
       >

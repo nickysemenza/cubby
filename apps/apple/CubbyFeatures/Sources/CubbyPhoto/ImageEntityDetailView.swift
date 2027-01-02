@@ -7,7 +7,68 @@ import CubbyRecordUI
 import CubbyRecordWorkflows
 import Foundation
 import MapKit
+import Observation
 import SwiftUI
+
+@MainActor
+@Observable
+final class ImageEntityDetailLoader {
+    private(set) var detail: ImageDetailOut?
+    private(set) var row: EntityRow?
+    private(set) var quality: DetailQualityModel?
+    private(set) var error: String?
+    private var latestLoad = 0
+    private let reportError: @MainActor (any Error) -> Void
+
+    init(
+        reportError: @escaping @MainActor (any Error) -> Void = {
+            Diagnostics.report($0, context: "photos.imageDetail")
+        }
+    ) {
+        self.reportError = reportError
+    }
+
+    func load(
+        client: CubbyClient,
+        loadRow: @escaping @MainActor @Sendable () async throws -> EntityRow?,
+        loadAnalyses: @escaping @MainActor @Sendable () async -> Void = {}
+    ) async {
+        error = nil
+        latestLoad += 1
+        let current = latestLoad
+        do {
+            async let loadedRow = loadRow()
+            async let analyses: Void = loadAnalyses()
+            guard let resolvedRow = try await loadedRow else {
+                throw DecodingError.dataCorrupted(
+                    .init(codingPath: [], debugDescription: "Image detail returned null"))
+            }
+            let detail = try resolvedRow.decode(ImageDetailOut.self)
+            let subject = EntityRef(entity: .image, id: resolvedRow.id)
+            let qualityModel: DetailQualityModel
+            if let existing = quality, existing.subject == subject {
+                qualityModel = existing
+            } else {
+                qualityModel = DetailQualityModel(subject: subject, client: client)
+            }
+            if !Task.isCancelled, current == latestLoad {
+                self.detail = detail
+                self.row = resolvedRow
+                self.quality = qualityModel
+                async let loadQuality: Void = qualityModel.load(
+                    row: resolvedRow, showingChecklist: true)
+                await analyses
+                await loadQuality
+            } else {
+                await analyses
+            }
+        } catch {
+            guard !error.isCancellation, !Task.isCancelled, current == latestLoad else { return }
+            self.error = error.userMessage
+            reportError(error)
+        }
+    }
+}
 
 /// One image: the photo, its owning records, and its analysis diagnostics.
 package struct ImageEntityDetailView: View {
@@ -15,14 +76,10 @@ package struct ImageEntityDetailView: View {
     package let id: ImageCode
     @Environment(AppModel.self) private var appModel
     @Environment(\.developerOverlays) private var developerOverlays
-    @State private var detail: ImageDetailOut?
-    @State private var row: EntityRow?
-    @State private var quality: DetailQualityModel?
-    @State private var error: String?
+    @State private var loader = ImageEntityDetailLoader()
     @State private var diagnostics = ImageDiagnosticsCompareModel()
     @State private var processing = ImageProcessingHistoryModel()
     @State private var showingAllAnalyses = false
-    @State private var latestLoad = 0
 
     package init(id: ImageCode) {
         self.id = id
@@ -30,11 +87,11 @@ package struct ImageEntityDetailView: View {
 
     package var body: some View {
         List {
-            if let detail, let row {
+            if let detail = loader.detail, let row = loader.row {
                 ImageQualitySection(
                     row: row,
-                    quality: quality,
-                    reload: { await quality?.load(row: row, showingChecklist: true) }
+                    quality: loader.quality,
+                    reload: { await loader.quality?.load(row: row, showingChecklist: true) }
                 )
                 .detailContentsAnchor("quality")
                 PhotoTab(
@@ -79,7 +136,7 @@ package struct ImageEntityDetailView: View {
                         .listRowBackground(Color.clear)
                 }
                 .detailContentsAnchor("stored-record")
-            } else if let error {
+            } else if let error = loader.error {
                 LoadFailureView(title: "image", message: error) { await load() }
             } else {
                 LoadingIndicator(label: "Loading image")
@@ -102,7 +159,7 @@ package struct ImageEntityDetailView: View {
             ])
         )
         .cubbyDetailDensity()
-        .navigationTitle(detail?.filename ?? "Image")
+        .navigationTitle(loader.detail?.filename ?? "Image")
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -115,7 +172,7 @@ package struct ImageEntityDetailView: View {
                 CopyDiagnosticsButton {
                     ImageDetailDiagnostics(
                         id: id.rawValue,
-                        preferredRepresentation: detail?.imageURL?.absoluteString,
+                        preferredRepresentation: loader.detail?.imageURL?.absoluteString,
                         preferredDescription: processing.confirmation?.description
                             ?? processing.preferred?.result.description,
                         serverSha256: diagnostics.server?.identity.sha256,
@@ -146,39 +203,14 @@ package struct ImageEntityDetailView: View {
     }
 
     private func load() async {
-        error = nil
-        latestLoad += 1
-        let current = latestLoad
-        do {
-            async let loadedRow = appModel.client.row(EntityCatalog[.image], id: id.rawValue)
-            async let analyses = processing.load(id: id, client: appModel.client)
-            guard let resolvedRow = try await loadedRow else {
-                throw DecodingError.dataCorrupted(
-                    .init(codingPath: [], debugDescription: "Image detail returned null"))
-            }
-            let detail = try resolvedRow.decode(ImageDetailOut.self)
-            let subject = EntityRef(entity: .image, id: resolvedRow.id)
-            let qualityModel: DetailQualityModel
-            if let existing = quality, existing.subject == subject {
-                qualityModel = existing
-            } else {
-                qualityModel = DetailQualityModel(subject: subject, client: appModel.client)
-            }
-            if current == latestLoad {
-                self.detail = detail
-                self.row = resolvedRow
-                self.quality = qualityModel
-                async let loadQuality: Void = qualityModel.load(
-                    row: resolvedRow, showingChecklist: true)
-                await analyses
-                await loadQuality
-            } else {
-                await analyses
-            }
-        } catch {
-            self.error = error.userMessage
-            Diagnostics.report(error, context: "photos.imageDetail")
-        }
+        let id = id
+        let client = appModel.client
+        let processing = processing
+        await loader.load(
+            client: client,
+            loadRow: { try await client.row(EntityCatalog[.image], id: id.rawValue) },
+            loadAnalyses: { await processing.load(id: id, client: client) }
+        )
     }
 }
 

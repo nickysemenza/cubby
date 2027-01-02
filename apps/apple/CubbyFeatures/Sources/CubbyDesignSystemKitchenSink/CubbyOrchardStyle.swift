@@ -10,7 +10,7 @@ import SwiftUI
 /// `CubbyTokens` roles, or `@Environment(\.cubbyOrchardStyle)`, which follows the view's own
 /// appearance.
 ///
-/// Geometry is the shared density: on Mac web's desktop Ink metrics (30pt controls and inputs,
+/// Geometry is the shared density: on Mac web's desktop Ink metrics (28pt controls and inputs,
 /// 34pt rows), on iOS the 44pt touch target.
 package struct CubbyOrchardStyle: Equatable {
     package let colorScheme: ColorScheme
@@ -31,20 +31,11 @@ package struct CubbyOrchardStyle: Equatable {
     /// A recessed fill inside a sheet.
     package var well: Color { resolved(CubbyTokens.well) }
     package var hairline: Color { resolved(CubbyTokens.hairline) }
-    package var hairlineStrong: Color { resolved(CubbyTokens.hairlineStrong) }
-    /// The resting 1pt edge of a text field or other input.
-    package var inputBorder: Color { resolved(CubbyTokens.inputBorder) }
-    /// The input edge under a hovering pointer.
-    package var inputBorderHover: Color { resolved(CubbyTokens.inputBorderHover) }
-    /// The fill behind a focused or highlighted menu or picker row.
-    package var menuFocus: Color { resolved(CubbyTokens.menuFocus) }
 
     // MARK: Ink.
 
     package var ink: Color { resolved(CubbyTokens.foreground) }
     package var secondaryInk: Color { resolved(CubbyTokens.foregroundSecondary) }
-    /// Muted metadata and captions.
-    package var mutedInk: Color { resolved(CubbyTokens.graphiteSecondary) }
 
     // MARK: Interaction.
 
@@ -60,8 +51,6 @@ package struct CubbyOrchardStyle: Equatable {
     /// The gap between stacked cards and between a card's title block and body.
     package static let cardGap: CGFloat = CubbyTokens.Space.sm
 
-    /// Minimum control and input height: 30pt on Mac, 44pt on iOS.
-    package var controlHeight: CGFloat { CubbyTokens.controlHeight }
     /// Minimum list or checklist row height: 34pt on Mac, 44pt on iOS.
     package var rowHeight: CGFloat { CubbyTokens.rowHeight }
 

@@ -196,8 +196,10 @@ function useIdentifierLookup(
     if (
       active.current &&
       readBarcode(active.current.target) !== active.current.barcode
-    )
+    ) {
       active.current = null;
+      setPending(null);
+    }
     if (state && readBarcode(state.target) !== state.barcode) setState(null);
   }, [readBarcode, state]);
   useEffect(
@@ -273,8 +275,10 @@ function useIdentifierLookup(
         true,
       );
     } finally {
-      active.current = null;
-      setPending(null);
+      if (active.current === request) {
+        active.current = null;
+        setPending(null);
+      }
     }
   };
   return { lookup, pending, state };
@@ -285,6 +289,19 @@ function rowLookupBarcode(row: IdentifierRow) {
   const code = textOf.parse(row.value.externalId);
   // The provider indexes the printed width of a stored GTIN-14.
   return code === row.baseline?.externalId ? displayGtin(code) : code;
+}
+
+export function UpcLookupPreviewImage({ src }: { src: string }) {
+  return (
+    <Image
+      src={src}
+      alt="Product from UPC lookup"
+      width={64}
+      height={64}
+      displayWidth={64}
+      className="rounded border object-contain"
+    />
+  );
 }
 
 /**
@@ -546,14 +563,7 @@ export function ProductIdentifierEditor({
           </span>
           {found.image ? (
             <span className="mt-1 flex items-center gap-2 text-muted-foreground">
-              <Image
-                src={found.image.url}
-                alt="Product from UPC lookup"
-                width={64}
-                height={64}
-                displayWidth={64}
-                className="rounded border object-contain"
-              />
+              <UpcLookupPreviewImage src={found.image.url} />
               <span>
                 {creating && primaryBarcode(rows) === found.image.barcode.trim()
                   ? "Image will be imported on save"

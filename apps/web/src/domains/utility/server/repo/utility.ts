@@ -265,8 +265,17 @@ export async function readUtilityBills(
       lines: utilityBill.lines,
     })
     .from(utilityBill)
-    .innerJoin(vendorAccount, eq(vendorAccount.id, utilityBill.vendorAccountId))
-    .leftJoin(purchase, eq(purchase.id, utilityBill.purchaseId))
+    .innerJoin(
+      vendorAccount,
+      and(
+        eq(vendorAccount.id, utilityBill.vendorAccountId),
+        notDeleted(vendorAccount),
+      ),
+    )
+    .leftJoin(
+      purchase,
+      and(eq(purchase.id, utilityBill.purchaseId), notDeleted(purchase)),
+    )
     .where(
       and(
         dateFrom ? gte(utilityBill.statementDate, dateFrom) : undefined,

@@ -77,7 +77,7 @@ function sqlValueLiterals(quasis: readonly ESTree.TemplateElement[]): string[] {
         (previous === "(" || previous === ",")
       )
     )
-      values.push(literal.replaceAll("\\'", "'"));
+      values.push(literal.replaceAll("''", "'").replaceAll("\\'", "'"));
     previous = token;
   }
   return values;

@@ -93,9 +93,10 @@ export interface PlotRelationshipContext {
   requests?: readonly PlotSeriesRequest[];
 }
 
-interface RelationshipScopeResolution {
-  ok: boolean;
-  blockedReason: string | null;
+type RelationshipScopeResolution = (
+  | { ok: true; blockedReason: null }
+  | { ok: false; blockedReason: string }
+) & {
   xMember: string | null | undefined;
   yMember: string | null | undefined;
   memberLabel: string;
@@ -103,7 +104,7 @@ interface RelationshipScopeResolution {
   yDateBasis: string;
   dateBasisLabel: string;
   dateBasisNote: string | null;
-}
+};
 
 export interface PlotRelationshipPairInspection {
   xSeries: PlotSeriesOut;
@@ -315,13 +316,15 @@ function resolveDefaultRelationshipPair(
   const ySeries =
     explicitY && explicitY.id !== xSeries.id
       ? explicitY
-      : (plotted.find((s) => s.id !== xSeries.id) ?? plotted[1]!);
+      : (plotted.find((s) => s.id !== xSeries.id) ?? null);
   return { xSeries, ySeries };
 }
 
 function formatSignedNumber(value: number, decimals = 2): string {
-  const sign = value > 0 ? "+" : value < 0 ? "−" : "";
-  return `${sign}${formatCount(Math.abs(value), decimals)}`;
+  const formatted = formatCount(Math.abs(value), decimals);
+  const isZero = Number.isFinite(value) && !/[1-9]/.test(formatted);
+  const sign = isZero ? "" : value > 0 ? "+" : value < 0 ? "−" : "";
+  return `${sign}${formatted}`;
 }
 
 function formatRelationshipValue(
@@ -332,8 +335,10 @@ function formatRelationshipValue(
   if (transform === "levels") {
     return formatPlotValue(value, unit);
   }
-  const sign = value > 0 ? "+" : value < 0 ? "−" : "";
-  return `${sign}${formatPlotValue(Math.abs(value), unit)}`;
+  const formatted = formatPlotValue(Math.abs(value), unit);
+  const isZero = Number.isFinite(value) && !/[1-9]/.test(formatted);
+  const sign = isZero ? "" : value > 0 ? "+" : value < 0 ? "−" : "";
+  return `${sign}${formatted}`;
 }
 
 /**
@@ -1374,30 +1379,31 @@ export function PlotRelationshipView({
   const selectedPair = analysis.pairs[selectedPairIndex ?? -1] ?? null;
   const canShowFit = scope.ok && analysis.ols !== null;
   const dateBasis = scope.dateBasisLabel;
-  const handleScatterClick = (event: EChartClickEvent) => {
+  const readPairIndex = (
+    event: EChartClickEvent,
+    fallback: () => number | null | undefined,
+  ): number | null => {
     const datum =
       typeof event.data === "object" && event.data !== null
         ? (event.data as { pairIndex?: unknown })
         : null;
     const idx =
-      typeof datum?.pairIndex === "number" ? datum.pairIndex : event.dataIndex;
-    if (typeof idx !== "number" || !analysis.pairs[idx]) return;
-    selectPair(idx);
+      typeof datum?.pairIndex === "number" ? datum.pairIndex : fallback();
+    return typeof idx === "number" && analysis.pairs[idx] ? idx : null;
+  };
+
+  const handleScatterClick = (event: EChartClickEvent) => {
+    const idx = readPairIndex(event, () => event.dataIndex);
+    if (idx !== null) selectPair(idx);
   };
 
   const handlePairedLaneClick = (event: EChartClickEvent) => {
-    const datum =
-      typeof event.data === "object" && event.data !== null
-        ? (event.data as { pairIndex?: unknown })
-        : null;
-    const idx =
-      typeof datum?.pairIndex === "number"
-        ? datum.pairIndex
-        : typeof event.dataIndex === "number"
-          ? (pairedLaneSpine?.[event.dataIndex]?.pairIndex ?? null)
-          : null;
-    if (typeof idx !== "number" || !analysis.pairs[idx]) return;
-    selectPair(idx);
+    const idx = readPairIndex(event, () =>
+      typeof event.dataIndex === "number"
+        ? (pairedLaneSpine?.[event.dataIndex]?.pairIndex ?? null)
+        : null,
+    );
+    if (idx !== null) selectPair(idx);
   };
 
   const inspectSelectedPair = (pair: RelationshipPair) => {
@@ -1592,13 +1598,7 @@ export function PlotRelationshipView({
       ) : null}
 
       {!scope.ok ? (
-        <EmptyState
-          size="inline"
-          description={
-            scope.blockedReason ??
-            "Select two series that belong to the same member."
-          }
-        >
+        <EmptyState size="inline" description={scope.blockedReason}>
           Mismatched member scope
         </EmptyState>
       ) : (

@@ -120,6 +120,11 @@ pub fn sanitize_url(raw: &str, base_url: Option<&str>, keep_query: bool) -> Opti
                 continue;
             }
             let Some(value) = values.last() else { continue };
+            if values.iter().any(|form| form.contains('@')) {
+                kept.append_pair(name, "[email]");
+                any = true;
+                continue;
+            }
             if secret_value(value) {
                 continue;
             }
@@ -179,6 +184,16 @@ mod tests {
         assert!(sanitize_url("/relative", None, false).is_none());
         // An email in the path, even double-encoded.
         assert!(sanitize_url("https://shop.example/u/a%2540b.co", None, false).is_none());
+        // An email in an allowlisted query param redacts to [email], even double-encoded.
+        assert_eq!(
+            sanitize_url(
+                "https://shop.example/p?orderId=alice@example.com&sku=a%2540b.co",
+                None,
+                false
+            )
+            .as_deref(),
+            Some("https://shop.example/p?orderId=%5Bemail%5D&sku=%5Bemail%5D")
+        );
         // Secrets, malformed and triple-encoded values drop.
         assert_eq!(
             sanitize_url(

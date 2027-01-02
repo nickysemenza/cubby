@@ -40,7 +40,7 @@ import {
   type ApnsTransport,
 } from "~/server/generic/push/repo/apns";
 
-import { readArrivals } from "./pulse-evidence";
+import { fnv1a64Hex, readArrivals } from "./pulse-evidence";
 
 /** Both iOS Debug and Release embed CubbyLiveActivity under the production bundle identity. */
 const APNS_DELIVERY_LIVE_ACTIVITY_TOPIC = `${APPLE_APP_IDENTITIES.production.bundleIdentifier}.push-type.liveactivity`;
@@ -95,12 +95,7 @@ export function deliveryThumbnailKey(
 ): string | null {
   const url = imageUrl?.trim();
   if (!url) return null;
-  let hash = 0xcbf29ce484222325n;
-  for (const byte of new TextEncoder().encode(url)) {
-    hash ^= BigInt(byte);
-    hash = BigInt.asUintN(64, hash * 0x100000001b3n);
-  }
-  return `${shipmentShortcode}#${hash.toString(16)}`;
+  return `${shipmentShortcode}#${fnv1a64Hex(url)}`;
 }
 
 function formatHouseholdClock(iso: string | null | undefined): string | null {
@@ -120,11 +115,20 @@ function compactEtaWindow(raw: string | null | undefined): string | null {
   if (!trimmed) return null;
   const parts = trimmed.split(" – ");
   if (parts.length !== 2) return trimmed;
-  const strip = (token: string) =>
-    token.replace(" AM", "").replace(" PM", "").trim();
-  const start = strip(parts[0]!);
-  const end = strip(parts[1]!);
-  return start && end ? `${start}–${end}` : trimmed;
+  const startRaw = parts[0]!.trim();
+  const endRaw = parts[1]!.trim();
+  if (!startRaw || !endRaw) return trimmed;
+  const meridiemOf = (token: string) => {
+    const match = /\s+(AM|PM)$/iu.exec(token);
+    return match ? match[1]!.toUpperCase() : null;
+  };
+  const startMeridiem = meridiemOf(startRaw);
+  const endMeridiem = meridiemOf(endRaw);
+  const start =
+    startMeridiem && startMeridiem === endMeridiem
+      ? startRaw.replace(/\s+(?:AM|PM)$/iu, "").trim()
+      : startRaw;
+  return `${start}–${endRaw}`;
 }
 
 function trackingSuffix(tracking: string | null | undefined): string | null {
@@ -796,19 +800,21 @@ async function reconcileInstallActivity(
 
   const timestamp = Math.floor(now.getTime() / 1000);
 
+  const missingCredentials = async () => {
+    await recordError(
+      db,
+      reg,
+      "APNs credentials are not configured.",
+      null,
+      now,
+    );
+    return { sent: false as const, nextWakeAt: null };
+  };
+
   // Ending an existing Activity is allowed even during quiet hours.
   if (plan.kind === "endDelivered" || plan.kind === "endImmediate") {
     if (!reg.activityToken) return { sent: false, nextWakeAt: null };
-    if (!credentials) {
-      await recordError(
-        db,
-        reg,
-        "APNs credentials are not configured.",
-        null,
-        now,
-      );
-      return { sent: false, nextWakeAt: null };
-    }
+    if (!credentials) return missingCredentials();
     const finalState: DeliveryLiveActivityContentState =
       plan.kind === "endDelivered"
         ? plan.state
@@ -862,16 +868,7 @@ async function reconcileInstallActivity(
     if (reg.lastStateKey === plan.semanticKey) {
       return { sent: false, nextWakeAt: null };
     }
-    if (!credentials) {
-      await recordError(
-        db,
-        reg,
-        "APNs credentials are not configured.",
-        null,
-        now,
-      );
-      return { sent: false, nextWakeAt: null };
-    }
+    if (!credentials) return missingCredentials();
     const body = fitApnsPayload(
       (state) => ({
         aps: {
@@ -913,16 +910,7 @@ async function reconcileInstallActivity(
   ) {
     return { sent: false, nextWakeAt: null };
   }
-  if (!credentials) {
-    await recordError(
-      db,
-      reg,
-      "APNs credentials are not configured.",
-      null,
-      now,
-    );
-    return { sent: false, nextWakeAt: null };
-  }
+  if (!credentials) return missingCredentials();
 
   // Atomically claim a new start session before calling APNs so concurrent jobs cannot double-start.
   const claimedSessionId = crypto.randomUUID();

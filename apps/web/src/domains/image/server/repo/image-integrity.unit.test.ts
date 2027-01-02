@@ -1,27 +1,7 @@
-import { deflateSync } from "node:zlib";
-
 import { describe, expect, it } from "vite-plus/test";
 
+import { buildPng } from "../png.fixtures";
 import { examineImageFile, inspectImageFile } from "./image-integrity";
-
-const crc32 = (bytes: Uint8Array) => {
-  let crc = ~0;
-  for (const byte of bytes) {
-    crc ^= byte;
-    for (let bit = 0; bit < 8; bit++)
-      crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
-  }
-  return ~crc >>> 0;
-};
-
-const chunk = (type: string, data: Uint8Array) => {
-  const body = new Uint8Array([...new TextEncoder().encode(type), ...data]);
-  const view = new DataView(new ArrayBuffer(body.length + 8));
-  view.setUint32(0, data.length);
-  new Uint8Array(view.buffer).set(body, 4);
-  view.setUint32(body.length + 4, crc32(body));
-  return new Uint8Array(view.buffer);
-};
 
 /** Synthetic 8-bit RGBA PNG filled with one pixel value. */
 const rgbaPng = (
@@ -29,28 +9,11 @@ const rgbaPng = (
   height: number,
   pixel: readonly [number, number, number, number],
 ) => {
-  const header = new DataView(new ArrayBuffer(13));
-  header.setUint32(0, width);
-  header.setUint32(4, height);
-  header.setUint8(8, 8);
-  header.setUint8(9, 6);
   const stride = width * 4 + 1;
   const rows = new Uint8Array(height * stride);
   for (let y = 0; y < height; y++)
     for (let x = 0; x < width; x++) rows.set(pixel, y * stride + 1 + x * 4);
-  return new Uint8Array([
-    0x89,
-    0x50,
-    0x4e,
-    0x47,
-    0x0d,
-    0x0a,
-    0x1a,
-    0x0a,
-    ...chunk("IHDR", new Uint8Array(header.buffer)),
-    ...chunk("IDAT", deflateSync(rows)),
-    ...chunk("IEND", new Uint8Array()),
-  ]);
+  return buildPng(width, height, 6, rows);
 };
 
 /** Header-only WebP (VP8X canvas); dimensions read, pixels never decoded. */

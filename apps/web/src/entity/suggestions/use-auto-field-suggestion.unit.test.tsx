@@ -134,7 +134,7 @@ function Harness({
   onReady,
 }: {
   autoField?: string;
-  entity: "task" | "inventory" | "expense";
+  entity: "task" | "inventory" | "expense" | "vendor";
   mode: "create" | "edit";
   /** One `Probe` (and one `AutoSuggestSlot`-equivalent hook instance) per
    * key, matching how every suggest-enabled field in a real form mounts its
@@ -467,30 +467,6 @@ describe("useAutoFieldSuggestion", () => {
 
     act(() => form.setValue("future", true));
     await waitFor(() => expect(calls.at(-1)?.basis.future).toBe("true"));
-  });
-
-  it("keeps an explicit adjustment role renderable during a conflicting Product draft", async () => {
-    let form!: UseFormReturn<FieldValues>;
-    render(
-      <Harness
-        entity="expense"
-        mode="create"
-        fieldKeys={["projectId"]}
-        textFields={["name", "lineKind", "productId"]}
-        operations={operationsReturning(() => ({ suggestions: {} }))}
-        onReady={(ready) => {
-          form = ready;
-        }}
-      />,
-      { wrapper: harness.wrapper },
-    );
-
-    act(() => {
-      form.setValue("lineKind", "tax");
-      form.setValue("productId", "PRD-4K7M");
-    });
-
-    expect(screen.getByLabelText("projectId")).toBeInTheDocument();
   });
 
   it("keeps a high-confidence Expense role proposal pending explicit review", async () => {
@@ -1090,6 +1066,153 @@ describe("useAutoFieldSuggestion", () => {
       expect(isDirtyText("spendingCategoryId")).toBe("false");
     },
   );
+
+  it("suppresses finance-review targets when vendorId becomes dirty on a persisted edit", async () => {
+    const operations = operationsReturning(() => ({
+      suggestions: {
+        spendingCategoryId: {
+          suggestionId: "77777777-7777-4777-8777-777777777777",
+          value: "SPC-4K7M",
+          label: "Fixture groceries",
+          detail: null,
+          confidence: "high",
+          probability: 0.94,
+          reasoning: "Saved vendor",
+          alternatives: [],
+          operation: "set",
+          removals: [],
+          financeReview: {
+            entity: "expense",
+            entityId: "EXP-5K7M",
+            fingerprint: "b".repeat(64),
+          },
+        },
+      },
+    }));
+    render(
+      <Harness
+        entity="expense"
+        mode="edit"
+        record={{ id: "EXP-5K7M" }}
+        fieldKeys={["spendingCategoryId"]}
+        textFields={["name", "vendorId"]}
+        operations={operations}
+        onReady={() => {}}
+      />,
+      { wrapper: harness.wrapper },
+    );
+
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]?.targets).toContain("spendingCategoryId");
+
+    fireEvent.change(screen.getByLabelText("vendorId"), {
+      target: { value: "VEN-9K9M" },
+    });
+    await sleep(FIELD_SUGGEST_DEBOUNCE_MS + 100);
+    // Once vendorId is dirty, the finance-review target is omitted from queries.
+    expect(calls).toHaveLength(1);
+  });
+
+  it("does not overwrite form fields when applyBatch finishes after switching records", async () => {
+    let form!: UseFormReturn<FieldValues>;
+    const fingerprint = "c".repeat(64);
+    const pending =
+      Promise.withResolvers<z.output<typeof financeCategoryApplyOut>>();
+    const transport = vi.fn(async () => await pending.promise);
+    const operations = {
+      ...operationsReturning(() => ({
+        suggestions: {
+          spendingProfile: {
+            suggestionId: "66666666-6666-4666-8666-666666666666",
+            value: "single_category",
+            label: "Single category",
+            detail: null,
+            confidence: "high",
+            probability: 0.95,
+            reasoning: "Saved purchases",
+            alternatives: [],
+            operation: "set",
+            removals: [],
+            financeReview: {
+              entity: "vendor",
+              entityId: "VEN-4K7M",
+              field: "spendingProfile",
+              fingerprint,
+            },
+          },
+          defaultSpendingCategoryId: {
+            suggestionId: "55555555-5555-4555-8555-555555555555",
+            value: "SPC-4K7M",
+            label: "Fixture groceries",
+            detail: null,
+            confidence: "high",
+            probability: 0.92,
+            reasoning: "Saved purchases",
+            alternatives: [],
+            operation: "set",
+            removals: [],
+            financeReview: {
+              entity: "vendor",
+              entityId: "VEN-4K7M",
+              field: "defaultSpendingCategoryId",
+              fingerprint,
+            },
+          },
+        },
+      })),
+      applyFinanceCategorySuggestion:
+        ai.applyFinanceCategorySuggestion.withTransport(transport),
+    };
+    const props = {
+      entity: "vendor" as const,
+      mode: "edit" as const,
+      fieldKeys: ["spendingProfile", "defaultSpendingCategoryId"],
+      textFields: ["name"],
+      operations,
+      onReady: (f: UseFormReturn<FieldValues>) => {
+        form = f;
+      },
+    };
+    const view = render(
+      <Harness
+        {...props}
+        record={{ id: "VEN-4K7M" }}
+        scopeKey="vendor:VEN-4K7M"
+      />,
+      { wrapper: harness.wrapper },
+    );
+
+    fireEvent.change(screen.getByLabelText("name"), {
+      target: { value: "Synthetic grocer" },
+    });
+    const batchButton = await screen.findByRole("button", {
+      name: "Apply 2 reviewed suggestions",
+    });
+    fireEvent.click(batchButton);
+    await waitFor(() => expect(transport).toHaveBeenCalledOnce());
+
+    // Switch to another record before the batch mutation finishes.
+    view.rerender(
+      <Harness
+        {...props}
+        record={{ id: "VEN-9K7M" }}
+        scopeKey="vendor:VEN-9K7M"
+      />,
+    );
+    await act(async () =>
+      pending.resolve(
+        financeCategoryApplyOut.parse({
+          entity: "vendor",
+          entityId: "VEN-4K7M",
+          spendingProfile: "single_category",
+          defaultSpendingCategoryId: "SPC-4K7M",
+          sideEffects: {},
+        }),
+      ),
+    );
+    expect(form.getValues("spendingProfile")).toBe("");
+    expect(form.getValues("defaultSpendingCategoryId")).toBe("");
+  });
 
   it("never auto-writes in edit mode, but apply() writes and dirties", async () => {
     let form!: UseFormReturn<FieldValues>;

@@ -110,6 +110,15 @@ function SyncCell({ source }: { source: GoogleCalendarSourceOut }) {
   return <span className="text-muted-foreground">Pending</span>;
 }
 
+function canEditCalendarConnection(
+  connection: { canManage: boolean; canEdit?: boolean },
+  member: string | undefined,
+) {
+  return member
+    ? (connection.canEdit ?? connection.canManage)
+    : connection.canManage;
+}
+
 export function GoogleCalendarPicker({
   callbackURL,
   showGrant = true,
@@ -149,24 +158,16 @@ export function GoogleCalendarPicker({
       (connection) => connection.ledgerPartyShortcode === member,
     );
   }, [query.data, member]);
-  const canEditConnection = (connection: {
-    canManage: boolean;
-    canEdit?: boolean;
-  }) =>
-    member
-      ? (connection.canEdit ?? connection.canManage)
-      : connection.canManage;
   const autoDiscovered = useRef<string | null>(null);
-  const needsInitialDiscovery =
-    memberConnections
-      .filter(
-        (connection) =>
-          canEditConnection(connection) &&
-          connection.calendarScopeGranted &&
-          connection.sources.length === 0,
-      )
-      .map(({ accountId }) => accountId)
-      .join(",") ?? "";
+  const needsInitialDiscovery = memberConnections
+    .filter(
+      (connection) =>
+        canEditCalendarConnection(connection, member) &&
+        connection.calendarScopeGranted &&
+        connection.sources.length === 0,
+    )
+    .map(({ accountId }) => accountId)
+    .join(",");
   useEffect(() => {
     if (
       !query.isSuccess ||
@@ -194,7 +195,8 @@ export function GoogleCalendarPicker({
     calendarAccess ||
     memberConnections.some(
       (connection) =>
-        canEditConnection(connection) && connection.calendarScopeGranted,
+        canEditCalendarConnection(connection, member) &&
+        connection.calendarScopeGranted,
     );
   const accessReady =
     (memberName ? true : accounts.isSuccess) && query.isSuccess;
@@ -238,9 +240,7 @@ export function GoogleCalendarPicker({
       }
     }
     return visibleConnections.flatMap((connection) => {
-      const editable = member
-        ? (connection.canEdit ?? connection.canManage)
-        : connection.canManage;
+      const editable = canEditCalendarConnection(connection, member);
       const visibleSources = member
         ? connection.sources
         : connection.canManage

@@ -31,6 +31,8 @@ import { Input } from "~/ui/primitives/input";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Row } from "~/ui/surfaces/row";
 
+import { ReferencePickerField } from "./report-choices";
+
 /** Runs ordinary commands with the catalog's validation, cache ripple and result effects. */
 export function useReportCommands() {
   const ordinary = useWorkflowCommand();
@@ -359,25 +361,16 @@ function CommandRecordOperand({
   const entity = input.entity;
   const Search = requireReferenceEntitySearch(entity);
   return (
-    // oxlint-disable-next-line react/static-components -- resolves a stable component from a module-level registry
-    <Search>
-      {({ items, onSearchChange, onOpenChange, isLoading, ...paging }) => (
-        <Picker
-          entity={entity}
-          label={input.label}
-          items={items}
-          value={picked}
-          setValue={(item) => {
-            setPicked(item);
-            onChange(item?.id);
-          }}
-          {...paging}
-          onSearchChange={onSearchChange}
-          onOpenChange={onOpenChange}
-          isLoading={isLoading}
-          disabled={disabled}
-        />
-      )}
-    </Search>
+    <ReferencePickerField
+      Search={Search}
+      entity={entity}
+      label={input.label}
+      value={picked}
+      onChange={(item) => {
+        setPicked(item);
+        onChange(item?.id);
+      }}
+      disabled={disabled}
+    />
   );
 }

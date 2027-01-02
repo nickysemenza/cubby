@@ -26,6 +26,7 @@ import {
   type RequestActor,
   requireActor,
 } from "~/server/http/request-context";
+import { sessionDataCookie } from "~/server/http/session-cookie-patterns";
 import { memberSessionAgent } from "~/server/lib/member-actor";
 import type { McpActor } from "~/server/mcp/auth-verifier";
 import { withTrace } from "~/server/observability/tracing";
@@ -321,15 +322,11 @@ function clientBuild(headers: Headers): ClientBuild | null {
   };
 }
 
-const sessionDataCookieName =
-  /^(?:__Secure-)?better-auth\.session_data(?:\.\d+)?$/u;
-
 const sessionDataCookiesFrom = (headers: Headers): string[] =>
   headers.getSetCookie().filter((cookie) => {
     const separator = cookie.indexOf("=");
     return (
-      separator > 0 &&
-      sessionDataCookieName.test(cookie.slice(0, separator).trim())
+      separator > 0 && sessionDataCookie.test(cookie.slice(0, separator).trim())
     );
   });
 

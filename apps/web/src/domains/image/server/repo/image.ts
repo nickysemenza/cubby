@@ -375,10 +375,7 @@ export const attachExistingImageToEntity = async (
     // Under the lock, before any slot replacement can reap a working image.
     refuseUnrenderableImage(source, input.imageId);
 
-    if (
-      attachmentRoleForEntity(entity.entity) !== "attachment" &&
-      !source.contentType.startsWith("image/")
-    ) {
+    if (role !== "attachment" && !source.contentType.startsWith("image/")) {
       throw createAppError(
         "IMAGE_ATTACH_FAILED",
         "Covers and logos require an image, not a document",
@@ -397,10 +394,9 @@ export const attachExistingImageToEntity = async (
       ));
       return false;
     };
-    const slot = attachmentRoleForEntity(entity.entity);
     const reused =
-      slot !== "attachment"
-        ? await replace(slot)
+      role !== "attachment"
+        ? await replace(role)
         : await attachExistingWithBinding(
             tx,
             galleryBinding(galleryTarget(entity.entity)),
@@ -802,13 +798,8 @@ async function loadCapturedByParties(
 }
 
 /**
- * The three DB-touching seams `image-capture-derivation.ts`'s
- * `deriveAndStoreImageCapture` calls instead of importing `~/server/db/schema`
- * or `~/server/db/helpers/*` directly — services are not allowed to
- * touch either (see the `no-restricted-imports` lint rule). Kept together
- * here rather than split across `image.ts`/`image-sighting.ts` so the service
- * has one repo module to import from, with no import cycle back to
- * `image-sighting.ts` (which itself calls into the derivation service).
+ * DB helpers for `image-capture-derivation.ts`'s `deriveAndStoreImageCapture`,
+ * kept together here to avoid an import cycle back to `image-sighting.ts`.
  */
 export async function getImageCaptureState(
   db: Database | DrizzleTransaction,
@@ -1365,16 +1356,13 @@ const imageReferenceCondition = (
   return or(...Object.values(byEdge))!;
 };
 
-const anyForeignKeyImageReferenceCondition = (outerImage: typeof image) =>
-  imageReferenceCondition(outerImage, "any-fk");
-
 const cullablePendingImageWhere = (cutoffDate: Date) =>
   and(
     eq(image.status, "PENDING"),
     lt(image.createdAt, cutoffDate),
     // Any reference, including a tombstoned join-row owner, protects this hard
     // delete. PostgreSQL still enforces that FK even though no page renders it.
-    not(anyForeignKeyImageReferenceCondition(image)),
+    not(imageReferenceCondition(image, "any-fk")),
   );
 
 /**
@@ -1845,7 +1833,7 @@ export const deleteUnconsumedPendingBrowserImages = async (
           inArray(image.id, candidateIds),
           eq(image.status, "PENDING"),
           notDeleted(image),
-          not(anyForeignKeyImageReferenceCondition(image)),
+          not(imageReferenceCondition(image, "any-fk")),
           eq(browserMediaReservation.userId, owner.userId),
           eq(browserMediaReservation.ledgerPartyId, owner.ledgerPartyId),
           eq(browserMediaReservation.grantId, owner.grantId),
@@ -3321,7 +3309,7 @@ async function discardLockedPendingImages(
           image.id,
           locked.map(({ id }) => id),
         ),
-        not(anyForeignKeyImageReferenceCondition(image)),
+        not(imageReferenceCondition(image, "any-fk")),
       ),
     );
   const removed: ImageId[] = [];
@@ -3387,7 +3375,7 @@ export const discardStagedUploads = async (
           inArray(image.id, [...expectedKeys.keys()]),
           eq(image.status, "PENDING"),
           notDeleted(image),
-          not(anyForeignKeyImageReferenceCondition(image)),
+          not(imageReferenceCondition(image, "any-fk")),
         ),
       )
       .orderBy(asc(image.id))

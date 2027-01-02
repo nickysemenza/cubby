@@ -138,20 +138,7 @@ export function useOptimisticDelete<
 
   // Opens the dialog for a single row (row menu / swipe action). Not part of
   // the bulk-action toolbar, so nothing needs to resolve on close.
-  const requestDelete = useCallback(
-    (item: TData) => {
-      bulkResolveRef.current = null;
-      setDeleteTargets([
-        {
-          ...item,
-          displayName: entityActionRowTitle(item, titledEntity),
-        },
-      ]);
-    },
-    [titledEntity],
-  );
-
-  const requestActionRowDelete = useCallback(
+  const openSingleDelete = useCallback(
     (item: EntityActionRow) => {
       bulkResolveRef.current = null;
       setDeleteTargets([
@@ -159,6 +146,27 @@ export function useOptimisticDelete<
       ]);
     },
     [titledEntity],
+  );
+
+  const requestDelete = useCallback(
+    (item: TData) => openSingleDelete(item),
+    [openSingleDelete],
+  );
+
+  const renderDeleteMenuItem = useCallback(
+    (item: EntityActionRow) => (
+      <>
+        <DropdownMenuSeparator />
+        <VerbMenuItem
+          verb="delete"
+          onSelect={(event) => {
+            event.stopPropagation();
+            openSingleDelete(item);
+          }}
+        />
+      </>
+    ),
+    [openSingleDelete],
   );
 
   // Settle the bulk action's held-open promise, if this dialog session came
@@ -186,19 +194,8 @@ export function useOptimisticDelete<
   const combinedExtraActions = useMemo(() => {
     if (!deletable) return undefined;
 
-    return (row: TData) => (
-      <>
-        <DropdownMenuSeparator />
-        <VerbMenuItem
-          verb="delete"
-          onSelect={(e) => {
-            e.stopPropagation();
-            requestDelete(row);
-          }}
-        />
-      </>
-    );
-  }, [deletable, requestDelete]);
+    return (row: TData) => renderDeleteMenuItem(row);
+  }, [deletable, renderDeleteMenuItem]);
 
   const submitDelete = useCallback(async () => {
     if (!deleteTargets || deleteTargets.length === 0) return;
@@ -264,25 +261,14 @@ export function useOptimisticDelete<
             priority: 1000,
             use: () => ({
               run: requestBulkDelete,
-              rowMenuItem: (row) => (
-                <>
-                  <DropdownMenuSeparator />
-                  <VerbMenuItem
-                    verb="delete"
-                    onSelect={(event) => {
-                      event.stopPropagation();
-                      requestActionRowDelete(row);
-                    }}
-                  />
-                </>
-              ),
+              rowMenuItem: (row) => renderDeleteMenuItem(row),
               // The list workbench hosts this once so non-table roster modes
               // (Product shelf, Inventory shelf) share the same dialog state.
               dialog: null,
             }),
           })
         : null,
-    [deletable, requestActionRowDelete, requestBulkDelete],
+    [deletable, renderDeleteMenuItem, requestBulkDelete],
   );
 
   return {

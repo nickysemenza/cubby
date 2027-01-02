@@ -26,7 +26,11 @@ import { getDb } from "~/server/db/helpers/core";
 import { email } from "~/server/db/schema";
 import type { ReportViewer } from "~/server/generic/entity-report/repo/records";
 
-import { type EtaCandidate, resolveDeliveryEstimate } from "./delivery-state";
+import {
+  type EtaCandidate,
+  formatEtaWindowLabel,
+  resolveDeliveryEstimate,
+} from "./delivery-state";
 import { formatDeliveryEstimateBounds } from "./estimate";
 
 type Timeline = Awaited<ReturnType<typeof readShipmentTimeline>>;
@@ -386,11 +390,12 @@ function deliveryForecastBlock(
           key: row.observationId,
           trailing: null,
           title:
-            bounds && bounds.from !== bounds.until && window
-              ? window
-              : [formatCalendarDay(day, "monthDay"), window]
-                  .filter(Boolean)
-                  .join(" · "),
+            formatEtaWindowLabel(
+              formatCalendarDay(day, "monthDay"),
+              bounds,
+              window,
+              true,
+            ) ?? "",
           badges: [
             {
               label:

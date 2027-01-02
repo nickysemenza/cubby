@@ -380,16 +380,16 @@ export const selectControlOptions = {
         trip: "Trip",
         software: "Software",
       },
-      { role: "category", color: "domain-house" },
+      Object.fromEntries(
+        projectKindValues.map((value) => [
+          value,
+          { role: "category" as const, color: projectKindColors[value] },
+        ]),
+      ) as Record<(typeof projectKindValues)[number], Presentation>,
       project_kindDescriptions,
     ),
     projectKindGlyphs,
-  ).map((option) => {
-    return {
-      ...option,
-      color: projectKindColors[option.value],
-    };
-  }),
+  ),
   taskStatus: labeled(taskStatusValues, TASK_STATUS_LABELS, {
     not_started: {
       stage: "waiting",

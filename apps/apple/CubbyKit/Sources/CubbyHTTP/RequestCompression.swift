@@ -10,7 +10,8 @@ package enum RequestCompression {
     /// Off the caller's actor: a page takes several milliseconds. Nil sends the body as it is.
     @concurrent static func gzipIfLarge(_ body: Data) async -> Data? {
         guard body.count >= minimumBytes else { return nil }
-        return gzip(body)
+        guard let compressed = gzip(body), compressed.count < body.count else { return nil }
+        return compressed
     }
 
     package static func gzip(_ body: Data) -> Data? {
@@ -34,6 +35,11 @@ package enum RequestCompression {
             }
         }
         guard status == Z_STREAM_END else { return nil }
-        return output.prefix(Int(stream.total_out))
+        let written = Int(stream.total_out)
+        guard written > 0 else { return Data() }
+        return output.withUnsafeBytes { buffer in
+            guard let baseAddress = buffer.baseAddress else { return Data() }
+            return Data(bytes: baseAddress, count: written)
+        }
     }
 }

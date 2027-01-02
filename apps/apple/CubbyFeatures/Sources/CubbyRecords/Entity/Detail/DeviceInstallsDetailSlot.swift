@@ -5,10 +5,6 @@ import CubbyKit
 import CubbyRecordUI
 import SwiftUI
 
-/// Renders the `device.installs` detail slot natively: lists every live `DeviceInstall` attached
-/// to this physical `Device`, marks the running app copy with `"This app"`, lets the member pause
-/// or resume individual installs, and offers "Pause all" / "Resume all" through
-/// `device.setAllPaused`.
 /// Independent install status flags, dot precedence, badges, and spoken status for a device install.
 struct DeviceInstallStatus: Equatable, Sendable {
     enum DotState: Equatable, Sendable {
@@ -98,6 +94,10 @@ struct DeviceInstallStatus: Equatable, Sendable {
     }
 }
 
+/// Renders the `device.installs` detail slot natively: lists every live `DeviceInstall` attached
+/// to this physical `Device`, marks the running app copy with `"This app"`, lets the member pause
+/// or resume individual installs, and offers "Pause all" / "Resume all" through
+/// `device.setAllPaused`.
 struct DeviceInstallsDetailSlot: View {
     let row: EntityRow
     @Environment(AppModel.self) private var model
@@ -261,9 +261,6 @@ struct DeviceInstallsDetailSlot: View {
         }
         if install.raw["automaticWork"]?.boolValue == false {
             parts.append("Manual work only")
-        }
-        if install.raw.recordValue("updateRequired")?.boolValue == true {
-            parts.append("Update required")
         }
         return parts.joined(separator: " · ")
     }

@@ -13,7 +13,6 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildLadderPivot,
   buildLivelineLatencyPoints,
-  buildRungRecentFilter,
   formatCompactRate,
   formatCoveredCostCell,
   savingsBreakdownText,
@@ -284,7 +283,6 @@ describe("buildLadderPivot", () => {
       (l) => l.id === `extraction:${EXTRACTION_MODEL}`,
     )!;
     const extractionGroup = pivot.groups.find((g) => g.id === "extraction")!;
-    expect(buildRungRecentFilter(planLeaf)).toEqual({ rung: "chat:plan" });
     expect(planLeaf.dailyErrors).toEqual([null, null, 0, 1]);
     expect(pivot.dailyErrors).toEqual([null, null, 0, 1]);
     expect(extractionLeaf.dailyCost).toEqual([0, 0, null, 0.12]);

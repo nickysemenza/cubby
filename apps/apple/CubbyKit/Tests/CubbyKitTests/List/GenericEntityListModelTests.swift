@@ -50,15 +50,8 @@ struct GenericEntityListModelTests {
         #expect(requests.withLock { $0.last?["resultMembership"] } == nil)
     }
 
-    private func makeClient(credential: CubbyCredential = .bearer("tok")) throws -> CubbyClient {
-        let store = InMemorySessionTokenStore()
-        try store.save(credential, for: "localhost:3000")
-        let credentials = CredentialProvider(host: "localhost:3000", store: store)
-        return CubbyClient(
-            baseURL: URL(string: "http://localhost:3000")!,
-            credentials: credentials,
-            session: ListStub.session(parking: true)
-        )
+    private func makeClient() throws -> CubbyClient {
+        try Fixtures.client(session: ListStub.session(parking: true))
     }
 
     /// A declared relation follows the direct reference: a parent project's Tasks section must
@@ -895,13 +888,10 @@ struct GenericEntityListModelTests {
     /// The JSON input of a kernel list request; `.null` for anything else, so a stub that sees a
     /// request off the kernel list route answers it as if unscoped.
     nonisolated private static func body(of request: URLRequest) -> JSONValue {
-        guard request.url?.path == "/api/operations/entity.list",
-            let data = try? StubNetworking.requestBody(request)
-        else {
+        guard request.url?.path == "/api/operations/entity.list" else {
             return .null
         }
-        guard let envelope = try? JSONDecoder().decode(JSONValue.self, from: data) else { return .null }
-        return envelope["input"] ?? .null
+        return StubNetworking.operationInput(of: request) ?? .null
     }
 
     private func productPage(

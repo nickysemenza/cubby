@@ -45,6 +45,7 @@ import {
   TableRow,
 } from "~/ui/primitives/table";
 
+import { EXPLORE_GROUP_BY_LABELS } from "./explore-state";
 import type { PlotInspectTarget } from "./plot-canvas";
 import {
   downloadPlotCsv,
@@ -90,15 +91,8 @@ export { type PlotLedgerState };
 const DEFAULT_PAGE_SIZE = 50;
 const DEFAULT_FLIPPED_COLUMN_PAGE_SIZE = 12;
 
-const DIMENSION_LABELS: Partial<Record<PlotGroupBy, string>> = {
-  spendingCategory: "Category",
-  accountId: "Account",
-  beneficiary: "For",
-  funder: "Paid by",
-};
-
 function dimensionLabel(dim: PlotGroupBy): string {
-  return DIMENSION_LABELS[dim] ?? humanize(dim);
+  return EXPLORE_GROUP_BY_LABELS[dim];
 }
 
 interface PlotLedgerProps {
@@ -1419,9 +1413,7 @@ function FlippedLedgerTable({
               {grandTotal ? (
                 <TableCell className="border-l border-hairline text-right font-mono text-xs tabular-nums">
                   {grandDelta ? (grandDelta.pctText ?? grandDelta.text) : "—"}
-                  {grandDelta && grandTotal && (
-                    <SeriesCompareNote series={[grandTotal]} />
-                  )}
+                  {grandDelta && <SeriesCompareNote series={[grandTotal]} />}
                 </TableCell>
               ) : null}
             </TableRow>

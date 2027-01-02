@@ -12,7 +12,8 @@ import SwiftUI
 
 /// Photo & Voice food estimation with correction-first review.
 /// Uses on-device `FoundationModels` (multimodal vision for photos, text generation for voice/notes)
-/// with deterministic fallback and full item-level editing before saving via `meal.saveFood` (`isEstimate: true`).
+/// with deterministic fallback and full item-level editing before saving via `model.saveBatch`
+/// (`diary.log` or `meal.saveFoods`, `isEstimate: true`).
 struct PhotoVoiceEstimateSheet: View {
     enum Mode: Hashable {
         case photo
@@ -478,24 +479,23 @@ struct PhotoVoiceEstimateSheet: View {
                     assignments.append((other.id, scaledAmount, secondPersonScale))
                 }
                 for (personID, amount, scale) in assignments {
-                    let nutrients = item.nutrientsDictionary.mapValues { $0 * scale }
-                    guard nutrients.values.allSatisfy(\.isFinite), amount?.value.isFinite != false else {
+                    let baseNutrients = item.nutrientsDictionary
+                    guard
+                        baseNutrients.values.allSatisfy({ ($0 * scale).isFinite }),
+                        amount?.value.isFinite != false
+                    else {
                         errorMessage = "Enter smaller portions or nutrient amounts before saving."
                         return
                     }
-                    var entry: [String: JSONValue] = [
-                        "ledgerPartyId": .string(personID),
-                        "sourceKind": .string("manual"), "name": .string(name), "isEstimate": .bool(true),
-                        "nutrients": .object(nutrients.mapValues { .number($0) }),
-                    ]
-                    if let amount {
-                        entry["amount"] = .object([
-                            "value": .number(amount.value), "unit": .string(amount.unit),
-                        ])
-                    } else {
-                        entry["amount"] = .null
-                    }
-                    entries.append(.object(entry))
+                    let draft = DiaryLogDraft(
+                        id: item.id.uuidString,
+                        name: name,
+                        source: .manual(nutrients: baseNutrients),
+                        personID: personID,
+                        amount: amount.map { DiaryAmount(value: $0.value, unit: $0.unit) },
+                        isEstimate: true
+                    )
+                    entries.append(draft.entry(manualScale: scale))
                 }
             }
             try await model.saveBatch(

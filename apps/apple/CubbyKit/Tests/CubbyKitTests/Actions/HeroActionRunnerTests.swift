@@ -8,49 +8,58 @@ import Testing
 
 private typealias HeroStub = StubURLProtocol<HeroActionRunnerTests>
 
-/// The generic hero-action runner: a manifest verb maps to one generated operation, destructive
-/// verbs cannot run unconfirmed, and the request body is exactly the plan's template filled from
-/// the form. Synthetic ids throughout.
-@Suite("HeroActionRunner", .timeLimit(.minutes(1)), .serialized)
-struct HeroActionRunnerTests {
-    private struct Seen: Sendable {
+enum ActionRunnerTestHarness {
+    struct Seen: Sendable {
         let method: String?
         let path: String
         let body: [String: JSONValue]
-        let query: String
     }
 
-    private final class Recorder: Sendable {
+    final class Recorder: Sendable {
         let seen = Mutex<[Seen]>([])
         var requests: [Seen] { seen.withLock { $0 } }
-        var queries: [String] { requests.map(\.query) }
     }
 
-    private func makeRunner() throws -> HeroActionRunner {
-        let store = InMemorySessionTokenStore()
-        try store.save(.bearer("tok"), for: "localhost:3000")
-        let credentials = CredentialProvider(host: "localhost:3000", store: store)
-        return HeroActionRunner(
-            client: CubbyClient(
-                baseURL: URL(string: "http://localhost:3000")!, credentials: credentials,
-                session: HeroStub.session()))
+    static func makeRunner(session: URLSession) throws -> HeroActionRunner {
+        HeroActionRunner(client: try Fixtures.client(session: session))
     }
 
-    private func capture(_ respond: @escaping @Sendable (URLRequest) -> (Int, Data)) -> Recorder {
+    static func capture<T>(
+        on stub: StubURLProtocol<T>.Type,
+        _ respond: @escaping @Sendable (URLRequest) -> (Int, Data)
+    ) -> Recorder {
         let recorder = Recorder()
-        HeroStub.handler.withLock { handler in
+        stub.handler.withLock { handler in
             handler = { request in
                 let fields = StubNetworking.operationFields(of: request)
                 recorder.seen.withLock {
-                    $0.append(
-                        Seen(
-                            method: request.httpMethod, path: request.url?.path ?? "", body: fields,
-                            query: request.url?.query ?? ""))
+                    $0.append(Seen(method: request.httpMethod, path: request.url?.path ?? "", body: fields))
                 }
                 return respond(request)
             }
         }
         return recorder
+    }
+
+    static func row(_ id: String, raw: JSONValue = [:]) -> EntityRow {
+        EntityRow(id: id, title: "Sample", subtitle: nil, imageURL: nil, raw: raw)
+    }
+}
+
+/// The generic hero-action runner: a manifest verb maps to one generated operation, destructive
+/// verbs cannot run unconfirmed, and the request body is exactly the plan's template filled from
+/// the form. Synthetic ids throughout.
+@Suite("HeroActionRunner", .timeLimit(.minutes(1)), .serialized)
+struct HeroActionRunnerTests {
+    private typealias Seen = ActionRunnerTestHarness.Seen
+    private typealias Recorder = ActionRunnerTestHarness.Recorder
+
+    private func makeRunner() throws -> HeroActionRunner {
+        try ActionRunnerTestHarness.makeRunner(session: HeroStub.session())
+    }
+
+    private func capture(_ respond: @escaping @Sendable (URLRequest) -> (Int, Data)) -> Recorder {
+        ActionRunnerTestHarness.capture(on: HeroStub.self, respond)
     }
 
     nonisolated private static let deleted = Data(
@@ -60,7 +69,7 @@ struct HeroActionRunnerTests {
         #"{"expenseId":"EXP-4K7M","storedQuantity":-2,"inventory":null,"sideEffects":{}}"#.utf8)
 
     private static func row(_ id: String, raw: JSONValue = [:]) -> EntityRow {
-        EntityRow(id: id, title: "Sample", subtitle: nil, imageURL: nil, raw: raw)
+        ActionRunnerTestHarness.row(id, raw: raw)
     }
 
     // MARK: - Verb to operation
@@ -182,7 +191,7 @@ struct HeroActionRunnerTests {
             Issue.record("Expected an operation plan")
             return
         }
-        #expect(throws: HeroActionError.missing("location")) {
+        #expect(throws: HeroActionError.missing("Location")) {
             try HeroActionRunner.resolvedValues(
                 operation.fields, values: ["amount": ["value": 1, "unit": "each"]])
         }

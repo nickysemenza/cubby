@@ -159,11 +159,16 @@ const GUARD_STEPS: readonly { file: string; fn: string; steps: string[] }[] = [
   { file: EVENTS, fn: "updatePurchaseEventWhere", steps: ["execute", DEFER] },
   { file: ENTITY_PATCH, fn: "patchEntityRows", steps: [ROW_WRITE, DEFER] },
   { file: ENTITY_PATCH, fn: "bulkPatchEntities", steps: [ROW_WRITE, DEFER] },
-  { file: MERGE, fn: "repointEdge", steps: [ROW_WRITE, DEFER] },
+  { file: MERGE, fn: "repointEdge", steps: ["repointGuardedColumn"] },
   { file: MERGE, fn: "finalizeMerge", steps: [ROW_WRITE] },
   { file: REMOVAL, fn: "removeRows", steps: [ROW_WRITE] },
   { file: DISPOSITIONS, fn: "detach", steps: [ROW_WRITE] },
-  { file: DISPOSITIONS, fn: "applyMergePolicy", steps: [ROW_WRITE, DEFER] },
+  { file: DISPOSITIONS, fn: "repointGuardedColumn", steps: [ROW_WRITE, DEFER] },
+  {
+    file: DISPOSITIONS,
+    fn: "applyMergePolicy",
+    steps: ["repointGuardedColumn"],
+  },
   {
     file: "src/server/ai/fields/fill-job.ts",
     fn: "writeFieldValue",
@@ -596,5 +601,17 @@ describe("table write boundary", () => {
       "updatePurchaseRowWithOrderIdentity(tx, id, { orderId }, before);",
     ])
       expect(writesIn(source)).toEqual([]);
+  });
+  it("inspects every chained .set() call on Drizzle updates", () => {
+    expect(
+      writesIn(
+        'tx.update(purchase).set({ notes: "ok" }).set({ vendorId: next });',
+      )[0]?.tables,
+    ).toEqual(["Purchase"]);
+    expect(
+      writesIn(
+        'tx.update(purchase).set({ notes: "ok" }).set({ displayLabel: "ok" });',
+      ),
+    ).toEqual([]);
   });
 });

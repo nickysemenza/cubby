@@ -127,7 +127,7 @@ package struct FoodEditUndoSection: View {
                             ref: .init(
                                 entity: key,
                                 id: id,
-                                title: unwrapField(conflict.label) ?? conflict.detail
+                                title: (conflict.label.valueIfPresent ?? nil) ?? conflict.detail
                             )
                         )
                     }
@@ -148,9 +148,11 @@ package struct FoodEditUndoSection: View {
     private func pendingRecalculationNotice(_ recalculation: FoodEditUndoRecalculation) -> some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
-                Text(unwrapField(recalculation.message) ?? "Edit undone · Nutrition update pending")
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(CubbyTokens.warning)
+                Text(
+                    (recalculation.message.valueIfPresent ?? nil) ?? "Edit undone · Nutrition update pending"
+                )
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(CubbyTokens.warning)
                 Spacer(minLength: CubbyTokens.Space.sm)
                 Button(isMutating ? "Retrying…" : "Retry update") {
                     Task { await runRetry() }
@@ -159,7 +161,7 @@ package struct FoodEditUndoSection: View {
                 .controlSize(.small)
                 .disabled(isMutating)
             }
-            if let err = unwrapField(recalculation.error), !err.isEmpty {
+            if let err = recalculation.error.valueIfPresent ?? nil, !err.isEmpty {
                 Text(err).foregroundStyle(.secondary)
             }
         }
@@ -176,13 +178,6 @@ package struct FoodEditUndoSection: View {
         case .meal: .meal
         case .cookbook: .cookbook
         case .unrecognized: nil
-        }
-    }
-
-    private func unwrapField(_ field: NativeField<String?>) -> String? {
-        switch field {
-        case .absent: nil
-        case .value(let value): value
         }
     }
 

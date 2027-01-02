@@ -9,6 +9,7 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { findActivePurchaseAgentGrant } from "~/domains/run/server/repo/agent-auth";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { photoRunImage, run as runTable } from "~/server/db/schema";
 import { createLogger } from "~/server/observability/log";
 
@@ -157,6 +158,7 @@ export async function advancePhotoRunsForImageWithRepair(
         eq(photoRunImage.imageId, targetImageId),
         eq(runTable.status, "running"),
         eq(runTable.purpose, "photo_inventory"),
+        notDeleted(runTable),
       ),
     );
   await Promise.all(

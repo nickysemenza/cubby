@@ -7,12 +7,81 @@
 use strict;
 use warnings;
 
+sub strip_comments {
+    my ($s) = @_;
+    my $out = '';
+    my $len = length $s;
+    my $i = 0;
+    my $block_depth = 0;
+    while ($i < $len) {
+        my $c = substr($s, $i, 1);
+        my $two = $i + 1 < $len ? substr($s, $i, 2) : '';
+        if ($block_depth > 0) {
+            if ($two eq '/*') { $block_depth++; $i += 2; next }
+            if ($two eq '*/') { $block_depth--; $i += 2; next }
+            $out .= "\n" if $c eq "\n";
+            $i++;
+            next;
+        }
+        if ($two eq '//') {
+            my $nl = index($s, "\n", $i);
+            last if $nl < 0;
+            $out .= "\n";
+            $i = $nl + 1;
+            next;
+        }
+        if ($two eq '/*') {
+            $block_depth = 1;
+            $i += 2;
+            next;
+        }
+        if ($i + 2 < $len && substr($s, $i, 3) eq '"""') {
+            $out .= '"""';
+            $i += 3;
+            while ($i < $len) {
+                if (substr($s, $i, 1) eq '\\' && $i + 1 < $len) {
+                    $out .= substr($s, $i, 2);
+                    $i += 2;
+                    next;
+                }
+                if ($i + 2 < $len && substr($s, $i, 3) eq '"""') {
+                    $out .= '"""';
+                    $i += 3;
+                    last;
+                }
+                $out .= substr($s, $i, 1);
+                $i++;
+            }
+            next;
+        }
+        if ($c eq '"') {
+            $out .= $c;
+            $i++;
+            while ($i < $len) {
+                my $sc = substr($s, $i, 1);
+                if ($sc eq '\\' && $i + 1 < $len) {
+                    $out .= substr($s, $i, 2);
+                    $i += 2;
+                    next;
+                }
+                $out .= $sc;
+                $i++;
+                last if $sc eq '"';
+            }
+            next;
+        }
+        $out .= $c;
+        $i++;
+    }
+    return $out;
+}
+
 my $failed = 0;
 for my $file (@ARGV) {
     open my $fh, '<', $file or die "$file: $!";
     my $src = do { local $/; <$fh> };
     close $fh;
-    $src =~ s{^[ \t]*//[^\n]*}{}mg;    # comments may name the labels
+    $src = strip_comments($src);    # comments may name the labels
     while ($src =~ /\b(systemName|systemImage)\s*:\s*/g) {
         my ($label, $start) = ($1, pos $src);
         my ($i, $depth, $quoted) = ($start, 0, 0);

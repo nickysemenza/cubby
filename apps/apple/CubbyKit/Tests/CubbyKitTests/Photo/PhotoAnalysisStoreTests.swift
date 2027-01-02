@@ -101,7 +101,7 @@ struct PhotoAnalysisStoreTests {
         #expect(try await store.ids(in: "plants", newerThan: 1) == ["full-plant"])
     }
 
-    // MARK: - v2_library_sighting_sync (PR 5)
+    // MARK: - v2_library_sighting_sync
 
     @Test func unsentLibrarySightingReportsFalse() async throws {
         let store = try makeStore()

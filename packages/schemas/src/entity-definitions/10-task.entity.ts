@@ -5,6 +5,7 @@ import {
   defaultVal,
   hiddenField,
   inheritanceModeField,
+  inheritedFieldExplanationPaths,
   idField,
   optionalVal,
   readField,
@@ -41,28 +42,6 @@ const SUBTASKS = { table: "Task", from: "parentTaskId", to: "id" } as const;
 const OPEN_TASK_STATUSES = taskStatusValues.filter(
   (status) => status !== "done",
 );
-
-const inheritedFieldExplanationPaths = <F extends string>(field: F) => ({
-  projections: {
-    list: field,
-    detail: field,
-    summary: field,
-  },
-  sourceDependencies: [
-    {
-      path: `fields.${field}.result.decision.provenance.source`,
-      label: "Source",
-    },
-    {
-      path: `fields.${field}.current.assignment.value`,
-      label: "Stored override",
-    },
-    {
-      path: `fields.${field}.current.controls.reset.preview.result.decision.outcome.value`,
-      label: "Inherited value",
-    },
-  ],
-});
 
 const entity = defineEntity(
   {

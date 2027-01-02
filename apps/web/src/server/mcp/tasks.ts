@@ -147,6 +147,15 @@ async function loadOwnedRun(
   return row;
 }
 
+function mapRunTaskStatus(
+  status: typeof runTable.$inferSelect.status,
+): Task["status"] {
+  if (status === "completed") return "completed";
+  if (status === "cancelled") return "cancelled";
+  if (status === "failed" || status === "dispatch_failed") return "failed";
+  return "working";
+}
+
 export class RunTaskStore implements TaskStore {
   async create(params: CreateTaskParams): Promise<Task> {
     const principal = readDirectMemberPrincipal();
@@ -181,17 +190,9 @@ export class RunTaskStore implements TaskStore {
         "Run not found for task creation.",
       );
     }
-    const status: Task["status"] =
-      row.status === "completed"
-        ? "completed"
-        : row.status === "cancelled"
-          ? "cancelled"
-          : row.status === "failed" || row.status === "dispatch_failed"
-            ? "failed"
-            : "working";
     return {
       taskId: row.shortcode,
-      status,
+      status: mapRunTaskStatus(row.status),
       statusMessage: mapRunStatusMessage(row),
       createdAt: row.startedAt.toISOString(),
       lastUpdatedAt: row.updatedAt.toISOString(),
@@ -278,18 +279,11 @@ export class RunTaskStore implements TaskStore {
     const parsedRunId = runShortcode.safeParse(taskId);
     if (!parsedRunId.success) return false;
 
-    const db = getDb(principal.context.db);
-    const [row] = await db
-      .select({ status: runTable.status })
-      .from(runTable)
-      .where(
-        and(
-          eq(runTable.shortcode, parsedRunId.data),
-          eq(runTable.actorUserId, userId),
-          isNull(runTable.deletedAt),
-        ),
-      )
-      .limit(1);
+    const row = await loadOwnedRun(
+      getDb(principal.context.db),
+      parsedRunId.data,
+      userId,
+    );
     if (!row) return false;
     if (TERMINAL_RUN_STATUSES.has(row.status)) return true;
 

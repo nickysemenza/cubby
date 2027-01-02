@@ -15,11 +15,7 @@ struct CompanionImageBackgroundTests {
         job: String = "00000000-0000-4000-8000-000000000001",
         attempt: String = "00000000-0000-4000-8000-000000000002"
     ) throws -> ImageProcessingCommand {
-        let value = """
-            {"kind":"describe_image","jobId":"\(job)","attemptId":"\(attempt)","deadline":"2099-01-01T00:00:00Z","source":{"url":"https://example.test/panel.jpg","sha256":"\(String(repeating: "a", count: 64))","contentType":"image/jpeg"},"promptRevision":1,"resultSchemaRevision":1}
-            """
-        return try JSONDecoder.companionImageProcessing.decode(
-            ImageProcessingCommand.self, from: Data(value.utf8))
+        try CompanionImageWorkerTests.describeCommand(job: job, attempt: attempt)
     }
     private func hello() -> ImageProcessingHello {
         .companion(
@@ -27,10 +23,7 @@ struct CompanionImageBackgroundTests {
             imageDescriptionAvailable: true, automaticWork: true)
     }
     private func outboxFile() throws -> URL {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "companion-background-\(UUID())")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return directory.appendingPathComponent("outbox.json")
+        try CompanionImageWorkerTests.tempOutboxFile(prefix: "companion-background-")
     }
     @Test func unreadableOutboxKeepsTheWindowResumable() async throws {
         let fileURL = try outboxFile()
@@ -326,12 +319,12 @@ struct CompanionImageBackgroundTests {
         defer { try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent()) }
         let heartbeat = Gate()
         let execution = Gate()
-        let phases = PhaseFixture()
+        let phases = ActivityRecorder()
         let worker = CompanionImageWorker(
             baseURL: URL(string: "http://127.0.0.1:9")!,
             credentials: CredentialProvider(host: "example.test", store: InMemorySessionTokenStore()),
             deviceID: UUID(), deviceName: "Synthetic phone", foreground: false, outbox: outbox,
-            transport: transport, activityObserver: { phases.record($0.phase) },
+            transport: transport, activityObserver: { phases.record($0) },
             execute: { command in
                 try await execution.pass()
                 return try await BackgroundExecutionFixture().complete(command)
@@ -345,7 +338,7 @@ struct CompanionImageBackgroundTests {
         heartbeat.release()
         #expect(await run.value == false)
         #expect(await worker.isUpdateRequired)
-        #expect(phases.latest == .updateRequired)
+        #expect(phases.activity?.phase == .updateRequired)
         #expect(await transport.releaseCount == 0)
         #expect(await transport.completionCount == 0)
         let pullsAtRefusal = await transport.pullCount
@@ -406,7 +399,7 @@ struct CompanionImageBackgroundTests {
         let hello = hello()
         #expect(await worker.runInBackground(transport: transport, hello: hello) == false)
         #expect(await worker.isUpdateRequired)
-        #expect(phases.latest == .updateRequired)
+        #expect(phases.activity?.phase == .updateRequired)
         let pullsAtRefusal = await transport.pullCount
         #expect(await worker.runInBackground(transport: transport, hello: hello) == false)
         #expect(await transport.pullCount == pullsAtRefusal)
@@ -441,15 +434,15 @@ struct CompanionImageBackgroundTests {
 
     private func makeWorker(
         transport: BackgroundTransportFixture
-    ) throws -> (CompanionImageWorker, PhaseFixture, URL) {
+    ) throws -> (CompanionImageWorker, ActivityRecorder, URL) {
         let fileURL = try outboxFile()
-        let phases = PhaseFixture()
+        let phases = ActivityRecorder()
         let worker = CompanionImageWorker(
             baseURL: URL(string: "http://127.0.0.1:9")!,
             credentials: CredentialProvider(host: "example.test", store: InMemorySessionTokenStore()),
             deviceID: UUID(), deviceName: "Synthetic phone", foreground: false,
             outbox: CompanionResultOutbox<ImageProcessingResult>(fileURL: fileURL),
-            transport: transport, activityObserver: { phases.record($0.phase) },
+            transport: transport, activityObserver: { phases.record($0) },
             execute: { try await BackgroundExecutionFixture().complete($0) })
         return (worker, phases, fileURL.deletingLastPathComponent())
     }
@@ -680,12 +673,6 @@ private actor BackgroundTransportFixture: CompanionImageBackgroundTransport {
     }
 }
 
-private final class PhaseFixture: Sendable {
-    private let phase = Mutex<CompanionImageWorkerActivity.Phase?>(nil)
-    var latest: CompanionImageWorkerActivity.Phase? { phase.withLock { $0 } }
-    func record(_ next: CompanionImageWorkerActivity.Phase) { phase.withLock { $0 = next } }
-}
-
 private actor LeaseDeadlineFixture {
     private(set) var deadline: Date?
     func record(_ deadline: Date?) { self.deadline = deadline }
@@ -696,13 +683,6 @@ private actor BackgroundExecutionFixture {
     func record() { count += 1 }
     func complete(_ command: ImageProcessingCommand) throws -> ImageProcessingResult {
         count += 1
-        return .init(
-            jobId: try CompanionImageCommandMetadata(command).jobID,
-            attemptId: try CompanionImageCommandMetadata(command).attemptID,
-            completedAt: .now,
-            outcome: .failed(
-                .init(
-                    kind: .describeImage,
-                    retryable: true, reason: "Synthetic failure")))
+        return try CompanionImageWorkerTests.failedResult(command)
     }
 }

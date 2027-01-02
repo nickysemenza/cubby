@@ -7,6 +7,7 @@ import {
 import { ExternalFetchError } from "~/server/external-fetch";
 
 import { isExpectedAppError } from "./app-error";
+import { isGateRefusal } from "./db-errors";
 
 /**
  * Why a server failure stays out of Sentry. Each has an owner that already
@@ -29,12 +30,6 @@ const EXTERNAL_FETCH_CODES: ReadonlySet<ExternalFetchError["code"]> = new Set([
   "upstream-refused",
 ]);
 
-// Names survive a second bundle copy of a class, where `instanceof` does not.
-const RETRYABLE_NAMES = new Set([
-  "HouseholdWriteBusyError",
-  "QueuedHouseholdGateBusyError",
-]);
-
 const is =
   (test: (error: Error) => boolean) =>
   (value: unknown): value is Error =>
@@ -47,10 +42,7 @@ const CONTROL: readonly [
 ][] = [
   [
     "retryable",
-    is(
-      (error) =>
-        error instanceof WorkRetryableError || RETRYABLE_NAMES.has(error.name),
-    ),
+    is((error) => error instanceof WorkRetryableError || isGateRefusal(error)),
   ],
   ["deferred", is((error) => error instanceof WorkDeferredError)],
   [

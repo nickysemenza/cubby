@@ -639,8 +639,6 @@ export const fieldSuggestionsInput = z.object({
   entity: z.enum(shortcodeEntities),
   targets: z.array(z.string().min(1)).min(1),
   basis: z.record(z.string(), z.string().nullable()),
-  /** Accepted and ignored: installed apps still send it. */
-  runKey: z.string().uuid().optional(),
   /** Pins any selectable decision model for review-only replay; omitted uses
    * the default routing. */
   decisionModel: supportedDecisionModelSchema.optional(),
@@ -877,8 +875,6 @@ export const externalIdKindSuggestionInput = z.object({
   url: z.string().nullable().default(null),
   productName: z.string().nullable().default(null),
   brandName: z.string().nullable().default(null),
-  /** Accepted and ignored: installed apps still send it. */
-  runKey: z.string().uuid().optional(),
 });
 /** A `FieldSuggestion` over the six non-legacy `ExternalIdKind` values, so
  * the existing hint UI (`FieldSuggestionHint`) consumes it unchanged. `null`

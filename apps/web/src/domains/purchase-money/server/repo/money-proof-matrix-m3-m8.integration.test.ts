@@ -445,7 +445,7 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
       const originalSfRefundExpenseId = sfRefundLinesBefore[0]!.id;
       expect(sfRefundLinesBefore[0]?.date).toBe(bankPostDate);
 
-      // Negative check (Blocker 1): a refunded observation with `orderedAt` = original
+      // Negative check: a refunded observation with `orderedAt` = original
       // Jan 15 order date and NO refund payment `chargedAt` (`payments: []`) MUST NOT
       // misinterpret `orderedAt` as the refund date or pull a March refund back into Jan!
       const datelessRefundObs = await saveOrderObservation({
@@ -977,7 +977,7 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
         .where(eq(expense.id, protectedSvLine!.id));
       expect(afterProtectedSvLine?.date).toBe(memberChosenDate);
 
-      // Part D (Blocker 2): A receipt-first `item_line` refund whose accepted
+      // Part D: A receipt-first `item_line` refund whose accepted
       // merchant date happens to equal `postedDate` (Mar 2) MUST NOT be
       // overwritten by a conflicting later observation or stored-value capture.
       const receiptFirstSameDayOrderId = "SYN-M3-RF-SAMEDAY";
@@ -1104,7 +1104,7 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
         .where(eq(expense.id, rfSameDayLine.id));
       expect(afterRfSameDayLine?.date).toBe(bankPostDate);
 
-      // Part E (Item 1): `orderedAt: null` on a refunded observation carrying
+      // Part E: `orderedAt: null` on a refunded observation carrying
       // independent negative payment `chargedAt` converges cleanly; omitted
       // `tender` + `cardLastFour` refuses to match a `stored_value` refund.
       const nullOrderedOrderId = "SYN-M3-NULL-ORDEREDAT";
@@ -1307,7 +1307,7 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
         );
       expect(afterSvCardLast4Line?.date).toBe(bankPostDate);
 
-      // Part F (Item 2): Equal-date confirmation records accepted date provenance
+      // Part F: Equal-date confirmation records accepted date provenance
       // so a subsequent conflicting observation cannot rewrite Mar 2 -> Feb 28.
       const eqDateOrderId = "SYN-M3-EQ-DATE-CONFIRM";
       const eqDatePurchase = await createPurchaseEventRecord(
@@ -2655,7 +2655,7 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
       expect(ledger.unattributed.funding).toBe(-40);
       expect(ledger.checks.expenseTotal).toBe(60);
 
-      // Conservation check (Item 4): one $25 refund allocation to Member B + TWO
+      // Conservation check: one $25 refund allocation to Member B + TWO
       // unbooked refund lines (-$25 and -$15) -> -$25 funded by Member B, -$15
       // stays in unattributed.funding (never reusing Member B's $25 allocation!).
       const conservationPurchase = await createPurchaseEventRecord(
@@ -3128,7 +3128,7 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
       );
       expect(unprovedOutcome?.result.kind).toBe("conflict");
 
-      // (a2 / Item 5a) A PENDING bank transaction MUST NOT qualify as verified
+      // (a2) A PENDING bank transaction MUST NOT qualify as verified
       // final proof for `future: true` finalization, even when payment details match.
       const pendingBankTx = await seedBankTransaction(ctx.db, {
         accountId: card.id,
@@ -3193,7 +3193,7 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
         [estLine1.id, estLine2.id].sort().map((id) => ({ id, future: true })),
       );
 
-      // (b / Item 5b) Once that bank charge posts (transitioning pending -> posted),
+      // (b) Once that bank charge posts (transitioning pending -> posted),
       // retrying the SAME previously linked `finalObs` auto-finalizes the `future: true`
       // lines IN PLACE, commits the $52 allocation atomically, and preserves
       // creation-time category/notes/ExpenseAttribution.
@@ -3309,7 +3309,7 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
         ledgerAmount: 52,
       });
 
-      // (c / Item 5c) A `future: true` line carrying creation-time metadata/attributions
+      // (c) A `future: true` line carrying creation-time metadata/attributions
       // WITH a prior same-source observation MUST refuse silent soft-deletion when a
       // substitution arrives AND MUST NOT fall through to `tryHandleBankProvenOrderRevision`
       // (which would insert a duplicate actual line alongside the protected future line!).

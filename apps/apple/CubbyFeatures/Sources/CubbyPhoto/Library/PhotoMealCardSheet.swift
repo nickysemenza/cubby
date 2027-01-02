@@ -162,11 +162,7 @@ private struct PhotoMealCardSheet: View {
             }
         }
         .padding(CubbyTokens.Space.sm)
-        .background(CubbyTokens.surface, in: .rect(cornerRadius: CubbyTokens.Radius.sheet))
-        .overlay {
-            RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet)
-                .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
-        }
+        .sunroomSurface(.sheet)
     }
 
     private var chargeNote: String {
@@ -273,11 +269,7 @@ private struct PhotoMealCardSheet: View {
             Separator(inset: CubbyTokens.Space.sm)
             fact("Place", photoLocation(picked))
         }
-        .background(CubbyTokens.surface, in: .rect(cornerRadius: CubbyTokens.Radius.sheet))
-        .overlay {
-            RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet)
-                .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
-        }
+        .sunroomSurface(.sheet)
     }
 
     private func fact(_ label: String, _ value: String) -> some View {

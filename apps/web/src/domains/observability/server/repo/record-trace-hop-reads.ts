@@ -48,6 +48,9 @@ import { storedScalarSql } from "~/server/db/helpers/transform";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import { readStoredChanges } from "~/server/generic/audit-log/repo/audit-log";
 
+const UUID_SQL_PATTERN =
+  "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
+
 export type TraceHop = RecordTrace["hops"][number];
 export type TraceFieldHop = RecordTrace["fieldHops"][number];
 export type TraceRoot = {
@@ -713,7 +716,10 @@ async function readReceiptEvents(
       LEFT JOIN "BrowserAgentCommand" c ON c.id = x."commandId"
       LEFT JOIN "Email" em ON em.id = x."mailEmailId"
       LEFT JOIN "SourceOrderObservation" source ON source.id = x."observationId" AND x."runId" IS NULL
-      LEFT JOIN "Email" adm ON adm.id = (r.input->'admission'->>'confirmationEmailId')::uuid
+      LEFT JOIN "Email" adm ON adm.id = CASE
+        WHEN (r.input->'admission'->>'confirmationEmailId') ~* ${UUID_SQL_PATTERN}
+        THEN (r.input->'admission'->>'confirmationEmailId')::uuid
+      END
       LEFT JOIN "user" au ON au.id = x."actorId"
       LEFT JOIN "user" uu ON uu.id = x."undoActorId"`,
   );

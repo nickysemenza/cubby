@@ -1,10 +1,15 @@
 import type { DurableObjectStorage } from "@cloudflare/workers-types";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 
 import { getDatabaseFreshnessNamespace } from "~/server/cf-env";
 import type {
   CachedDoorbellSession,
   DoorbellSessionEntry,
 } from "~/server/db/freshness/rpc";
+import {
+  sessionDataCookie,
+  sessionTokenCookie,
+} from "~/server/http/session-cookie-patterns";
 import { createLogger } from "~/server/observability/log";
 
 /**
@@ -25,10 +30,6 @@ const CAPTURE_TICKET_HASH_PREFIX = "capture-ticket:";
 
 const log = createLogger("doorbell-session-cache");
 
-const sessionDataCookie =
-  /^(?:__Secure-)?better-auth\.session_data(?:\.\d+)?$/u;
-const sessionTokenCookie =
-  /^(?:__Secure-)?better-auth\.session_token(?:\.\d+)?$/u;
 const tokenHashPattern = /^(?:capture-ticket:)?[0-9a-f]{64}$/u;
 
 export const isCaptureDoorbellTicketHash = (tokenHash: string): boolean =>
@@ -85,13 +86,7 @@ export function presentedSessionToken(
 }
 
 export async function sessionTokenHash(token: string): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(token),
-  );
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
+  return sha256Hex(token);
 }
 
 /** Distinct hash namespace so Capture tickets never collide with cached session tokens. */

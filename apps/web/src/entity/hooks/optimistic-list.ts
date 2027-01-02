@@ -100,9 +100,6 @@ function walkCachedListEnvelope<TSnapshot = unknown>(
     ...envelope,
     [source]: next,
   };
-  const count = z.number().safeParse(envelope.count);
-  if (removed > 0 && count.success)
-    result.count = Math.max(0, count.data - removed);
   return removed > 0 && !removedAcrossPages
     ? decrementRosterTotal(result, removed)
     : result;
@@ -119,14 +116,22 @@ function decrementRosterTotal<T>(page: T, removed: number): T | CachedEnvelope {
         decrementRosterTotal(nested, removed),
       ),
     };
+  const count = z.number().safeParse(envelope.count);
   const meta = listMetadataSchema.safeParse(envelope.meta);
-  if (!meta.success || meta.data.totalCount === undefined) return page;
+  const hasCount = count.success;
+  const hasTotalCount = meta.success && meta.data.totalCount !== undefined;
+  if (!hasCount && !hasTotalCount) return page;
   return {
     ...envelope,
-    meta: {
-      ...meta.data,
-      totalCount: Math.max(0, meta.data.totalCount - removed),
-    },
+    ...(hasCount ? { count: Math.max(0, count.data - removed) } : {}),
+    ...(hasTotalCount
+      ? {
+          meta: {
+            ...meta.data,
+            totalCount: Math.max(0, meta.data.totalCount! - removed),
+          },
+        }
+      : {}),
   };
 }
 

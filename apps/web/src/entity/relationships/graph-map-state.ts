@@ -4,6 +4,8 @@ import {
   type EntityGraphOutput,
 } from "@cubby/schemas/entity-graph";
 
+import { buildUndirectedAdjacency } from "~/ui/data-ink/graph-layout-geometry";
+
 import {
   graphBranchKey,
   graphRefKey,
@@ -75,18 +77,12 @@ export function projectGraphMap(
         allowed.add(edge.id);
     }
   }
-  const adjacency = new Map<string, string[]>();
-  for (const edge of data.edges) {
-    if (!allowed.has(edge.id)) continue;
-    const source = graphRefKey(edge.source);
-    const target = graphRefKey(edge.target);
-    const sourceNeighbors = adjacency.get(source);
-    if (sourceNeighbors) sourceNeighbors.push(target);
-    else adjacency.set(source, [target]);
-    const targetNeighbors = adjacency.get(target);
-    if (targetNeighbors) targetNeighbors.push(source);
-    else adjacency.set(target, [source]);
-  }
+  const adjacency = buildUndirectedAdjacency(
+    data.nodes.map(graphRefKey),
+    data.edges
+      .filter((edge) => allowed.has(edge.id))
+      .map((edge) => [graphRefKey(edge.source), graphRefKey(edge.target)]),
+  );
   const visible = new Set<string>(seedKeys);
   const queue = [...visible];
   for (const key of queue) {

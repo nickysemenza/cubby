@@ -2,7 +2,6 @@
     import CoreImage
     import CubbyKit
     import Foundation
-    import ImageIO
     import UIKit
 
     struct WardrobePairingPhoto {
@@ -11,15 +10,9 @@
         let color: String?
 
         init?(sourceData: Data) {
-            guard let source = CGImageSourceCreateWithData(sourceData as CFData, nil) else { return nil }
-            let options: [CFString: Any] = [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 1280,
-            ]
-            // Encode only pixels, leaving behind source metadata such as EXIF location.
-            guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
-                let data = try? ImageEncoding.encode(image, as: .jpeg(quality: 0.82)),
+            guard
+                let (image, data) = try? WardrobeClient.strippedJPEGThumbnail(
+                    from: sourceData, maxPixelSize: 1280, encoding: .jpeg(quality: 0.82)),
                 data.count <= 2_100_000
             else { return nil }
             self.data = data

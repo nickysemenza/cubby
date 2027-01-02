@@ -61,7 +61,10 @@ import { loadStoredDerived } from "~/server/generic/derived/repo/read";
 import { readPublicEntityRow } from "~/server/generic/derived/service/public-read";
 import { explanationReferenceValues } from "~/server/generic/field-explanation/repo/explanation-reference-values";
 import { loadFieldCountEvidence } from "~/server/generic/field-explanation/repo/field-count-evidence";
-import { withFieldExplanationSnapshot } from "~/server/generic/field-explanation/repo/field-explanation-evidence";
+import {
+  boundJsonValue,
+  withFieldExplanationSnapshot,
+} from "~/server/generic/field-explanation/repo/field-explanation-evidence";
 import { inheritedResetPreview } from "~/server/generic/field-explanation/repo/inherited-reset-preview";
 import { loadFieldResolutionEvidence } from "~/server/generic/field-explanation/repo/resolution-contributors";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -237,48 +240,14 @@ const entityReferenceFromValue = (value: Json): Source["entity"] => {
   return null;
 };
 
-type BoundedEvidence = { value: Json; truncated: boolean };
-
-function boundEvidenceValue(
-  value: Json,
-  state: { remaining: number },
-  depth = 0,
-): BoundedEvidence {
-  if (state.remaining <= 0 || depth >= MAX_EVIDENCE_DEPTH)
-    return { value: "[evidence truncated]", truncated: true };
-  state.remaining -= 1;
-  if (Array.isArray(value)) {
-    const kept = value.slice(0, MAX_EVIDENCE_ARRAY_ITEMS);
-    let truncated = kept.length !== value.length;
-    const bounded: Json[] = [];
-    for (const item of kept) {
-      const result = boundEvidenceValue(item, state, depth + 1);
-      bounded.push(result.value);
-      truncated ||= result.truncated;
-      if (state.remaining <= 0) {
-        truncated ||= bounded.length !== kept.length;
-        break;
-      }
-    }
-    return { value: bounded, truncated };
-  }
-  if (value === null || typeof value !== "object")
-    return { value, truncated: false };
-  const entries = Object.entries(value);
-  const kept = entries.slice(0, MAX_EVIDENCE_OBJECT_FIELDS);
-  let truncated = kept.length !== entries.length;
-  const bounded: Record<string, Json> = {};
-  for (const [key, item] of kept) {
-    const result = boundEvidenceValue(item, state, depth + 1);
-    bounded[key] = result.value;
-    truncated ||= result.truncated;
-    if (state.remaining <= 0) {
-      truncated ||= Object.keys(bounded).length !== kept.length;
-      break;
-    }
-  }
-  return { value: bounded, truncated };
-}
+const boundEvidenceValue = (value: Json, budget: { remaining: number }) =>
+  boundJsonValue(value, {
+    maxDepth: MAX_EVIDENCE_DEPTH,
+    maxArrayItems: MAX_EVIDENCE_ARRAY_ITEMS,
+    maxObjectFields: MAX_EVIDENCE_OBJECT_FIELDS,
+    placeholder: "[evidence truncated]",
+    budget,
+  });
 
 type BoundedSources = {
   sources: Source[];
@@ -286,11 +255,11 @@ type BoundedSources = {
 };
 
 export function boundExplanationSources(sources: Source[]): BoundedSources {
-  const state = { remaining: MAX_EVIDENCE_NODES };
+  const budget = { remaining: MAX_EVIDENCE_NODES };
   const kept = sources.slice(0, MAX_EXPLANATION_SOURCES);
   let truncated = kept.length !== sources.length;
   const bounded = kept.map((source) => {
-    const result = boundEvidenceValue(source.value, state);
+    const result = boundEvidenceValue(source.value, budget);
     truncated ||= result.truncated;
     return { ...source, value: result.value };
   });
@@ -717,10 +686,7 @@ async function loadCurrentQualityControls(
   const row = (await loadPublishedQuality(db, scored.data, [internalId]))[0];
   if (!row) return undefined;
   const recorded = evaluateRow(scored.data, row).exceptions;
-  const entries = Object.entries(row.checks).flatMap(([check, state]) => {
-    const parsed = dataCheck.safeParse(check);
-    return parsed.success ? ([[parsed.data, state]] as const) : [];
-  });
+  const entries = parseQualityCheckEntries(row.checks);
   return buildQualityBreakdown(
     [
       ...new Set([
@@ -757,6 +723,13 @@ async function loadCurrentQualityValues(
   return qualityCheckValues(input.entityKind, detail, (value) =>
     boundEvidenceValue(value, { remaining: MAX_EVIDENCE_NODES }),
   );
+}
+
+function parseQualityCheckEntries(checks: Record<string, string>) {
+  return Object.entries(checks).flatMap(([check, state]) => {
+    const parsed = dataCheck.safeParse(check);
+    return parsed.success ? ([[parsed.data, state]] as const) : [];
+  });
 }
 
 /** Resolve the publication owner inside the explanation's existing MVCC snapshot. */
@@ -1057,10 +1030,7 @@ export function explainInterpretation(
 ) {
   const boundedSources = boundExplanationSources(sources);
   const interpretation = interpretFieldValue(field, value, resolution);
-  const resultLabel = interpretation.result;
   const caveats = [...interpretation.caveats];
-  const nextSteps = interpretation.nextSteps;
-  const summary = interpretation.summary;
   if (resolution?.mode === "inherit") {
     caveats.push(
       "This value follows its source and may change when that source changes.",
@@ -1072,10 +1042,10 @@ export function explainInterpretation(
     );
   return {
     interpretation: {
-      result: resultLabel,
-      summary,
+      result: interpretation.result,
+      summary: interpretation.summary,
       caveats,
-      nextSteps,
+      nextSteps: interpretation.nextSteps,
     },
     finalSources: boundedSources,
   };
@@ -1194,12 +1164,7 @@ function explainPublication({
       storedEntryFor(scoredEntity.data).rulesVersion;
   const checkEntries =
     publishedQualityVersionMatches && parsedPublishedQuality?.success
-      ? Object.entries(parsedPublishedQuality.data.checks).flatMap(
-          ([check, state]) => {
-            const parsed = dataCheck.safeParse(check);
-            return parsed.success ? ([[parsed.data, state]] as const) : [];
-          },
-        )
+      ? parseQualityCheckEntries(parsedPublishedQuality.data.checks)
       : null;
   const qualityBreakdown =
     liveQualityBreakdown ??

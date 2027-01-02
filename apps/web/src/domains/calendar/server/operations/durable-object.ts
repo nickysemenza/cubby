@@ -63,14 +63,6 @@ export class CalendarFeedDurableObject
           await this.markDirty("initialize", env.APP_ORIGIN);
         else if (meta.dirtyReason && meta.origin)
           await this.armDirtyAlarm(dirtyDelayMs(meta.dirtyReason));
-        // Clean cutover: old subscription credentials and documents are disposable.
-        await ctx.storage.delete([
-          "calendar:meta",
-          "calendar:dirty",
-          "calendar:feed:meals",
-          "calendar:feed:tasks",
-          "calendar:feed:all",
-        ]);
       }),
     );
   }

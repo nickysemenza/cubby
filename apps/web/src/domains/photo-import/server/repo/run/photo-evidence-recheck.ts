@@ -150,10 +150,6 @@ function makeLeanedOn(departed: string, staying: string) {
     distinctive(text).some((token) => gone.has(token) && !kept.has(token));
 }
 
-function leanedOn(text: string, departed: string, staying: string): boolean {
-  return makeLeanedOn(departed, staying)(text);
-}
-
 const digits = (text: string) => text.replace(/(?<=\d)[ \t-]+(?=\d)/g, "");
 const printedGtins = (text: string) =>
   [...digits(text).matchAll(/(?<![\p{L}\p{N}])\d+(?![\p{L}\p{N}])/gu)].flatMap(
@@ -271,7 +267,7 @@ function nameNeedsRecheck(
   const named = words(name.replace(/['’]s\b/gi, ""));
   const stayingWords = words(staying);
   return (
-    leanedOn(name, departed, staying) ||
+    makeLeanedOn(departed, staying)(name) ||
     (sizes.some((size) => named.has(size.size!)) &&
       relateSizes(readPrintedSizes(staying), sizes) !== "same") ||
     (!itemRemains &&

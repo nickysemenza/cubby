@@ -37,9 +37,7 @@ import { RpcTarget } from "cloudflare:workers";
 
 /** Default Dynamic Worker compatibility date aligned with the host Worker. */
 const DEFAULT_COMPATIBILITY_DATE = "2026-09-19";
-/** Default CPU ceiling (ms) per dynamic isolate execution. */
 const DEFAULT_CPU_MS = 2_000;
-/** Default subrequest ceiling per dynamic isolate execution. */
 const DEFAULT_SUBREQUESTS = 128;
 /** Bumped when runner-observable deterministic semantics change. */
 const RUNNER_VERSION = 1;

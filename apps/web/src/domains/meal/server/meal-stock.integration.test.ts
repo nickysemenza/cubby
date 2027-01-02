@@ -1,10 +1,11 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { mealStockOut } from "@cubby/schemas/meal";
 import { withTestDb } from "tooling/test/test-setup";
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import * as changeRepo from "~/server/generic/changes/repo/change";
 import { createMcpServer } from "~/server/mcp/server";
 import {
   callMcpTool,
@@ -23,7 +24,11 @@ import {
 } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
-import { getMealStockWorkflow } from "./operations.server";
+import {
+  getMealStockWorkflow,
+  updateMealRecipeWorkflow,
+} from "./operations.server";
+import * as mealCrud from "./repo/crud";
 import { addRecipeToMeal } from "./repo/crud";
 
 const ctx = withTestDb();
@@ -230,4 +235,77 @@ it("keeps a confirmed shortage when another line for the same ingredient is unme
       hasUnmeasuredNeed: true,
     }),
   ]);
+});
+
+it("records a meal source change when updateMealRecipeWorkflow updates a planned recipe", async () => {
+  const herb = await createIngredientFixture(
+    ctx.db,
+    { name: "Synthetic Parsley" },
+    ctx.actor,
+  );
+  const dish = await createRecipeFixture(
+    ctx.db,
+    makeRecipeInput({
+      name: "Synthetic Herb Pasta",
+      sections: [
+        {
+          name: "Main",
+          ingredients: [
+            ingredientRef(herb.id, { amounts: [{ value: 10, unit: "g" }] }),
+          ],
+        },
+      ],
+    }),
+    ctx.actor,
+  );
+  const meal = await insertFieldsFixture(ctx.db, "meal", {
+    date: "2027-01-08",
+    mealType: "dinner",
+  });
+  const added = await addRecipeToMeal(
+    ctx.db,
+    meal.id,
+    { recipeId: dish.id, scale: 1 },
+    ctx.actor,
+  );
+  const recordChangeSpy = vi.spyOn(changeRepo, "recordChange");
+  try {
+    await updateMealRecipeWorkflow(
+      { db: ctx.db, actorContext: ctx.actor },
+      { id: added.mealRecipeId, scale: 2 },
+    );
+    expect(recordChangeSpy).toHaveBeenCalledWith(expect.anything(), {
+      kind: "source",
+      categories: ["meal"],
+    });
+  } finally {
+    recordChangeSpy.mockRestore();
+  }
+});
+
+it("throws MEAL_NOT_FOUND instead of returning empty stock if the target meal disappears mid-flight", async () => {
+  const meal = await insertFieldsFixture(ctx.db, "meal", {
+    date: "2027-01-09",
+    mealType: "dinner",
+  });
+  const mealCode = parseShortcodeFor("meal", meal.shortcode);
+  const request = createTestRequestContext(ctx.db, {
+    auth: { userId: ctx.actor.userId },
+  });
+
+  const rangeSpy = vi
+    .spyOn(mealCrud, "getMealsByDateRange")
+    .mockResolvedValueOnce([]);
+
+  try {
+    await expect(
+      getMealStockWorkflow(
+        ctx.db,
+        { mealId: mealCode },
+        request.services.availability,
+      ),
+    ).rejects.toMatchObject({ reason: "MEAL_NOT_FOUND" });
+  } finally {
+    rangeSpy.mockRestore();
+  }
 });

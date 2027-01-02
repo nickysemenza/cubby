@@ -1,4 +1,6 @@
 import csv
+import json
+import math
 import tempfile
 import unittest
 from decimal import Decimal
@@ -77,3 +79,28 @@ class StatementCsvTests(unittest.TestCase):
         self.assertEqual(original_only["rawDescription"], "BANK ORIGINAL")
         [zero] = self.parse({**fields, "Amount": "0"})
         self.assertEqual(zero["providerAmount"], 0)
+
+    def test_zero_amounts_never_emit_negative_zero(self):
+        for raw in ("-0", "-$0.00", "($0.00)", "0.00"):
+            with self.subTest(raw=raw):
+                parsed = amount(raw)
+                self.assertEqual(parsed, Decimal(0))
+                self.assertFalse(parsed.is_signed())
+
+        cases = (
+            {"Date": "2025-01-02", "Account": "Sample Account",
+             "Merchant": "Sample Merchant", "Original Statement": "", "Amount": "($0.00)"},
+            {"Date": "2025-01-02", "Account Name": "Sample Account",
+             "Description": "Sample Merchant", "Original Description": "",
+             "Amount": "0.00", "Transaction Type": "debit"},
+            {"date": "2025-01-02", "account": "Sample Account", "name": "Sample Merchant",
+             "amount": "0", "type": "regular", "status": "posted"},
+            {"Transaction Date": "2025-01-02", "Description": "", "Merchant": "Sample Merchant",
+             "Type": "Purchase", "Amount (USD)": "0.00"},
+        )
+        for fields in cases:
+            with self.subTest(headers=list(fields)):
+                [row] = self.parse(fields)
+                self.assertEqual(row["providerAmount"], 0.0)
+                self.assertEqual(math.copysign(1.0, row["providerAmount"]), 1.0)
+                self.assertNotIn("-0.0", json.dumps(row))

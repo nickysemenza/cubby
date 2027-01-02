@@ -434,21 +434,16 @@ function candidateRows(
 ) {
   const baseKey = baseResearchEvidenceKey();
   const recent = sql`coalesce(acquisition."latestItemization" >= now() - interval '7 days', false)`;
-  const gapBrand = sql`
-    (CASE WHEN quality.checks->>'product_brand' = ${gap}
-      THEN ${liveQualityGap(productKind, "product_brand", product) ?? sql`false`} ELSE false END)
-    OR (acquisition."latestItemization" >= now() - interval '7 days' AND (${unwaivedGap("product_brand")}))
+  const catalogGapSql = (
+    check: "product_brand" | "product_external_id" | "product_category",
+  ) => sql`
+    (CASE WHEN quality.checks->>${check} = ${gap}
+      THEN ${liveQualityGap(productKind, check, product) ?? sql`false`} ELSE false END)
+    OR (acquisition."latestItemization" >= now() - interval '7 days' AND (${unwaivedGap(check)}))
   `;
-  const gapExternalId = sql`
-    (CASE WHEN quality.checks->>'product_external_id' = ${gap}
-      THEN ${liveQualityGap(productKind, "product_external_id", product) ?? sql`false`} ELSE false END)
-    OR (acquisition."latestItemization" >= now() - interval '7 days' AND (${unwaivedGap("product_external_id")}))
-  `;
-  const gapCategory = sql`
-    (CASE WHEN quality.checks->>'product_category' = ${gap}
-      THEN ${liveQualityGap(productKind, "product_category", product) ?? sql`false`} ELSE false END)
-    OR (acquisition."latestItemization" >= now() - interval '7 days' AND (${unwaivedGap("product_category")}))
-  `;
+  const gapBrand = catalogGapSql("product_brand");
+  const gapExternalId = catalogGapSql("product_external_id");
+  const gapCategory = catalogGapSql("product_category");
   const gapNutrition = sql`
     CASE WHEN quality.checks->>'product_nutrition' = ${gap}
       THEN ${unwaivedGap("product_nutrition")} ELSE false END

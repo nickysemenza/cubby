@@ -8,15 +8,15 @@ import {
   type RecipeCostingInput,
   recipeWasmInput,
 } from "~/lib/recipe-costing";
-import { getRecipeIngredientName } from "~/lib/recipe-graph";
+import {
+  collectIngredientIds,
+  getRecipeIngredientName,
+} from "~/lib/recipe-graph";
 import type { Database } from "~/server/db";
 import { evaluateAvailability } from "~/server/lib/recipe-availability";
 
 import * as recipeRepo from "./crud";
-import {
-  collectCostingIngredientIds,
-  RecipeCostingService,
-} from "./recipe-costing";
+import { RecipeCostingService } from "./recipe-costing";
 
 const now = new Date("2026-01-01T00:00:00.000Z");
 
@@ -186,10 +186,7 @@ describe("recipe-costing v2 wiring", () => {
       ],
     };
 
-    expect(collectCostingIngredientIds([subRecipe])).toEqual([
-      tomatoId,
-      alternateId,
-    ]);
+    expect(collectIngredientIds([subRecipe])).toEqual([tomatoId, alternateId]);
 
     const wasmSub = recipeWasmInput(subRecipe, getRecipeIngredientName);
     expect(wasmSub.recipe_yield).toEqual({ value: 2, unit: "cup" });

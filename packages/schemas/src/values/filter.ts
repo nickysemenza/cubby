@@ -93,13 +93,17 @@ const RANGE_BOUNDS_SEPARATOR = ".." as const;
 
 export const parseRangeBounds = (
   value: string,
-): { from: string | undefined; to: string | undefined } | undefined => {
+):
+  | { from: string; to: string | undefined }
+  | { from: string | undefined; to: string }
+  | undefined => {
   const at = value.indexOf(RANGE_BOUNDS_SEPARATOR);
   if (at === -1) return undefined;
   const from = value.slice(0, at).trim();
   const to = value.slice(at + RANGE_BOUNDS_SEPARATOR.length).trim();
-  if (!from && !to) return undefined;
-  return { from: from || undefined, to: to || undefined };
+  if (from) return { from, to: to || undefined };
+  if (to) return { from: undefined, to };
+  return undefined;
 };
 
 export const formatRangeBounds = (

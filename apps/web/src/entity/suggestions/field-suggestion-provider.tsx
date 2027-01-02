@@ -27,7 +27,15 @@ import {
   useRef,
   useState,
 } from "react";
-import { useFormContext, useFormState, useWatch } from "react-hook-form";
+import {
+  type FieldValues,
+  type Path,
+  type PathValue,
+  useFormContext,
+  useFormState,
+  type UseFormReturn,
+  useWatch,
+} from "react-hook-form";
 import { z } from "zod";
 
 import { Button } from "~/ui/primitives/button";
@@ -79,6 +87,60 @@ export interface FieldSuggestionContextValue {
   readonly applyFinanceCategory: ReturnType<
     typeof useFinanceCategoryApply
   >["apply"];
+}
+
+interface FinanceEditorIdentity {
+  readonly entity: ShortcodeEntity;
+  readonly mode: "create" | "edit";
+  readonly entityId?: string;
+  readonly editorScope?: string;
+}
+
+export function sameFinanceEditor(
+  current: FinanceEditorIdentity | null,
+  expected: FinanceEditorIdentity,
+) {
+  return (
+    current?.entityId === expected.entityId &&
+    current?.entity === expected.entity &&
+    current?.mode === expected.mode &&
+    current?.editorScope === expected.editorScope
+  );
+}
+
+/**
+ * Resets a field's default value to what the finance-category RPC persisted,
+ * while keeping any newer unsaved draft the user typed while the request was
+ * in flight. Shared between single-field and batch finance applies.
+ */
+export function resetAppliedFinanceField<TFieldValues extends FieldValues>({
+  form,
+  name,
+  previousDraft,
+  savedDefaultValue,
+  clearAutoFilled,
+}: {
+  form: Pick<
+    UseFormReturn<TFieldValues>,
+    "getValues" | "resetField" | "setValue"
+  >;
+  name: Path<TFieldValues>;
+  previousDraft: unknown;
+  savedDefaultValue: PathValue<TFieldValues, Path<TFieldValues>>;
+  clearAutoFilled: () => void;
+}) {
+  const latestDraft = form.getValues(name);
+  const changedDuringApply =
+    basisValueOf(latestDraft) !== basisValueOf(previousDraft);
+  form.resetField(name, { defaultValue: savedDefaultValue });
+  if (changedDuringApply) {
+    // Keep the newer draft against the category actually saved by the RPC.
+    form.setValue(name, latestDraft, {
+      shouldDirty: true,
+      shouldTouch: true,
+    });
+  }
+  clearAutoFilled();
 }
 
 const FieldSuggestionContext =
@@ -246,9 +308,14 @@ export function FieldSuggestionProvider({
     control: form.control,
     name: targetPaths,
   });
+  const financeReviewBasisPaths = useMemo(
+    () =>
+      ["purchaseId", "productId", "vendorId"].map((key) => paths?.[key] ?? key),
+    [paths],
+  );
   const targetFormState = useFormState({
     control: form.control,
-    name: [...targetPaths, ...watchedPaths],
+    name: [...targetPaths, ...watchedPaths, ...financeReviewBasisPaths],
   });
   const currentRecordResolutions = useMemo<FieldResolutions>(() => {
     const current: FieldResolutions = {};
@@ -375,8 +442,8 @@ export function FieldSuggestionProvider({
       if (
         persistedEntityId &&
         target.financeReview === "finance" &&
-        ["purchaseId", "productId", "vendorId"].some(
-          (key) => form.getFieldState(paths?.[key] ?? key).isDirty,
+        financeReviewBasisPaths.some(
+          (path) => form.getFieldState(path, targetFormState).isDirty,
         )
       )
         return;
@@ -413,7 +480,7 @@ export function FieldSuggestionProvider({
     basis,
     authoritativeResolutions,
     persistedEntityId,
-    paths,
+    financeReviewBasisPaths,
   ]);
   const suggestedSource = useMemo(
     () =>
@@ -601,6 +668,26 @@ export function FieldSuggestionProvider({
     ],
   );
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const activeEditorRef = useRef({
+    entity,
+    mode,
+    entityId: persistedEntityId,
+    editorScope: scopeKey ?? persistedEntityId,
+  });
+  activeEditorRef.current = {
+    entity,
+    mode,
+    entityId: persistedEntityId,
+    editorScope: scopeKey ?? persistedEntityId,
+  };
+
   const batch = Object.entries(value.suggestions).flatMap(([key, proposal]) =>
     proposal?.financeReview &&
     actionableSuggestion(proposal, value.currentValueFor(key))
@@ -615,38 +702,39 @@ export function FieldSuggestionProvider({
         batch[0]?.proposal.financeReview?.fingerprint,
     );
   const applyBatch = async () => {
+    const openingEditor = activeEditorRef.current;
+    const isSameEditor = () =>
+      mountedRef.current &&
+      sameFinanceEditor(activeEditorRef.current, openingEditor);
     setBatchFailure(null);
     const drafts = new Map(
       batch.map(({ key }) => [key, form.getValues(paths?.[key] ?? key)]),
     );
     try {
       await financeApply.applyMany(batch.map(({ proposal }) => proposal));
+      if (!isSameEditor()) return;
       for (const { key, proposal } of batch) {
         const path = paths?.[key] ?? key;
-        const latestDraft = form.getValues(path);
-        const changedDuringApply =
-          basisValueOf(latestDraft) !== basisValueOf(drafts.get(key));
         const field = entityMetadata(queryClient, entity).fields.fields.find(
           (item) => item.key === key,
         );
-        form.resetField(path, {
-          defaultValue: field?.reference
+        resetAppliedFinanceField({
+          form,
+          name: path,
+          previousDraft: drafts.get(key),
+          savedDefaultValue: field?.reference
             ? {
                 id: proposal.value,
                 name: proposal.label ?? proposal.value,
                 shortcode: proposal.value,
               }
             : proposal.value,
+          clearAutoFilled: () => clearAutoFilled(key),
         });
-        if (changedDuringApply)
-          form.setValue(path, latestDraft, {
-            shouldDirty: true,
-            shouldTouch: true,
-          });
-        clearAutoFilled(key);
       }
       await refreshSuggestions();
     } catch (error) {
+      if (!isSameEditor()) return;
       setBatchFailure(error);
     }
   };

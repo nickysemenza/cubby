@@ -207,20 +207,12 @@ const optionQueryRowSchema = z.object({
 });
 type OptionQueryRow = z.output<typeof optionQueryRowSchema>;
 
-const parseOptionQueryRow = <Row>(row: Row): OptionQueryRow =>
-  optionQueryRowSchema.parse(row);
-
 const toOptionRow = (row: OptionQueryRow): OptionRow => ({
   id: row.id,
   label: row.label,
   detail: row.detail ?? null,
 });
 
-/**
- * Minimal option rows for high-cardinality list filters. This deliberately
- * bypasses entity mappers: a dropdown never needs images, relation hydration,
- * pricing, counts, or data-quality enrichment.
- */
 /** A pasted shortcode finds its record even when the label never contains it. */
 const matchesLabelOrCode = (
   label: AnyColumn | SQL,
@@ -231,6 +223,11 @@ const matchesLabelOrCode = (
   return byLabel && or(byLabel, formatSearchTerm(code, search.trim()));
 };
 
+/**
+ * Minimal option rows for high-cardinality list filters. This deliberately
+ * bypasses entity mappers: a dropdown never needs images, relation hydration,
+ * pricing, counts, or data-quality enrichment.
+ */
 async function loadRows(
   db: Database,
   input: Extract<FilterOptionsInput, { kind: FilterOptionKind }>,
@@ -282,7 +279,7 @@ async function loadRows(
   // Drop the lookahead row before parsing or decorating.
   const rows = selectedOnly ? fetched : fetched.slice(0, input.limit);
   const parsedRows = rows.map((row) => ({
-    ...parseOptionQueryRow(row),
+    ...optionQueryRowSchema.parse(row),
     detail: detailOf(spec.detail, row.details),
   }));
   if (!spec.decorate || parsedRows.length === 0)
@@ -376,7 +373,7 @@ async function loadEntityRows(
     hasNextPage,
     rows: imageRows.map((row) => {
       const option: EntityOptionRow = toOptionRow(
-        parseOptionQueryRow({ id: row.id, label: row.label }),
+        optionQueryRowSchema.parse({ id: row.id, label: row.label }),
       );
       if (detail) option.detail = detailOf(detail, row.details);
       if (count) option.count = Number(row.count);
@@ -482,54 +479,32 @@ export async function getFilterOptions(
 ): Promise<FilterOptionsOut> {
   if (input.source === "relation") return loadRelatedOptions(db, input);
   if (input.source === "tags") return getTagFilterOptions(db, input);
-  if (input.source === "entity") {
-    const withDates = input.include.includes("dates");
-    const [pageResult, selectedResult] = await Promise.all([
-      loadEntityRows(db, input, false),
-      input.selectedIds.length > 0
-        ? loadEntityRows(db, input, true)
-        : { rows: [], hasNextPage: false },
-    ]);
-    const pageRowsRaw = pageResult.rows;
-    const selectedRowsRaw = selectedResult.rows;
-    const combinedRaw = [...pageRowsRaw, ...selectedRowsRaw];
-    const datedRows =
-      withDates && combinedRaw.length > 0
-        ? await withOptionDates(db, input, combinedRaw)
-        : null;
-    const pageRows = datedRows
-      ? datedRows.slice(0, pageRowsRaw.length)
-      : pageRowsRaw;
-    const selectedRows = datedRows
-      ? datedRows.slice(pageRowsRaw.length)
-      : selectedRowsRaw;
-    const byId = new Map(pageRows.map((row) => [row.id, row]));
-    for (const row of selectedRows) byId.set(row.id, row);
-    return {
-      items: [...byId.values()].map(({ detail, ...row }) =>
-        detail ? { ...row, detail } : row,
-      ),
-      nextCursor: pageResult.hasNextPage
-        ? String(Number(input.cursor ?? "0") + input.limit)
-        : null,
-    };
-  }
+  const load =
+    input.source === "entity"
+      ? (selectedOnly: boolean) => loadEntityRows(db, input, selectedOnly)
+      : (selectedOnly: boolean) => loadRows(db, input, selectedOnly);
   const [pageResult, selectedResult] = await Promise.all([
-    loadRows(db, input, false),
+    load(false),
     input.selectedIds.length > 0
-      ? loadRows(db, input, true)
+      ? load(true)
       : { rows: [], hasNextPage: false },
   ]);
-  const byId = new Map(pageResult.rows.map((row) => [row.id, row]));
-  for (const row of selectedResult.rows) byId.set(row.id, row);
-
-  const items = [...byId.values()].map(({ id, label, detail }) => {
-    const item: FilterOptionsOut["items"][number] = { id, label };
-    if (detail) item.detail = detail;
-    return item;
-  });
+  let pageRows = pageResult.rows;
+  let selectedRows = selectedResult.rows;
+  if (input.source === "entity" && input.include.includes("dates")) {
+    const combinedRaw = [...pageRows, ...selectedRows];
+    if (combinedRaw.length > 0) {
+      const datedRows = await withOptionDates(db, input, combinedRaw);
+      pageRows = datedRows.slice(0, pageResult.rows.length);
+      selectedRows = datedRows.slice(pageResult.rows.length);
+    }
+  }
+  const byId = new Map(pageRows.map((row) => [row.id, row]));
+  for (const row of selectedRows) byId.set(row.id, row);
   return {
-    items,
+    items: [...byId.values()].map(({ detail, ...row }) =>
+      detail ? { ...row, detail } : row,
+    ),
     nextCursor: pageResult.hasNextPage
       ? String(Number(input.cursor ?? "0") + input.limit)
       : null,

@@ -174,99 +174,113 @@ function OrderReview({ id, close }: { id: string; close: () => void }) {
           >
             Preview replacement
           </Button>
-          {review?.resolution.kind === "replace_lines" && (
-            <section>
-              <p>
-                Recorded spend {money(review.spend.before)} →{" "}
-                {money(review.spend.after)}
-              </p>
-              {review.resolution.lines.map((binding) => (
-                <p key={binding.lineIndex}>
-                  <RecordPillHost host="prose">
-                    {data.lines[binding.lineIndex]?.title}
-                    {binding.expenseId ? (
-                      <>
+          {review?.resolution.kind === "replace_lines" &&
+            (() => {
+              const replacement = review.resolution;
+              return (
+                <section>
+                  <p>
+                    Recorded spend {money(review.spend.before)} →{" "}
+                    {money(review.spend.after)}
+                  </p>
+                  {review.resolution.lines.map((binding) => (
+                    <p key={binding.lineIndex}>
+                      <RecordPillHost host="prose">
+                        {data.lines[binding.lineIndex]?.title}
+                        {binding.expenseId ? (
+                          <>
+                            {" · "}
+                            <EntityRefLink
+                              entity="expense"
+                              id={binding.expenseId}
+                            />
+                          </>
+                        ) : null}
                         {" · "}
-                        <EntityRefLink
-                          entity="expense"
-                          id={binding.expenseId}
-                        />
-                      </>
-                    ) : null}
-                    {" · "}
-                    {binding.productId ? (
-                      <EntityRefLink entity="product" id={binding.productId} />
-                    ) : (
-                      "No Product"
-                    )}
-                  </RecordPillHost>
-                </p>
-              ))}
-              {review.classificationChanges?.map((change) => (
-                <p key={change}>{change}</p>
-              ))}
-              {review.originalAttributions.map((share) => (
-                <p key={`${share.expenseId}-${share.role}-${share.partyId}`}>
-                  <RecordPillHost host="prose">
-                    Recorded{" "}
-                    <EntityRefLink entity="expense" id={share.expenseId} /> ·{" "}
-                    {share.role} ·{" "}
-                    {share.partyId ? (
-                      <EntityRefLink entity="ledgerParty" id={share.partyId} />
-                    ) : (
-                      "Unattributed"
-                    )}{" "}
-                    · {money(share.amount)}
-                  </RecordPillHost>
-                </p>
-              ))}
-              {review.payments.map((payment, index) => (
-                <p key={`${data.fingerprint}-recorded-payment-${index}`}>
-                  Recorded payment · {payment.tender ?? "Unknown tender"} ·{" "}
-                  {money(payment.amount)}
-                </p>
-              ))}
-              {review.proposedPayments.map((payment, index) => (
-                <p key={`${data.fingerprint}-printed-payment-${index}`}>
-                  Printed payment · {payment.tender ?? "Unknown tender"} ·{" "}
-                  {money(payment.amount)}
-                </p>
-              ))}
-              {review.attributions.map((share) => (
-                <p key={`${share.lineIndex}-${share.role}-${share.partyId}`}>
-                  <RecordPillHost host="prose">
-                    Line {share.lineIndex + 1} · {share.role} ·{" "}
-                    {share.partyId ? (
-                      <EntityRefLink entity="ledgerParty" id={share.partyId} />
-                    ) : (
-                      "Unattributed"
-                    )}{" "}
-                    · {money(share.amount)}
-                  </RecordPillHost>
-                </p>
-              ))}
-              <p>Statement allocations {money(review.allocationTotal)}</p>
-              <Button
-                disabled={pending}
-                onClick={() =>
-                  resolve.mutate(
-                    {
-                      id,
-                      action: "apply",
-                      reviewedReplacement:
-                        review.resolution.kind === "replace_lines"
-                          ? review.resolution
-                          : undefined,
-                      reviewedFingerprint: review.reviewedFingerprint,
-                    },
-                    { onSuccess: close },
-                  )
-                }
-              >
-                Apply reviewed replacement
-              </Button>
-            </section>
-          )}
+                        {binding.productId ? (
+                          <EntityRefLink
+                            entity="product"
+                            id={binding.productId}
+                          />
+                        ) : (
+                          "No Product"
+                        )}
+                      </RecordPillHost>
+                    </p>
+                  ))}
+                  {review.classificationChanges?.map((change) => (
+                    <p key={change}>{change}</p>
+                  ))}
+                  {review.originalAttributions.map((share) => (
+                    <p
+                      key={`${share.expenseId}-${share.role}-${share.partyId}`}
+                    >
+                      <RecordPillHost host="prose">
+                        Recorded{" "}
+                        <EntityRefLink entity="expense" id={share.expenseId} />{" "}
+                        · {share.role} ·{" "}
+                        {share.partyId ? (
+                          <EntityRefLink
+                            entity="ledgerParty"
+                            id={share.partyId}
+                          />
+                        ) : (
+                          "Unattributed"
+                        )}{" "}
+                        · {money(share.amount)}
+                      </RecordPillHost>
+                    </p>
+                  ))}
+                  {review.payments.map((payment, index) => (
+                    <p key={`${data.fingerprint}-recorded-payment-${index}`}>
+                      Recorded payment · {payment.tender ?? "Unknown tender"} ·{" "}
+                      {money(payment.amount)}
+                    </p>
+                  ))}
+                  {review.proposedPayments.map((payment, index) => (
+                    <p key={`${data.fingerprint}-printed-payment-${index}`}>
+                      Printed payment · {payment.tender ?? "Unknown tender"} ·{" "}
+                      {money(payment.amount)}
+                    </p>
+                  ))}
+                  {review.attributions.map((share) => (
+                    <p
+                      key={`${share.lineIndex}-${share.role}-${share.partyId}`}
+                    >
+                      <RecordPillHost host="prose">
+                        Line {share.lineIndex + 1} · {share.role} ·{" "}
+                        {share.partyId ? (
+                          <EntityRefLink
+                            entity="ledgerParty"
+                            id={share.partyId}
+                          />
+                        ) : (
+                          "Unattributed"
+                        )}{" "}
+                        · {money(share.amount)}
+                      </RecordPillHost>
+                    </p>
+                  ))}
+                  <p>Statement allocations {money(review.allocationTotal)}</p>
+                  <Button
+                    disabled={pending}
+                    onClick={() =>
+                      resolve.mutate(
+                        {
+                          id,
+                          action: "apply",
+                          reviewedReplacement: replacement,
+                          reviewedFingerprint: review.reviewedFingerprint,
+                        },
+                        { onSuccess: close },
+                      )
+                    }
+                  >
+                    Apply reviewed replacement
+                  </Button>
+                </section>
+              );
+            })()}
         </>
       )}
     </Overlay>

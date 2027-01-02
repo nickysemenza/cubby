@@ -76,7 +76,6 @@ struct RecordRowLinks: Equatable {
 struct RecordRowView: View {
     let row: ReportPresentation.RecordRow
     var large = false
-    var informational = false
     /// Runs the row's commands (a run's approve, apply, dismiss); nil where none are offered.
     var model: ReportSlotModel?
 
@@ -112,7 +111,7 @@ struct RecordRowView: View {
                 }
             }
             let trailing = row.commands.filter { $0.id != leading?.command.id }
-            if !informational, let model, !trailing.isEmpty {
+            if let model, !trailing.isEmpty {
                 ReportCommandBar(commands: trailing, model: model)
             }
         }
@@ -122,7 +121,7 @@ struct RecordRowView: View {
     /// task's Done): drawn leading with the declared verb's glyph, as list rows draw it, instead
     /// of a second line of buttons. Commands with inputs or a confirmation keep the bar.
     private var leadingCommand: (command: ReportCommand, symbol: CubbyIcon)? {
-        guard !informational, model != nil, row.commands.count == 1, let command = row.commands.first,
+        guard model != nil, row.commands.count == 1, let command = row.commands.first,
             (command.inputs ?? []).isEmpty, command.declaredConfirmation == nil,
             let entity = row.entity, EntityCatalog[entity].presentation.listRowCommand == command.id,
             let verb = EntityHeroActionID(rawValue: command.id),
@@ -277,7 +276,7 @@ struct RecordRowView: View {
 
     /// The raw block and an external link a row carries beyond its title and lines.
     @ViewBuilder private func extras(linked: Bool) -> some View {
-        if !informational, let label = row.detailLabel, let text = row.detailText {
+        if let label = row.detailLabel, let text = row.detailText {
             VStack(alignment: .leading) {
                 Text(label).font(.caption.weight(.medium))
                 Text(text).font(.caption.monospaced()).textSelection(.enabled)
@@ -543,8 +542,6 @@ struct RecordsBlockView: View {
     @State private var busy = false
     @State private var selectedCapture: String?
     @State private var captureOffset = 0
-    // The one finance verb (`records.verbs`) native runs; the rest hand off to web.
-    @State private var receiving: ReceivingModel?
     // The answers to the block's choices (a prepared import's per-line decisions).
     @State private var answers = ReportChoiceAnswers()
 
@@ -676,9 +673,6 @@ struct RecordsBlockView: View {
             }
             verbs
         }
-        .sheet(item: $receiving) { model in
-            ReceiveExpenseSheet(model: model)
-        }
         .frame(maxWidth: .infinity, alignment: .leading)
         .sheet(item: $action) { model in
             HeroActionSheet(model: model) { outcome in finish(outcome) }
@@ -754,15 +748,8 @@ struct RecordsBlockView: View {
         switch verb.verb {
         case .receiveExpense:
             let productID = host?.row.raw.recordValue("productId")?.stringValue
-            Button {
-                guard let host, let productID else { return }
-                receiving = ReceivingModel(
-                    expenseID: host.row.id, productID: ProductCode(productID), service: appModel.client)
-            } label: {
-                Label("Receive into Inventory", icon: .inbox)
-            }
-            .disabled(verb.disabledReason != nil || productID == nil)
-            .accessibilityIdentifier("receive.open.\(host?.row.id ?? "")")
+            ReceiveExpenseButton(expenseID: host?.row.id ?? "", productID: productID ?? "")
+                .disabled(verb.disabledReason != nil || productID == nil)
         // Handed off to web (`native-coverage.ts`): `verbs` draws their web rows instead.
         case .matchStatement, .splitExpense, .assignLinePerson, .linkExpenses, .linkProducts:
             EmptyView()

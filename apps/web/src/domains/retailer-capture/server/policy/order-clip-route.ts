@@ -1,3 +1,4 @@
+import { cents } from "@cubby/schemas/values/money";
 import { isEqual, pickBy } from "es-toolkit";
 
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
@@ -63,7 +64,7 @@ export const addsNothingTo = <T extends RecordedOrder>(
   existing.state.itemized &&
   !existing.state.hasHeldEvidence &&
   existing.state.stage !== "needs_review" &&
-  existing.totalMinor === BigInt(centsOf(order.total)) &&
+  existing.totalMinor === BigInt(cents(order.total)) &&
   (isAnsweredByRecord(doubts) || (previouslySeen && !doubts.length)) &&
   lacksOnlyPaidAmount(order);
 
@@ -78,7 +79,7 @@ type RecordedLine = {
 function chargeTotals(charges: readonly { kind: string; amount: number }[]) {
   const totals: Record<string, number> = {};
   for (const { kind, amount } of charges)
-    totals[kind] = (totals[kind] ?? 0) + centsOf(amount);
+    totals[kind] = (totals[kind] ?? 0) + cents(amount);
   return pickBy(totals, (total) => total !== 0);
 }
 
@@ -109,7 +110,7 @@ export function printsSameLines(
         titles.includes(foldTitle(item.title)) &&
         amount !== null &&
         item.amount !== null &&
-        centsOf(amount) === centsOf(item.amount);
+        cents(amount) === cents(item.amount);
       const exact = items.findIndex(
         (item) => item.quantity === count && matches(item),
       );
@@ -128,8 +129,6 @@ const needsEnrichment = (state: PurchaseState) =>
 
 const isCurrentFingerprint = (value: string | null): value is string =>
   value !== null && (value.startsWith("v3:") || value.startsWith("client:"));
-
-const centsOf = (value: number) => Math.round(value * 100);
 
 /**
  * Whether a first passive visit (no v3 `recordedFingerprint`) to an already
@@ -180,5 +179,5 @@ export function canFirstVisitEnrich(input: {
     input.existing.totalMinor === null
   )
     return false;
-  return BigInt(centsOf(input.extracted.total)) === input.existing.totalMinor;
+  return BigInt(cents(input.extracted.total)) === input.existing.totalMinor;
 }

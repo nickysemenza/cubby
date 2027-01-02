@@ -2,9 +2,7 @@
  * stays one Purchase, and does not come back once a member deleted it. */
 import type { ActorContext } from "@cubby/schemas/context";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import type { MailResolveInput } from "@cubby/schemas/mailbox-research";
-import { mailResearchRunInput } from "@cubby/schemas/run-fields";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { eq, isNull } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -46,6 +44,7 @@ import {
 
 import { resolveMail } from "./mail-tool";
 import {
+  admitMailRunFixture,
   bookedChargeFixture,
   mailSource,
   memberImport,
@@ -109,32 +108,12 @@ describe("a mail that names an order without its total", () => {
     const admit = async (
       mail: Awaited<ReturnType<typeof retainedMailFixture>>,
     ) => {
-      const run = await insertWithShortcode(ctx.db, "run", {
-        purpose: "mail_import",
-        coordinatorModel: coordinatorModelFor("mail_import"),
-        status: "running",
-        trigger: "discovery",
-        ledgerPartyId: party.id,
-        actorUserId: ctx.actor.userId,
-        actorName: party.name,
-        actorEmail: "synthetic@example.test",
-        actorLedgerPartyShortcode: party.shortcode,
-        actorLedgerPartyName: party.name,
-        actorLedgerPartyKind: "member",
-        input: mailResearchRunInput.parse({
-          kind: "mail_research",
-          sources: [{ orderMailId: mail.id, checksum: mail.rawChecksum }],
-        }),
-      });
+      const { owner } = await admitMailRunFixture(ctx, party, [mail]);
       await getDb(ctx.db)
         .update(emailTable)
-        .set({
-          runId: run.id,
-          status: "researching",
-          classificationStage: "decision",
-        })
+        .set({ classificationStage: "decision" })
         .where(eq(emailTable.orderMailId, mail.id));
-      return run.id;
+      return owner.id;
     };
     const read = async (
       mail: Awaited<ReturnType<typeof retainedMailFixture>>,

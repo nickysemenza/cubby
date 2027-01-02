@@ -209,18 +209,15 @@ describe("native model generation guards", () => {
       },
       required: ["kind"],
     };
-    const models = renderSwiftModels(
-      {
-        operations: [],
-        records: ["output/First", "output/Second", "output/Third"],
-        models: {
-          "output/First": pair,
-          "output/Second": pair,
-          "output/Third": pair,
-        },
+    const models = renderSwiftModels({
+      operations: [],
+      records: ["output/First", "output/Second", "output/Third"],
+      models: {
+        "output/First": pair,
+        "output/Second": pair,
+        "output/Third": { ...pair, "x-swift-nominal": true },
       },
-      new Set(["Third"]),
-    );
+    });
     const source = models.artifacts
       .map((artifact) => artifact.source)
       .join("\n");
@@ -345,5 +342,63 @@ describe("native model generation guards", () => {
     expect(source).toContain(
       "public struct PersistedInput: Codable, Hashable, Sendable",
     );
+  });
+
+  it("keeps domain-only types out of Shared when referenced through array, optional, or dictionary outputs", () => {
+    const rendered = renderSwiftModels({
+      operations: [
+        {
+          id: "example.list",
+          kind: "query",
+          input: "none",
+          output: "output/ExampleListOut",
+        },
+        {
+          id: "example.maybe",
+          kind: "query",
+          input: "none",
+          output: "output/ExampleMaybeOut",
+        },
+        {
+          id: "example.map",
+          kind: "query",
+          input: "none",
+          output: "output/ExampleMapOut",
+        },
+      ],
+      records: [],
+      models: {
+        "output/ExampleListOut": {
+          type: "array",
+          items: { $ref: "native://output/ExampleItem" },
+        },
+        "output/ExampleMaybeOut": {
+          anyOf: [{ $ref: "native://output/ExampleMaybe" }, { type: "null" }],
+        },
+        "output/ExampleMapOut": {
+          type: "object",
+          additionalProperties: { $ref: "native://output/ExampleMapValue" },
+        },
+        "output/ExampleItem": {
+          type: "object",
+          properties: { id: { type: "string" } },
+          required: ["id"],
+        },
+        "output/ExampleMaybe": {
+          type: "object",
+          properties: { label: { type: "string" } },
+          required: ["label"],
+        },
+        "output/ExampleMapValue": {
+          type: "object",
+          properties: { count: { type: "integer" } },
+          required: ["count"],
+        },
+      },
+    });
+
+    expect(rendered.bucketOf("ExampleItem")).not.toBe("Shared");
+    expect(rendered.bucketOf("ExampleMaybe")).not.toBe("Shared");
+    expect(rendered.bucketOf("ExampleMapValue")).not.toBe("Shared");
   });
 });

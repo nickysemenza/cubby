@@ -3,7 +3,7 @@ import Nuke
 import NukeUI
 import SwiftUI
 
-/// A cover image in a `radiusControl` (6pt) continuous rounded rect with a hairline. A record's own emoji replaces any cover;
+/// A cover image in a `radiusControl` (8pt) continuous rounded rect with a hairline. A record's own emoji replaces any cover;
 /// otherwise the placeholder is inset tone plus the entity's own glyph, so a row without a photo
 /// still says what kind of record it is.
 ///
@@ -147,7 +147,16 @@ package struct MediaCover: View {
     }
 
     /// The fallback glyph grows with Dynamic Type but stays inside the fixed thumbnail slot.
-    private var glyphSize: CGFloat { min(size * 0.34 * glyphScale, size * 0.6) }
+    private var glyphSize: CGFloat {
+        Self.resolvedGlyphSize(width: frameWidth, height: frameHeight, glyphScale: glyphScale)
+    }
+
+    package nonisolated static func resolvedGlyphSize(
+        width: CGFloat, height: CGFloat, glyphScale: CGFloat = 1
+    ) -> CGFloat {
+        let shortEdge = min(width, height)
+        return min(shortEdge * 0.34 * glyphScale, shortEdge * 0.6)
+    }
 
     @ViewBuilder private var glyph: some View {
         Group {

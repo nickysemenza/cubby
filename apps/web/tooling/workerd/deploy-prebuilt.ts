@@ -17,12 +17,10 @@ const secretsFile = ".cloudflare/source-release.json";
  * Deploy the single `cubby` Worker and upload Sentry sourcemaps afterwards so a
  * Sentry failure never blocks the Worker deploy.
  */
-export const PREBUILT_DEPLOY_WORKERS = ["cubby"] as const;
-
 export type DeployStep =
   | {
       kind: "cf-deploy";
-      worker: (typeof PREBUILT_DEPLOY_WORKERS)[number];
+      worker: "cubby";
       args: string[];
     }
   | {
@@ -49,25 +47,27 @@ export function planPrebuiltDeploy(options: {
 }): DeployStep[] {
   const message = buildDeployMessage(options.commitSubject, options.env);
   const dryRunArgs = options.dryRun ? ["--dry-run"] : [];
-  const workerSteps: DeployStep[] = PREBUILT_DEPLOY_WORKERS.map((worker) => ({
-    kind: "cf-deploy",
-    worker,
-    args: [
-      "deploy",
-      "--prebuilt",
-      "--worker",
-      worker,
-      "--mode",
-      "production",
-      "--secrets-file",
-      secretsFile,
-      "--tag",
-      options.identity.commit,
-      "--message",
-      message,
-      ...dryRunArgs,
-    ],
-  }));
+  const workerSteps: DeployStep[] = [
+    {
+      kind: "cf-deploy",
+      worker: "cubby",
+      args: [
+        "deploy",
+        "--prebuilt",
+        "--worker",
+        "cubby",
+        "--mode",
+        "production",
+        "--secrets-file",
+        secretsFile,
+        "--tag",
+        options.identity.commit,
+        "--message",
+        message,
+        ...dryRunArgs,
+      ],
+    },
+  ];
   if (options.dryRun) return workerSteps;
   return [
     ...workerSteps,
@@ -78,7 +78,7 @@ export function planPrebuiltDeploy(options: {
   ];
 }
 
-function resolveBin(name: string): string {
+export function resolveBin(name: string): string {
   const localBin = path.join(webRoot, "node_modules/.bin", name);
   if (existsSync(localBin)) return localBin;
   const rootBin = path.join(repoRoot, "node_modules/.bin", name);

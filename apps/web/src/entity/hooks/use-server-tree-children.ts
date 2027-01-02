@@ -92,9 +92,14 @@ export const serverTreeBatchId = (
 
 function batchScopeOf(id: string): ListNesting | null {
   if (!id.startsWith(BATCH_ID_PREFIX)) return null;
-  const parsed = batchKeySchema.safeParse(
-    JSON.parse(id.slice(BATCH_ID_PREFIX.length)),
-  );
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(id.slice(BATCH_ID_PREFIX.length));
+  } catch {
+    // Non-JSON expansion ids that happen to start with `batch:` are not valid batch scopes.
+    return null;
+  }
+  const parsed = batchKeySchema.safeParse(decoded);
   return parsed.success
     ? { scope: "batch", parentId: parsed.data[0], value: parsed.data[1] }
     : null;

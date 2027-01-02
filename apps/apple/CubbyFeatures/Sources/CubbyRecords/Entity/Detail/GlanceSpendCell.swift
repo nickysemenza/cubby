@@ -10,12 +10,18 @@ import SwiftUI
 enum SpendMonth {
     /// The month's first and last civil days, nil for a key that is not a month.
     nonisolated static func days(_ month: String) -> (first: String, last: String)? {
-        let parts = month.split(separator: "-").compactMap { Int($0) }
-        guard parts.count == 2, month.count == 7, (1...12).contains(parts[1]) else { return nil }
+        let bytes = Array(month.utf8)
+        guard bytes.count == 7, bytes[4] == UInt8(ascii: "-") else { return nil }
+        let isDigit: (UInt8) -> Bool = { $0 >= UInt8(ascii: "0") && $0 <= UInt8(ascii: "9") }
+        guard bytes.indices.allSatisfy({ $0 == 4 || isDigit(bytes[$0]) }),
+            let year = Int(month.prefix(4)),
+            let monthNumber = Int(month.suffix(2)),
+            (1...12).contains(monthNumber)
+        else { return nil }
         let leap =
-            parts[0].isMultiple(of: 4) && (!parts[0].isMultiple(of: 100) || parts[0].isMultiple(of: 400))
+            year.isMultiple(of: 4) && (!year.isMultiple(of: 100) || year.isMultiple(of: 400))
         let length =
-            switch parts[1] {
+            switch monthNumber {
             case 2: leap ? 29 : 28
             case 4, 6, 9, 11: 30
             default: 31

@@ -1,6 +1,10 @@
 import { defineRule, type ESTree } from "vite-plus/lint/plugins";
 import { ENTITY_IDENTITIES } from "@cubby/schemas/values/entity-identities";
-import { jsxStringAttribute, unwrapExpression } from "../shared/static-ast.ts";
+import {
+  jsxStringAttribute,
+  propertyKey,
+  unwrapExpression,
+} from "../shared/static-ast.ts";
 
 /**
  * Enforcement for AGENTS.md generic-by-default constraints: each rule flags a
@@ -52,20 +56,11 @@ function isClassBuilder(node: ESTree.Node): node is ESTree.CallExpression {
   );
 }
 
-function propertyName(
-  node: Extract<ESTree.Node, { type: "Property" }>,
-): string | undefined {
-  if (!node.computed && node.key.type === "Identifier") return node.key.name;
-  if (node.key.type === "Literal" && typeof node.key.value === "string")
-    return node.key.value;
-  return undefined;
-}
-
 /** Named class recipes outside JSX, such as density.cellClass or MENU_CLASS. */
 function isClassRecipe(node: ESTree.Node): boolean {
   const name =
     node.type === "Property"
-      ? propertyName(node)
+      ? propertyKey(node)
       : node.type === "VariableDeclarator" && node.id.type === "Identifier"
         ? node.id.name
         : undefined;
@@ -81,7 +76,7 @@ function cvaClasses(node: ESTree.Node): string {
   return node.properties
     .flatMap((property) => {
       if (property.type !== "Property") return [];
-      const name = propertyName(property);
+      const name = propertyKey(property);
       if (name === "variants" && property.value.type === "ObjectExpression") {
         return property.value.properties.flatMap((variant) =>
           variant.type === "Property" &&
@@ -100,7 +95,7 @@ function cvaClasses(node: ESTree.Node): string {
           entry?.type === "ObjectExpression"
             ? entry.properties.flatMap((field) =>
                 field.type === "Property" &&
-                ["class", "className"].includes(propertyName(field) ?? "")
+                ["class", "className"].includes(propertyKey(field) ?? "")
                   ? [classNameText(field.value)]
                   : [],
               )
@@ -169,7 +164,7 @@ function classNameText(node: ESTree.Node): string | undefined {
       return node.properties
         .flatMap((property) => {
           if (property.type !== "Property") return [];
-          const name = propertyName(property);
+          const name = propertyKey(property);
           return name !== undefined
             ? [name]
             : property.computed

@@ -227,4 +227,14 @@ describe("rollupLocationValuations", () => {
       miscNoPrice: 0,
     });
   });
+
+  it("does not double-count valuations on a malformed parent cycle", () => {
+    const result = rollupLocationValuations(
+      [item("a", 10), item("b", 20), item("c", 5)],
+      [loc("a", "b"), loc("b", "a"), loc("c", "b")],
+    );
+    expect(result.get(testEntityId("location", "a"))!.totalValuation).toBe(35);
+    expect(result.get(testEntityId("location", "b"))!.totalValuation).toBe(35);
+    expect(result.get(testEntityId("location", "c"))!.totalValuation).toBe(5);
+  });
 });

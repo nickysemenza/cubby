@@ -497,7 +497,7 @@ struct SharedPortionAndLeftoversSheet: View {
                 }
                 if let corrected = correctedYieldGrams {
                     Text(
-                        "Saves a cooked yield of \(NutritionFormat.kcal(Double(corrected))) g so every portion's share stays true."
+                        "Saves a cooked yield of \(ValueFormat.count(Double(corrected).rounded())) g so every portion's share stays true."
                     )
                     .font(.caption)
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -527,11 +527,11 @@ struct SharedPortionAndLeftoversSheet: View {
         let consumed = summary.consumedGrams.valueIfPresent ?? nil
         let remaining = summary.physicalRemainingGrams.valueIfPresent ?? nil
         let items: [(String, String)] = [
-            consumed.map { ("Eaten", "\(NutritionFormat.kcal($0)) g") },
+            consumed.map { ("Eaten", "\(ValueFormat.count($0.rounded())) g") },
             summary.sharedGrams > 0
-                ? ("Shared", "\(NutritionFormat.kcal(Double(summary.sharedGrams))) g") : nil,
-            remaining.map { ("Left", "\(NutritionFormat.kcal(max(0, $0))) g") },
-            summary.unassignedGrams.map { ("Unassigned", "\(NutritionFormat.kcal(max(0, $0))) g") },
+                ? ("Shared", "\(ValueFormat.count(Double(summary.sharedGrams).rounded())) g") : nil,
+            remaining.map { ("Left", "\(ValueFormat.count(max(0, $0).rounded())) g") },
+            summary.unassignedGrams.map { ("Unassigned", "\(ValueFormat.count(max(0, $0).rounded())) g") },
         ].compactMap { $0 }
         return WrappingFactsLayout(spacing: CubbyTokens.Space.md) {
             ForEach(items, id: \.0) { label, value in
@@ -744,11 +744,11 @@ struct SharedPortionAndLeftoversSheet: View {
         for person in model.people {
             let text = portionTexts[person.id]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !text.isEmpty, unit(for: person.id) != target else { continue }
-            if portionValue(text) == 0 { continue }
             guard let value = portionValue(text) else {
                 errorMessage = "Enter a valid portion for \(person.name) before changing units."
                 return
             }
+            if value == 0 { continue }
             let amount = DiaryAmount(value: value, unit: unit(for: person.id))
             let convertedAmount =
                 if let batchNutrition {

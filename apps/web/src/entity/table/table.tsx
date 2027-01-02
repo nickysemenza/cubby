@@ -21,10 +21,7 @@ import { formatCount } from "~/lib/number-format";
 import type { QueryTiming } from "~/lib/query-timing";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import type { BulkActionPreview } from "~/ui/data-ink/table/bulk-actions.types";
-import {
-  columnMoneySummary,
-  tableMoneyTotals,
-} from "~/ui/data-ink/table/bulk/table-money";
+import { columnMoneySummary } from "~/ui/data-ink/table/bulk/table-money";
 import {
   pinnedColumnPosition,
   columnWidthValue,
@@ -106,7 +103,7 @@ import { FoldedGroupRow } from "./folded-group-row";
 import { HeaderTableControls } from "./ledger-filters";
 import { useListQuery } from "./list-query-context";
 import { useRowContextMenu } from "./row-context-menu";
-import { TableFooterBar } from "./table-footer-bar";
+import { resolveColumnMoneySummary, TableFooterBar } from "./table-footer-bar";
 import TableHeaderLayout from "./table-header-layout";
 
 const DENSITY_OPTIONS = [
@@ -727,16 +724,13 @@ function PinnedFooterCell<TItem extends RowData>({
     header.column,
   );
   const loaded = table.getFilteredRowModel().rows;
-  const moneySummary = columnMoneySummary(header.column);
-  const summarize = moneySummary !== "none";
-  const money = summarize
-    ? tableMoneyTotals([header.column], loaded)[0]
-    : undefined;
-  const serverTotal = summarize
-    ? table.options.meta?.serverTotals?.sums?.[header.column.id]
-    : undefined;
   // The drawn rows' own sum would pass for the whole while others are held.
-  const total = serverTotal ?? (heldRows ? undefined : money?.value);
+  const money = resolveColumnMoneySummary(header.column, loaded, {
+    serverSums: table.options.meta?.serverTotals?.sums,
+    allowClientFallback: !heldRows,
+  });
+  const total = money?.value;
+  const moneySummary = money?.kind;
   const identity =
     header.column.columnDef.meta?.entityColumnRole === "identity";
   const population = table.options.meta?.serverTotals?.totalCount;

@@ -1,16 +1,12 @@
 import type { PlotGroupBy, PlotSeriesOut } from "@cubby/schemas/plot";
 import { cn } from "cn";
-import { type ReactNode, useMemo } from "react";
+import { useMemo } from "react";
 
 import { resolvePlotSeriesStyle, useChartTokens } from "~/lib/chart-theme";
 import {
   ChartInlineLegend,
   type ChartInlineLegendItem,
 } from "~/ui/data-ink/chart-card";
-import {
-  SeriesCursorProvider,
-  useSeriesCursor,
-} from "~/ui/data-ink/series-cursor";
 import { Picker } from "~/ui/forms/picker";
 import { CloseIcon } from "~/ui/icons/close.gen";
 import { TableIcon } from "~/ui/icons/table.gen";
@@ -22,6 +18,7 @@ import { Stack } from "~/ui/surfaces/stack";
 import type { ExploreHighlight } from "./explore-state";
 import {
   PlotCanvas,
+  PlotCursorScope,
   type PlotCanvasProps,
   type PlotInspectTarget,
 } from "./plot-canvas";
@@ -39,25 +36,6 @@ interface PlotFacetsProps {
   canvas: PlotCanvasProps;
   state?: PlotFacetState;
   onChange: (next: PlotFacetState) => void;
-}
-
-/**
- * Join the nearest `SeriesCursorProvider` (e.g. ExploreWorkbench's shared desk
- * cursor) or own one so all small-multiple panes scrub and pin in lockstep.
- */
-function PlotFacetCursorScope({
-  periods,
-  children,
-}: {
-  periods: readonly string[];
-  children: ReactNode;
-}) {
-  const { shared } = useSeriesCursor(() => true);
-  return shared ? (
-    children
-  ) : (
-    <SeriesCursorProvider periods={periods}>{children}</SeriesCursorProvider>
-  );
 }
 
 /**
@@ -428,7 +406,7 @@ export function PlotFacets({ canvas, state, onChange }: PlotFacetsProps) {
       </Stack>
 
       {/* Synchronized small-multiple PlotCanvas panes */}
-      <PlotFacetCursorScope periods={periods}>
+      <PlotCursorScope periods={periods}>
         <div
           className={cn(
             "grid grid-cols-1 gap-3",
@@ -486,7 +464,7 @@ export function PlotFacets({ canvas, state, onChange }: PlotFacetsProps) {
             </div>
           ))}
         </div>
-      </PlotFacetCursorScope>
+      </PlotCursorScope>
 
       {canvas.footer ? <div>{canvas.footer}</div> : null}
     </Stack>

@@ -39,24 +39,6 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 
 export const DELETED_PARTY_ALLOCATION_PREFIX = "~deleted-party:";
 
-/** Classify an explicit attribution row's allocation key without conflating
- * a soft-deleted `LedgerParty` reference with an intentional `null` split. */
-export function explicitAttributionAllocationKey(
-  ledgerPartyId: string | null,
-  party: { shortcode: string; deletedAt: Date | null } | null,
-): { allocationKey: string; partyDeleted: boolean } {
-  if (ledgerPartyId === null) {
-    return { allocationKey: "~unattributed", partyDeleted: false };
-  }
-  if (party && party.deletedAt === null) {
-    return { allocationKey: party.shortcode, partyDeleted: false };
-  }
-  return {
-    allocationKey: `${DELETED_PARTY_ALLOCATION_PREFIX}${party?.shortcode ?? ledgerPartyId}`,
-    partyDeleted: true,
-  };
-}
-
 export type ExpenseAllocationRow = {
   expenseId: ExpenseId;
   expenseShortcode: string;

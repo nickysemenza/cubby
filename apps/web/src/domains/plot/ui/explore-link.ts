@@ -861,13 +861,8 @@ function repairFormulasList(
   if (rawFormulas.length === 0) return [];
 
   const validRequestIds = new Set<string>();
-  for (let i = 0; i < series.length; i++) {
-    const s = series[i]!;
-    if (s.seriesKey) {
-      validRequestIds.add(s.seriesKey);
-    } else {
-      validRequestIds.add(`s${i}`);
-    }
+  for (const s of series) {
+    if (s.seriesKey) validRequestIds.add(s.seriesKey);
   }
 
   const valid: PlotFormulaRequest[] = [];

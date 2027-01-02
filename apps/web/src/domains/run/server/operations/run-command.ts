@@ -120,6 +120,8 @@ const commandInTransaction = (
   withTransactionDatabase(db, async (tx) => {
     const verb = RUN_COMMAND_VERB[input.command];
     await lockRun(tx, target, verb);
+    // Read again under the lock: a deleted Run is refused here.
+    await readTarget(tx, input.runId);
     const state = (await loadRunCommandStates(tx, [target.id], actor)).get(
       target.id,
     );
@@ -159,15 +161,20 @@ export async function retryRunStepOperation(
   });
 }
 
+export async function requireMemberParty(context: AuthenticatedRequestContext) {
+  const party = await context.currentParty();
+  if (!party)
+    throw new Error("This login is not linked to a member ledger party yet.");
+  return party;
+}
+
 /** `run.command`: the one way to act on a Run's lifecycle. */
 export async function runCommandOperation(
   context: AuthenticatedRequestContext,
   input: z.output<typeof runContract.ops.command.input>,
 ): Promise<z.input<typeof runContract.ops.command.output>> {
   const { db, actorContext: actor } = context;
-  const party = await context.currentParty();
-  if (!party)
-    throw new Error("This login is not linked to a member ledger party yet.");
+  const party = await requireMemberParty(context);
   if (input.command !== "cancel") requireMemberControl(actor);
   const target = await readTarget(db, input.runId);
   if (actor.agentId?.startsWith("pi:") && target.id !== actor.runId)

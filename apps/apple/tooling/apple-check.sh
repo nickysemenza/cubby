@@ -50,18 +50,23 @@ if ! find "${targets[@]}" -name '*.swift' -print0 | xargs -0 perl apps/apple/too
   exit 1
 fi
 
-# Fails when a source line matches $2, saying $3. A deliberate exception says why in
-# `// $1: <reason>` on its line or the comment line above.
-exempt_check() {
-  local hits tag="$1" pattern="$2" message="$3"
-  hits="$(grep -rnE --include='*.swift' "$pattern" "${targets[@]}" \
-    | grep -vE "/(Tests|Generated)/|/Format/DatePresentation\.swift:|/API/(CubbyAPIError|ErrorDiagnostic)\.swift:|^[^:]+:[0-9]+:[[:space:]]*//|$tag: " \
+# Fails when a source line in the given directories matches $4, saying $5.
+# A deliberate exception says why in `// $3: <reason>` on its line or the comment line above.
+exempt_grep_check() {
+  local dirs="$1" exclude="$2" tag="$3" pattern="$4" message="$5" hits
+  # shellcheck disable=SC2086
+  hits="$(grep -rnE --include='*.swift' "$pattern" $dirs \
+    | grep -vE "$exclude|^[^:]+:[0-9]+:[[:space:]]*//|$tag: " \
     | while IFS=: read -r file line text; do
-      sed -n "$((line - 1))p" "$file" | grep -q "^[[:space:]]*// $tag: " || echo "$file:$line:$text"
+      { [ "$line" -gt 1 ] && sed -n "$((line - 1))p" "$file" | grep -q "^[[:space:]]*// $tag: "; } || echo "$file:$line:$text"
     done || true)"
   [ -z "$hits" ] && return
   printf '%s\n%s\n' "$hits" "$message" >&2
   exit 1
+}
+
+exempt_check() {
+  exempt_grep_check "${targets[*]}" "/(Tests|Generated)/|/Format/DatePresentation\.swift:|/API/(CubbyAPIError|ErrorDiagnostic)\.swift:" "$1" "$2" "$3"
 }
 # Display text goes through DatePresentation (dates) and ValueFormat (money).
 exempt_check display-format-ok '(^|[^[:alnum:]_)?!])\.dateTime\b|\.formatted\((date:|\.relative|\.iso8601)|Date\.FormatStyle\(' \
@@ -95,7 +100,7 @@ if grep -rnE --include='*.swift' '^\s*import\s+Sentry\b' apps/apple/CubbyKit; th
   exit 1
 fi
 
-if grep -rnE --include='*.swift' '\bTask\.sleep\b' apps/apple/CubbyKit/Tests apps/apple/App/Tests | grep -v 'clock-watchdog'; then
+if grep -rnE --include='*.swift' '\bTask\.sleep\b' apps/apple/CubbyKit/Tests apps/apple/CubbyFeatures/Tests apps/apple/App/Tests | grep -v 'clock-watchdog'; then
   echo "Tests must await Gate or model hooks instead of sleeping on the clock." >&2
   exit 1
 fi
@@ -115,19 +120,11 @@ if grep -rnE --include='*.swift' '\b(SharedSchema[0-9]+|Schema[0-9a-fA-F]{6,})\b
   exit 1
 fi
 
-# Design-token and SwiftUI view-hygiene lint rules (PROPOSAL.md §5 item 7).
+# Design-token and SwiftUI view-hygiene lint rules.
 # Checks App/ and CubbyFeatures/Sources/ outside Tokens, KitchenSink, LiveActivity, and Tests.
 # A deliberate one-off states why in `// token-ok: <reason>` on its line or the line above.
 ui_token_check() {
-  local hits pattern="$1" message="$2"
-  hits="$(grep -rnE --include='*.swift' "$pattern" apps/apple/App apps/apple/CubbyFeatures/Sources \
-    | grep -vE '/(Tests|Generated|CubbyDesignSystemKitchenSink)/|/CubbyDesignSystem/Tokens/|/App/LiveActivity/|^[^:]+:[0-9]+:[[:space:]]*//|token-ok: ' \
-    | while IFS=: read -r file line text; do
-      sed -n "$((line - 1))p" "$file" | grep -q '^[[:space:]]*// token-ok: ' || echo "$file:$line:$text"
-    done || true)"
-  [ -z "$hits" ] && return
-  printf '%s\n%s\n' "$hits" "$message" >&2
-  exit 1
+  exempt_grep_check "apps/apple/App apps/apple/CubbyFeatures/Sources" "/(Tests|Generated|CubbyDesignSystemKitchenSink)/|/CubbyDesignSystem/Tokens/|/App/LiveActivity/" "token-ok" "$1" "$2"
 }
 
 ui_token_check 'spacing:[[:space:]]*([1-9][0-9]*|0\.[0-9]+)\b' \

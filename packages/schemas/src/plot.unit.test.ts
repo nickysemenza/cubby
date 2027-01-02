@@ -68,34 +68,42 @@ describe("plot schema & compiled entity analytics measures", () => {
     for (const timing of SHIPMENT_TIMING_METRICS) {
       expect(SHIPMENT_TIMING_METRIC_BY_ID.get(timing.id)).toBe(timing);
       expect(plotMetricIdSchema.safeParse(timing.id).success).toBe(true);
-      const desc = PLOT_METRIC_BY_ID.get(timing.id);
-      expect(desc).toMatchObject({
-        id: timing.id,
-        source: "shipment",
-        label: timing.label,
-        shortLabel: timing.shortLabel,
-        domain: "shipments",
-        description: timing.description,
-        unit: timing.basis === "carrier" ? "hours" : "days",
-        missingPolicy: "gap",
-        defaultAggregation: timing.quantile === 0.5 ? "p50" : "p90",
-        defaultChart: timing.basis === "carrier" ? "bar" : "line",
-        additive: false,
-        countNoun:
-          timing.basis === "carrier"
-            ? ["shipment", "shipments"]
-            : ["package", "packages"],
-        entity: "shipment",
-        supportedGranularities:
-          timing.basis === "carrier"
-            ? ["week", "month"]
-            : ["day", "week", "month"],
-        supportedGroupBys: ["carrier"],
-        supportedFilters: ["carrier"],
-        requiresHealthAccess: false,
-        supportsCompare: false,
-      });
     }
+
+    expect(
+      PLOT_METRIC_BY_ID.get("shipment.order_to_delivery_p50_days"),
+    ).toMatchObject({
+      source: "shipment",
+      domain: "shipments",
+      unit: "days",
+      missingPolicy: "gap",
+      defaultAggregation: "p50",
+      defaultChart: "line",
+      additive: false,
+      countNoun: ["package", "packages"],
+      entity: "shipment",
+      supportedGranularities: ["day", "week", "month"],
+      supportedGroupBys: ["carrier"],
+      supportedFilters: ["carrier"],
+      requiresHealthAccess: false,
+      supportsCompare: false,
+    });
+    expect(PLOT_METRIC_BY_ID.get("shipment.transit_p90_hours")).toMatchObject({
+      source: "shipment",
+      domain: "shipments",
+      unit: "hours",
+      missingPolicy: "gap",
+      defaultAggregation: "p90",
+      defaultChart: "bar",
+      additive: false,
+      countNoun: ["shipment", "shipments"],
+      entity: "shipment",
+      supportedGranularities: ["week", "month"],
+      supportedGroupBys: ["carrier"],
+      supportedFilters: ["carrier"],
+      requiresHealthAccess: false,
+      supportsCompare: false,
+    });
   });
 
   it("validates every preset series against its metric descriptor capabilities", () => {

@@ -100,14 +100,16 @@ export function buildProductCandidatePairsSql(
     return sql`NOT (${la}.maker_brand_id IS NOT NULL AND ${lb}.maker_brand_id IS NOT NULL AND ${la}.maker_brand_id <> ${lb}.maker_brand_id)
       AND NOT (${la}.maker_brand_id IS NOT NULL AND ${lb}.maker_brand_id IS NOT NULL AND ${la}.maker_brand_id = ${lb}.maker_brand_id AND ${la}.group_key IS NOT NULL AND ${lb}.group_key IS NOT NULL AND ${la}.group_key = ${lb}.group_key)`;
   };
+  const foldAlnumSql = (expr: SQL) =>
+    sql`btrim(regexp_replace(lower(${expr}), '[^a-z0-9]+', ' ', 'g'))`;
 
   return sql`
     WITH live_products AS MATERIALIZED (
       SELECT
         p.id, p.name, p.aliases, b.id AS maker_brand_id,
         CASE WHEN p.model IS NOT NULL THEN regexp_replace(lower(btrim(p.model)), '[^[:alnum:]]+', '', 'g') ELSE '' END AS norm_model,
-        btrim(regexp_replace(lower(p.name), '[^a-z0-9]+', ' ', 'g')) AS norm_name,
-        CASE WHEN b.id IS NOT NULL THEN btrim(regexp_replace(lower(b.name), '[^a-z0-9]+', ' ', 'g')) ELSE '' END AS norm_brand,
+        ${foldAlnumSql(sql`p.name`)} AS norm_name,
+        CASE WHEN b.id IS NOT NULL THEN ${foldAlnumSql(sql`b.name`)} ELSE '' END AS norm_brand,
         pce."groupKey" AS group_key,
         (p.id = ANY(${uuidArrayParam(anchorIds)})) AS is_anchor
       FROM "Product" p
@@ -137,7 +139,7 @@ export function buildProductCandidatePairsSql(
       FROM live_products lp
       CROSS JOIN LATERAL (
         SELECT lp.norm_name AS name_key
-        UNION SELECT btrim(regexp_replace(lower(alias_val), '[^a-z0-9]+', ' ', 'g')) FROM unnest(coalesce(lp.aliases, ARRAY[]::text[])) AS alias_val
+        UNION SELECT ${foldAlnumSql(sql`alias_val`)} FROM unnest(coalesce(lp.aliases, ARRAY[]::text[])) AS alias_val
         UNION SELECT lp.norm_brand || ' ' || lp.norm_name WHERE lp.norm_brand <> '' AND lp.norm_name <> ''
       ) k WHERE k.name_key <> ''
     ),

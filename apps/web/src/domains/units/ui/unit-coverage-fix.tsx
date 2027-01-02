@@ -116,8 +116,6 @@ function TitleSizeFix({
       toast.error("Enter a size greater than 0");
       return;
     }
-    // `product.update` REPLACES the whole mapping set, so the existing edges
-    // have to be resent — same trap `DisconnectedFix` documents above.
     const merged = withExistingMappings(product, [
       {
         a: { value: 1, unit: "each" },
@@ -181,10 +179,14 @@ function DisconnectedFix({
     return exampleUnit ? [{ units: nonMoneyUnits, exampleUnit }] : [];
   });
   // One bridge per adjacent physical island pair connects all N into one graph.
-  const bridges = physicalIslands.slice(0, -1).map((isl, i) => ({
-    from: isl.exampleUnit,
-    to: physicalIslands[i + 1]?.exampleUnit ?? "unknown",
-  }));
+  const bridges: { from: string; to: string }[] = [];
+  for (let i = 0; i < physicalIslands.length - 1; i += 1) {
+    const current = physicalIslands[i];
+    const next = physicalIslands[i + 1];
+    if (current && next) {
+      bridges.push({ from: current.exampleUnit, to: next.exampleUnit });
+    }
+  }
   const [values, setValues] = useState<string[]>(() => bridges.map(() => ""));
   const [priceRequest, setPriceRequest] =
     useState<EntityEditDialogRequest | null>(null);

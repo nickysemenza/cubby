@@ -305,6 +305,29 @@ export function registerCubbyResourceTemplates(server: McpServer): void {
           .orderBy(asc(runTable.shortcode))
           .limit(MAX_COMPLETIONS + 1);
 
+      const toCompletionResult = (values: string[]) => {
+        const hasMore = values.length > MAX_COMPLETIONS;
+        return {
+          completion: {
+            values: hasMore ? values.slice(0, MAX_COMPLETIONS) : values,
+            hasMore,
+          },
+        };
+      };
+      const queryEntityShortcodes = async (kindFilter: ReturnType<typeof eq>) =>
+        db
+          .select({ shortcode: entityIdentity.shortcode })
+          .from(entityIdentity)
+          .where(
+            and(
+              kindFilter,
+              isNull(entityIdentity.deletedAt),
+              ...(prefix ? [ilike(entityIdentity.shortcode, pattern)] : []),
+            ),
+          )
+          .orderBy(asc(entityIdentity.shortcode))
+          .limit(MAX_COMPLETIONS + 1);
+
       if (
         ref.uri === ENTITY_RESOURCE_TEMPLATE_URI &&
         argument.name === "shortcode"
@@ -317,20 +340,7 @@ export function registerCubbyResourceTemplates(server: McpServer): void {
         const includeRuns = kinds.includes("run");
         const [entityRows, runRows] = await Promise.all([
           nonRunKinds.length > 0
-            ? db
-                .select({ shortcode: entityIdentity.shortcode })
-                .from(entityIdentity)
-                .where(
-                  and(
-                    inArray(entityIdentity.kind, nonRunKinds),
-                    isNull(entityIdentity.deletedAt),
-                    ...(prefix
-                      ? [ilike(entityIdentity.shortcode, pattern)]
-                      : []),
-                  ),
-                )
-                .orderBy(asc(entityIdentity.shortcode))
-                .limit(MAX_COMPLETIONS + 1)
+            ? queryEntityShortcodes(inArray(entityIdentity.kind, nonRunKinds))
             : Promise.resolve([]),
           includeRuns ? queryRuns() : Promise.resolve([]),
         ]);
@@ -340,53 +350,25 @@ export function registerCubbyResourceTemplates(server: McpServer): void {
             .filter((code): code is string => typeof code === "string"),
           ...runRows.map((row) => row.shortcode),
         ].toSorted();
-        const hasMore = values.length > MAX_COMPLETIONS;
-        return {
-          completion: {
-            values: hasMore ? values.slice(0, MAX_COMPLETIONS) : values,
-            hasMore,
-          },
-        };
+        return toCompletionResult(values);
       }
 
       if (ref.uri === RUN_RESOURCE_TEMPLATE_URI && argument.name === "runId") {
         const rows = await queryRuns();
-        const values = rows.map((row) => row.shortcode);
-        const hasMore = values.length > MAX_COMPLETIONS;
-        return {
-          completion: {
-            values: hasMore ? values.slice(0, MAX_COMPLETIONS) : values,
-            hasMore,
-          },
-        };
+        return toCompletionResult(rows.map((row) => row.shortcode));
       }
 
       if (
         ref.uri === IMAGE_RESOURCE_TEMPLATE_URI &&
         argument.name === "imageId"
       ) {
-        const rows = await db
-          .select({ shortcode: entityIdentity.shortcode })
-          .from(entityIdentity)
-          .where(
-            and(
-              eq(entityIdentity.kind, "image"),
-              isNull(entityIdentity.deletedAt),
-              ...(prefix ? [ilike(entityIdentity.shortcode, pattern)] : []),
-            ),
-          )
-          .orderBy(asc(entityIdentity.shortcode))
-          .limit(MAX_COMPLETIONS + 1);
+        const rows = await queryEntityShortcodes(
+          eq(entityIdentity.kind, "image"),
+        );
         const values = rows
           .map((row) => row.shortcode)
           .filter((code): code is string => typeof code === "string");
-        const hasMore = values.length > MAX_COMPLETIONS;
-        return {
-          completion: {
-            values: hasMore ? values.slice(0, MAX_COMPLETIONS) : values,
-            hasMore,
-          },
-        };
+        return toCompletionResult(values);
       }
 
       return { completion: { values: [], hasMore: false } };

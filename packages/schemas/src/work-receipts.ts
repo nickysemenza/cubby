@@ -65,10 +65,7 @@ function roundUsd(value: number): number {
  * the household total even when the same receipt helped multiple records.
  */
 export function summarizeWorkReceipts(
-  items: readonly Pick<
-    WorkReceiptItem,
-    "costKind" | "knownCost" | "helped" | "hasPlanCalls" | "hasUnpricedCalls"
-  >[],
+  items: readonly Pick<WorkReceiptItem, "costKind" | "knownCost" | "helped">[],
 ): WorkReceiptsSummary {
   let knownCost = 0;
   let includedInPlanCount = 0;

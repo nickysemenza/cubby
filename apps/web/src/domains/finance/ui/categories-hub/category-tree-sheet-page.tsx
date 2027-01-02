@@ -638,53 +638,40 @@ function UnifiedCategoryTreeSheet() {
           }}
           renderRowDetail={(row) => {
             if (!drawer) return null;
-            if (row.data.kind === "unmapped-bucket") {
-              return (
-                <Stack gap="sm">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-foreground-strong">
-                      Unmapped or blocked item categories
-                    </span>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      onClick={() => setDrawer(null)}
-                    >
-                      <CloseIcon aria-hidden="true" className="size-3.5" />
-                      Close
-                    </Button>
-                  </div>
-                  <CategoryLinkedRecords
-                    key={row.id}
-                    target={{ exactProductCategoryIds: row.data.categoryIds }}
-                    workspace={workspace}
-                    activeTab={drawer.tab}
-                    onTabChange={(tab) => setDrawer({ rowId: row.id, tab })}
+            const { data } = row;
+            const title =
+              data.kind === "unmapped-bucket" ? (
+                <span className="text-xs font-medium text-foreground-strong">
+                  Unmapped or blocked item categories
+                </span>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <EntityRefLink
+                    entity={
+                      data.kind === "product"
+                        ? "productCategory"
+                        : "spendingCategory"
+                    }
+                    id={data.record.id}
+                    name={data.record.name}
                   />
-                </Stack>
+                  {data.hasDivergence && (
+                    <Badge variant="warning" size="xs">
+                      Spend splits across multiple Spending categories
+                    </Badge>
+                  )}
+                </div>
               );
-            }
-
-            const isProduct = row.data.kind === "product";
-            const record = row.data.record;
+            const target =
+              data.kind === "unmapped-bucket"
+                ? { exactProductCategoryIds: data.categoryIds }
+                : data.kind === "product"
+                  ? { productCategoryId: data.record.id }
+                  : { spendingCategoryId: data.record.id };
             return (
               <Stack gap="sm">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <EntityRefLink
-                      entity={
-                        isProduct ? "productCategory" : "spendingCategory"
-                      }
-                      id={record.id}
-                      name={record.name}
-                    />
-                    {row.data.hasDivergence && (
-                      <Badge variant="warning" size="xs">
-                        Spend splits across multiple Spending categories
-                      </Badge>
-                    )}
-                  </div>
+                  {title}
                   <Button
                     type="button"
                     variant="ghost"
@@ -697,11 +684,7 @@ function UnifiedCategoryTreeSheet() {
                 </div>
                 <CategoryLinkedRecords
                   key={row.id}
-                  target={
-                    row.data.kind === "product"
-                      ? { productCategoryId: row.data.record.id }
-                      : { spendingCategoryId: row.data.record.id }
-                  }
+                  target={target}
                   workspace={workspace}
                   activeTab={drawer.tab}
                   onTabChange={(tab) => setDrawer({ rowId: row.id, tab })}

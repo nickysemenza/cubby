@@ -12,7 +12,7 @@ enum KitchenSinkPrimitivesSection {
             title: "CubbyButton & CubbyButtonStyle",
             files: ["Primitives/CubbyButton.swift"],
             summary:
-                "Primary, secondary, quiet, and destructive buttons: native capsules on iOS, 30pt rounded controls on Mac, with platform hit targets and a full-width option."
+                "Primary, secondary, quiet, and destructive buttons: native capsules on iOS, 28pt rounded controls on Mac, with platform hit targets and a full-width option."
         ) { CubbyButtonSpecimen(config: $0) },
         .rendered(
             "cubbySectionHeader",

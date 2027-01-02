@@ -117,7 +117,12 @@ final class CaptureModel {
                 missingBins = nil
                 return
             }
-            setLocation(code)
+            if select(id: code) {
+                locationError = nil
+            } else {
+                locationError =
+                    "Couldn’t select location \(code.rawValue). Refresh locations and try again."
+            }
             return
         }
         session.submit(value)

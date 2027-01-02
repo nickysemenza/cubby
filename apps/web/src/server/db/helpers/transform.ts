@@ -1,9 +1,5 @@
 import { amount, amountFromColumns } from "@cubby/schemas/codec";
 import type { ImageRawOut as RawImageOutput } from "@cubby/schemas/entity-contracts/image";
-/**
- * Data transformation helper functions.
- * Extract, map, and transform database records.
- */
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { imageSourceEvidence } from "@cubby/schemas/image-capture-fields";
 import { recipeSourceValues } from "@cubby/schemas/recipe-shared";
@@ -150,7 +146,7 @@ export const mapRelation = <TIn extends object, TOut>(
   // Filter out soft-deleted records if deletedAt field exists
   const filtered = records.filter((record) => {
     if ("deletedAt" in record) {
-      return record.deletedAt === null;
+      return isNotDeleted(record as { deletedAt?: Date | null });
     }
     return true;
   });
@@ -186,8 +182,8 @@ export function buildPartialUpdateValues<T extends object>(
  * parent project's deletion, but kept defensive.
  */
 export const resolveLiveJoinName = (
-  rel: { name: string; deletedAt: Date | null } | null | undefined,
-): string | null => (rel && rel.deletedAt === null ? rel.name : null);
+  rel: { name: string; deletedAt?: Date | null } | null | undefined,
+): string | null => (rel && isNotDeleted(rel) ? rel.name : null);
 
 /**
  * The public-id counterpart of {@link resolveLiveJoinName}: a joined row's
@@ -197,8 +193,8 @@ export const resolveLiveJoinName = (
  * needs both a label and a destination, and shortcodes are the destination now.
  */
 export const resolveLiveJoinShortcode = (
-  rel: { shortcode: string; deletedAt: Date | null } | null | undefined,
-): string | null => (rel && rel.deletedAt === null ? rel.shortcode : null);
+  rel: { shortcode: string; deletedAt?: Date | null } | null | undefined,
+): string | null => (rel && isNotDeleted(rel) ? rel.shortcode : null);
 
 /** Brand a resolved join shortcode, preserving null for an absent/deleted parent. */
 export const brandJoinShortcode = <T extends ShortcodeType>(

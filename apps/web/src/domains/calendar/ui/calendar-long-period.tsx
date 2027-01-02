@@ -92,11 +92,6 @@ const WEEKS_PER_ROW = {
   "half-year": 2,
   year: 4,
 } satisfies Record<CalendarLongPeriodKind, number>;
-/**
- * Routine recorded spend under these amounts stays in the Spend shade and the
- * day's list rather than taking a line of the grid. The overview read applies
- * the same floors, so what it leaves out is what the grid would skip.
- */
 /** Lanes a row gives its planting seasons before they merge into one bar. */
 const SEASON_LANES = {
   quarter: 2,

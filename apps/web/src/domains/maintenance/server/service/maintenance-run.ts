@@ -469,21 +469,7 @@ function runsStepMeta(state: RunsStepState) {
     ...(state.retention && { retentionPhase: state.retention.phase }),
     expired: state.expired,
     reconciled: state.reconciled,
-    answersPruned: state.answersPruned,
-    aiUsageRolledUp: state.aiUsageRolledUp,
-    runInputsStripped: state.runInputsStripped,
-    runProgressCompacted: state.runProgressCompacted,
-    runLiveProgressCleared: state.runLiveProgressCleared,
-    answerRawCleared: state.answerRawCleared,
-    runOperationsCompacted: state.runOperationsCompacted,
-    mailHandlingReceiptsPruned: state.mailHandlingReceiptsPruned,
-    classificationObservationsPruned: state.classificationObservationsPruned,
-    unrelatedEmailsCompacted: state.unrelatedEmailsCompacted,
-    imageProcessingEventsPruned: state.imageProcessingEventsPruned,
-    imageProcessingReceiptDiagnosticsCompacted:
-      state.imageProcessingReceiptDiagnosticsCompacted,
-    shipmentCapturesOffloaded: state.shipmentCapturesOffloaded,
-    auditLogBlobsOffloaded: state.auditLogBlobsOffloaded,
+    ...Object.fromEntries(RETENTION_COUNT_KEYS.map((key) => [key, state[key]])),
   });
 }
 
@@ -638,37 +624,21 @@ function runsStep(): StepDriver {
           done: !retention.more,
         };
       } catch (error) {
-        if (isHouseholdGateRefusal(error)) {
-          if (state.gateRetries < MAX_GATE_BUSY_RETRIES) {
-            const nextState: RunsStepState = {
-              ...state,
-              gateRetries: state.gateRetries + 1,
-            };
-            return {
-              kind: "progress",
-              delta: { done: 0 },
-              waitSeconds: GATE_BUSY_WAIT_SECONDS,
-              cursor: nextState,
-              meta: runsStepMeta(nextState),
-              done: false,
-            };
-          }
-          const nextPhase = nextMachineryRetentionPhase(state.retention?.phase);
+        if (!isHouseholdGateRefusal(error)) throw error;
+        if (state.gateRetries < MAX_GATE_BUSY_RETRIES) {
           const nextState: RunsStepState = {
             ...state,
-            retention: nextPhase ? { phase: nextPhase } : null,
-            gateRetries: 0,
+            gateRetries: state.gateRetries + 1,
           };
           return {
             kind: "progress",
-            delta: { done: 0, skipped: 1 },
-            cursor: nextPhase ? nextState : null,
+            delta: { done: 0 },
+            waitSeconds: GATE_BUSY_WAIT_SECONDS,
+            cursor: nextState,
             meta: runsStepMeta(nextState),
-            ...(nextPhase && { action: RETENTION_ACTIONS[nextPhase] }),
-            done: nextPhase === null,
+            done: false,
           };
         }
-        const errors = failuresOf(error);
         const nextPhase = nextMachineryRetentionPhase(state.retention?.phase);
         const nextState: RunsStepState = {
           ...state,
@@ -677,8 +647,7 @@ function runsStep(): StepDriver {
         };
         return {
           kind: "progress",
-          delta: { failed: errors.length },
-          errors,
+          delta: { done: 0, skipped: 1 },
           cursor: nextPhase ? nextState : null,
           meta: runsStepMeta(nextState),
           ...(nextPhase && { action: RETENTION_ACTIONS[nextPhase] }),

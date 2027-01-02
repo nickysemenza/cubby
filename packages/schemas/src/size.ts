@@ -287,7 +287,7 @@ export function isApparelShoeSizeText(raw: string | null | undefined): boolean {
   }
   // Scaled shoe/clothing size or range: "EU 38/39", "IT 38", "38 IT", "UK 6", "US 7.5", "FR 34", "M 9.5 / W 10.5"
   if (
-    /^(?:us\s+[wm]|usa|us|eur|eu|ita|it|uk|fra|fr|aus|au|de|jpn|jp)\s*[:#-]?\s*\d{1,2}(?:\.\d+)?(?:\s*\/\s*\d{1,2}(?:\.\d+)?)?/iu.test(
+    /^(?:us\s+[wm]|usa|us|eur|eu|ita|it|uk|fra|fr|aus|au|de|jpn|jp)\s*[:#-]?\s*\d{1,2}(?:\.\d+)?(?:\s*\/\s*\d{1,2}(?:\.\d+)?)?$/iu.test(
       cleaned,
     ) ||
     /^\d{1,2}(?:\.\d+)?\s+(?:usa|us|eur|eu|ita|it|uk|fra|fr|aus|au|de|jpn|jp)$/iu.test(

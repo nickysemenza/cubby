@@ -1382,4 +1382,80 @@ describe("Email Purchase link decisions", () => {
     ).rejects.toThrow(/owner/);
     expect(await getDb(ctx.db).select().from(decision)).toEqual(before);
   });
+
+  it("excludes superseded automatic links and inactive link decisions during reconcileEmail", async () => {
+    const f = await fixture();
+    await publishAgentLink(f);
+
+    const linksOf = () =>
+      getDb(ctx.db)
+        .select({
+          purchaseId: emailPurchaseLink.purchaseId,
+          kind: emailPurchaseLink.kind,
+        })
+        .from(emailPurchaseLink)
+        .where(eq(emailPurchaseLink.emailId, f.mail.id));
+    const mailState = async () =>
+      (
+        await getDb(ctx.db)
+          .select({
+            funnelLinked: email.funnelLinked,
+            linkState: email.linkState,
+          })
+          .from(email)
+          .where(eq(email.id, f.mail.id))
+      )[0];
+
+    expect(await linksOf()).toEqual([
+      { purchaseId: f.purchase.id, kind: "linked" },
+    ]);
+    expect(await mailState()).toEqual({
+      funnelLinked: true,
+      linkState: "linked",
+    });
+
+    // Superseding the automatic link's event must drop it from projection on reconcile.
+    await getDb(ctx.db)
+      .update(orderMailEvent)
+      .set({ supersededAt: new Date() })
+      .where(eq(orderMailEvent.id, f.event.id));
+    await reconcileEmail(ctx.db, f.mail.id);
+
+    expect(await linksOf()).toEqual([]);
+    expect(await mailState()).toEqual({
+      funnelLinked: false,
+      linkState: "none",
+    });
+
+    // An explicit active: false link decision must not project as linked.
+    const slot = `link:${f.purchase.id}:${f.event.id}`;
+    await getDb(ctx.db)
+      .insert(decision)
+      .values({
+        channel: "assignment",
+        kind: "set",
+        subject: `email:${f.mail.id}`,
+        slot,
+        field: slot,
+        value: {
+          decision: "linked",
+          eventId: f.event.id,
+          purchaseId: f.purchase.id,
+          originalId: f.original.id,
+          evidenceChecksum: f.checksum,
+          proposedBy: "member",
+          authority: "member",
+          active: false,
+        },
+        actorKind: "member",
+        actorId: ctx.actor.userId,
+      });
+    await reconcileEmail(ctx.db, f.mail.id);
+
+    expect(await linksOf()).toEqual([]);
+    expect(await mailState()).toEqual({
+      funnelLinked: false,
+      linkState: "none",
+    });
+  });
 });

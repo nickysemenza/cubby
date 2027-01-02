@@ -109,16 +109,20 @@ function reviewFilterFor(
   return sql``;
 }
 
-const linkPurchaseIdSql = sql`coalesce(history_target."mergedIntoId", history_target.id, split_part(d.field, ':', 2)::uuid)`;
+const linkFieldPurchaseIdSql = sql`CASE WHEN d.field LIKE 'link:%' AND split_part(d.field, ':', 2) ~* ${UUID_REGEX} THEN split_part(d.field, ':', 2)::uuid END`;
+const linkSubjectEmailIdSql = sql`CASE WHEN d.subject LIKE 'email:%' AND substring(d.subject from 7) ~* ${UUID_REGEX} THEN substring(d.subject from 7)::uuid END`;
+const linkOriginalIdSql = sql`CASE WHEN d.value->>'originalId' ~* ${UUID_REGEX} THEN (d.value->>'originalId')::uuid END`;
+
+const linkPurchaseIdSql = sql`coalesce(history_target."mergedIntoId", history_target.id, ${linkFieldPurchaseIdSql})`;
 
 const linkTargetOwnerJoins = (
   viewerParties: ViewerPartyIds,
   guard: SQL = sql``,
 ) => sql`
   LEFT JOIN "Entity" history_target
-    ON ${guard} history_target.id = CASE WHEN d.field LIKE 'link:%' THEN split_part(d.field, ':', 2)::uuid END
+    ON ${guard} history_target.id = ${linkFieldPurchaseIdSql}
   LEFT JOIN "Email" owner
-    ON ${guard} owner.id = CASE WHEN d.subject LIKE 'email:%' THEN substring(d.subject from 7)::uuid END
+    ON ${guard} owner.id = ${linkSubjectEmailIdSql}
     AND ${notDeleted("owner")}
     ${
       viewerParties
@@ -196,7 +200,7 @@ const linkBaseWhere = (
       scope
         ? sql`AND (${anyOf(linkPurchaseIdSql, scope.purchaseIds)}
             OR ${anyOf(sql`owner.id`, scope.emailIds)}
-            OR (owner.id IS NULL AND ${anyOf(liveMailOf(sql`(d.value->>'originalId')::uuid`, viewerParties), scope.emailIds)}))`
+            OR (owner.id IS NULL AND ${anyOf(liveMailOf(linkOriginalIdSql, viewerParties), scope.emailIds)}))`
         : sql``
     }`;
 
@@ -470,7 +474,7 @@ export async function listEmailDecisions(
             CASE pk.kind
               WHEN ${"email_relevance"} THEN jsonb_build_array(${ref("email", sql`o."emailId"`)})
               WHEN ${"email_link"} THEN jsonb_build_array(
-                ${ref("email", sql`COALESCE(owner.id, ${liveMailOf(sql`(d.value->>'originalId')::uuid`, viewerParties)})`)},
+                ${ref("email", sql`COALESCE(owner.id, ${liveMailOf(linkOriginalIdSql, viewerParties)})`)},
                 ${ref("purchase", linkPurchaseIdSql)}
               )
               ELSE jsonb_build_array(${ref("email", sql`op."targetEntityId"`)})

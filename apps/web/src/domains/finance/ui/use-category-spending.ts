@@ -4,19 +4,56 @@ import { useMemo } from "react";
 import { useAllEntityRecords } from "~/entity/hooks/use-all-entity-records";
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
 
+interface CategoryAnalyzeCellLike {
+  rowKey: string;
+  columnKey?: string | null;
+  current: {
+    net: number;
+    count: number;
+    unpricedCount: number;
+    suggestedNet?: number;
+  };
+}
+
+const CATEGORY_FLAT_LIST_INPUT = {
+  filters: {},
+  nesting: { scope: "flat" as const },
+  pagination: { pageIndex: 0, pageSize: 500 },
+} as const;
+
+export function walkCategorySubtreeCells(
+  parents: ReadonlyMap<string, string | null | undefined>,
+  cells: readonly CategoryAnalyzeCellLike[],
+  onAncestor: (
+    ancestorId: string,
+    cell: CategoryAnalyzeCellLike,
+    amountCents: number,
+    suggestedCents: number | undefined,
+  ) => void,
+) {
+  for (const cell of cells) {
+    // Remainders remain in the report and Ledger, outside the category tree.
+    if (cell.rowKey.startsWith("__") || !parents.has(cell.rowKey)) continue;
+    const amountCents = Math.round(cell.current.net * 100);
+    const suggestedCents =
+      cell.current.suggestedNet === undefined
+        ? undefined
+        : Math.round(cell.current.suggestedNet * 100);
+    const visited = new Set<string>();
+    let id: string | null | undefined = cell.rowKey;
+    while (id && !visited.has(id)) {
+      visited.add(id);
+      onAncestor(id, cell, amountCents, suggestedCents);
+      id = parents.get(id);
+    }
+  }
+}
+
 /** One allocation read plus a bounded ancestry roster; never one report per row. */
 export function useCategorySpending<
   E extends "productCategory" | "spendingCategory",
 >(entity: E) {
-  const input = useMemo(
-    () => ({
-      filters: {},
-      nesting: { scope: "flat" as const },
-      pagination: { pageIndex: 0, pageSize: 500 },
-    }),
-    [],
-  );
-  const taxonomy = useAllEntityRecords(entity, input);
+  const taxonomy = useAllEntityRecords(entity, CATEGORY_FLAT_LIST_INPUT);
   const analysisInput = useMemo(
     () => ({
       filters: {},
@@ -39,25 +76,19 @@ export function useCategorySpending<
     const parents = new Map<string, string | null | undefined>(
       taxonomy.records.map((row) => [row.id, row.parentId]),
     );
-    for (const cell of analysis.data.cells) {
-      // Remainders remain in the report and Ledger, outside the category tree.
-      if (cell.rowKey.startsWith("__") || !parents.has(cell.rowKey)) continue;
-      const amount = Math.round(cell.current.net * 100);
-      const { suggestedNet } = cell.current;
-      const visited = new Set<string>();
-      let id: string | null | undefined = cell.rowKey;
-      while (id && !visited.has(id)) {
-        visited.add(id);
-        cents.set(id, (cents.get(id) ?? 0) + amount);
-        if (suggestedNet !== undefined)
+    walkCategorySubtreeCells(
+      parents,
+      analysis.data.cells,
+      (id, cell, amountCents, suggestedAmountCents) => {
+        cents.set(id, (cents.get(id) ?? 0) + amountCents);
+        if (suggestedAmountCents !== undefined)
           suggestedCents.set(
             id,
-            (suggestedCents.get(id) ?? 0) + Math.round(suggestedNet * 100),
+            (suggestedCents.get(id) ?? 0) + suggestedAmountCents,
           );
         if (cell.current.unpricedCount > 0) incomplete.add(id);
-        id = parents.get(id);
-      }
-    }
+      },
+    );
     return { cents, suggestedCents, incomplete };
   }, [analysis.data, taxonomy.records, taxonomy.isLoading, taxonomy.error]);
   return {

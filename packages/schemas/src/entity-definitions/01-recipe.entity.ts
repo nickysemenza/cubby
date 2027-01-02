@@ -63,6 +63,95 @@ const ingredientRecipePaths = [
   ],
 ] satisfies NonNullable<DerivedStoredInput["paths"]>;
 
+type StoredPathStep = NonNullable<DerivedStoredInput["path"]>[number];
+const PRODUCT_TO_INGREDIENT: StoredPathStep = {
+  table: "Product",
+  from: "id",
+  to: "ingredientId",
+};
+const DERIVED_INGREDIENT_STEP: StoredPathStep = {
+  table: "Ingredient",
+  from: "derivedFromIngredientId",
+  to: "id",
+};
+const SUB_RECIPE_SECTION_PATH: StoredPathStep[] = [
+  {
+    table: "Recipe",
+    from: "defaultSubstituteIngredientId",
+    to: "id",
+  },
+  {
+    table: "RecipeSectionIngredient",
+    from: "subRecipeId",
+    to: "recipeSectionId",
+  },
+  { table: "RecipeSection", from: "id", to: "recipeId" },
+];
+const SUB_RECIPE_OPTION_PATH: StoredPathStep[] = [
+  {
+    table: "Recipe",
+    from: "defaultSubstituteIngredientId",
+    to: "id",
+  },
+  {
+    table: "RecipeSectionIngredientOption",
+    from: "subRecipeId",
+    to: "recipeSectionIngredientId",
+  },
+  {
+    table: "RecipeSectionIngredient",
+    from: "id",
+    to: "recipeSectionId",
+  },
+  { table: "RecipeSection", from: "id", to: "recipeId" },
+];
+const PRODUCT_NUTRITION_COLUMNS = [
+  "name",
+  "shortcode",
+  "ingredientId",
+  "categoryId",
+  "fdc_id",
+  "labelNutrition",
+  "usdaUnavailable",
+  "deletedAt",
+];
+function recipeUsageInputs(
+  base: Omit<DerivedStoredInput, "path" | "paths">,
+  prefix: readonly StoredPathStep[] = [],
+): [
+  DerivedStoredInput,
+  DerivedStoredInput,
+  DerivedStoredInput,
+  DerivedStoredInput,
+] {
+  return [
+    {
+      ...base,
+      paths: ingredientRecipePaths.map((path) => [...prefix, ...path]),
+    },
+    {
+      ...base,
+      paths: ingredientRecipePaths.map((path) => [
+        ...prefix,
+        DERIVED_INGREDIENT_STEP,
+        ...path,
+      ]),
+    },
+    { ...base, path: [...prefix, ...SUB_RECIPE_SECTION_PATH] },
+    { ...base, path: [...prefix, ...SUB_RECIPE_OPTION_PATH] },
+  ];
+}
+const PRODUCT_PRICE_RECIPE_PATHS: StoredPathStep[][] = [
+  ...ingredientRecipePaths.map((path) => [PRODUCT_TO_INGREDIENT, ...path]),
+  ...ingredientRecipePaths.map((path) => [
+    PRODUCT_TO_INGREDIENT,
+    DERIVED_INGREDIENT_STEP,
+    ...path,
+  ]),
+  [PRODUCT_TO_INGREDIENT, ...SUB_RECIPE_SECTION_PATH],
+  [PRODUCT_TO_INGREDIENT, ...SUB_RECIPE_OPTION_PATH],
+];
+
 const entity = defineEntity(
   {
     key: "recipe",
@@ -971,224 +1060,23 @@ const entity = defineEntity(
             freshAt: "totalsComputedAt",
           },
           inputs: [
-            {
-              table: "EntityExternalId",
-              match: { entityId: "id" },
-              paths: ingredientRecipePaths.map((path) => [
-                { table: "Product", from: "id", to: "ingredientId" },
-                ...path,
-              ]),
-              where: { entityKind: "product" },
-            },
-            {
-              table: "EntityExternalId",
-              match: { entityId: "id" },
-              paths: ingredientRecipePaths.map((path) => [
-                { table: "Product", from: "id", to: "ingredientId" },
-                {
-                  table: "Ingredient",
-                  from: "derivedFromIngredientId",
-                  to: "id",
-                },
-                ...path,
-              ]),
-              where: { entityKind: "product" },
-            },
-            {
-              table: "EntityExternalId",
-              match: { entityId: "id" },
-              path: [
-                { table: "Product", from: "id", to: "ingredientId" },
-                {
-                  table: "Recipe",
-                  from: "defaultSubstituteIngredientId",
-                  to: "id",
-                },
-                {
-                  table: "RecipeSectionIngredient",
-                  from: "subRecipeId",
-                  to: "recipeSectionId",
-                },
-                { table: "RecipeSection", from: "id", to: "recipeId" },
-              ],
-              where: { entityKind: "product" },
-            },
-            {
-              table: "EntityExternalId",
-              match: { entityId: "id" },
-              path: [
-                { table: "Product", from: "id", to: "ingredientId" },
-                {
-                  table: "Recipe",
-                  from: "defaultSubstituteIngredientId",
-                  to: "id",
-                },
-                {
-                  table: "RecipeSectionIngredientOption",
-                  from: "subRecipeId",
-                  to: "recipeSectionIngredientId",
-                },
-                {
-                  table: "RecipeSectionIngredient",
-                  from: "id",
-                  to: "recipeSectionId",
-                },
-                { table: "RecipeSection", from: "id", to: "recipeId" },
-              ],
-              where: { entityKind: "product" },
-            },
-            {
+            ...recipeUsageInputs(
+              {
+                table: "EntityExternalId",
+                match: { entityId: "id" },
+                where: { entityKind: "product" },
+              },
+              [PRODUCT_TO_INGREDIENT],
+            ),
+            ...recipeUsageInputs({
               table: "Ingredient",
               match: { id: "id" },
-              paths: ingredientRecipePaths,
-            },
-            {
-              table: "Ingredient",
-              match: { id: "id" },
-              paths: ingredientRecipePaths.map((path) => [
-                {
-                  table: "Ingredient",
-                  from: "derivedFromIngredientId",
-                  to: "id",
-                },
-                ...path,
-              ]),
-            },
-            {
-              table: "Ingredient",
-              match: { id: "id" },
-              path: [
-                {
-                  table: "Recipe",
-                  from: "defaultSubstituteIngredientId",
-                  to: "id",
-                },
-                {
-                  table: "RecipeSectionIngredient",
-                  from: "subRecipeId",
-                  to: "recipeSectionId",
-                },
-                { table: "RecipeSection", from: "id", to: "recipeId" },
-              ],
-            },
-            {
-              table: "Ingredient",
-              match: { id: "id" },
-              path: [
-                {
-                  table: "Recipe",
-                  from: "defaultSubstituteIngredientId",
-                  to: "id",
-                },
-                {
-                  table: "RecipeSectionIngredientOption",
-                  from: "subRecipeId",
-                  to: "recipeSectionIngredientId",
-                },
-                {
-                  table: "RecipeSectionIngredient",
-                  from: "id",
-                  to: "recipeSectionId",
-                },
-                { table: "RecipeSection", from: "id", to: "recipeId" },
-              ],
-            },
-            {
+            }),
+            ...recipeUsageInputs({
               table: "Product",
               match: { ingredientId: "id" },
-              columns: [
-                "name",
-                "shortcode",
-                "ingredientId",
-                "categoryId",
-                "fdc_id",
-                "labelNutrition",
-                "usdaUnavailable",
-                "deletedAt",
-              ],
-              paths: ingredientRecipePaths,
-            },
-            {
-              table: "Product",
-              match: { ingredientId: "id" },
-              columns: [
-                "name",
-                "shortcode",
-                "ingredientId",
-                "categoryId",
-                "fdc_id",
-                "labelNutrition",
-                "usdaUnavailable",
-                "deletedAt",
-              ],
-              paths: ingredientRecipePaths.map((path) => [
-                {
-                  table: "Ingredient",
-                  from: "derivedFromIngredientId",
-                  to: "id",
-                },
-                ...path,
-              ]),
-            },
-            {
-              table: "Product",
-              match: { ingredientId: "id" },
-              columns: [
-                "name",
-                "shortcode",
-                "ingredientId",
-                "categoryId",
-                "fdc_id",
-                "labelNutrition",
-                "usdaUnavailable",
-                "deletedAt",
-              ],
-              path: [
-                {
-                  table: "Recipe",
-                  from: "defaultSubstituteIngredientId",
-                  to: "id",
-                },
-                {
-                  table: "RecipeSectionIngredient",
-                  from: "subRecipeId",
-                  to: "recipeSectionId",
-                },
-                { table: "RecipeSection", from: "id", to: "recipeId" },
-              ],
-            },
-            {
-              table: "Product",
-              match: { ingredientId: "id" },
-              columns: [
-                "name",
-                "shortcode",
-                "ingredientId",
-                "categoryId",
-                "fdc_id",
-                "labelNutrition",
-                "usdaUnavailable",
-                "deletedAt",
-              ],
-              path: [
-                {
-                  table: "Recipe",
-                  from: "defaultSubstituteIngredientId",
-                  to: "id",
-                },
-                {
-                  table: "RecipeSectionIngredientOption",
-                  from: "subRecipeId",
-                  to: "recipeSectionIngredientId",
-                },
-                {
-                  table: "RecipeSectionIngredient",
-                  from: "id",
-                  to: "recipeSectionId",
-                },
-                { table: "RecipeSection", from: "id", to: "recipeId" },
-              ],
-            },
+              columns: PRODUCT_NUTRITION_COLUMNS,
+            }),
 
             {
               table: "Recipe",
@@ -1248,132 +1136,20 @@ const entity = defineEntity(
                 { table: "RecipeSection", from: "id", to: "recipeId" },
               ],
             },
-            {
-              table: "ProductUnitMapping",
-              match: { productId: "id" },
-              paths: ingredientRecipePaths.map((path) => [
-                { table: "Product", from: "id", to: "ingredientId" },
-                ...path,
-              ]),
-            },
-            {
-              table: "ProductUnitMapping",
-              match: { productId: "id" },
-              paths: ingredientRecipePaths.map((path) => [
-                { table: "Product", from: "id", to: "ingredientId" },
-                {
-                  table: "Ingredient",
-                  from: "derivedFromIngredientId",
-                  to: "id",
-                },
-                ...path,
-              ]),
-            },
-            {
-              table: "ProductUnitMapping",
-              match: { productId: "id" },
-              path: [
-                { table: "Product", from: "id", to: "ingredientId" },
-                {
-                  table: "Recipe",
-                  from: "defaultSubstituteIngredientId",
-                  to: "id",
-                },
-                {
-                  table: "RecipeSectionIngredient",
-                  from: "subRecipeId",
-                  to: "recipeSectionId",
-                },
-                { table: "RecipeSection", from: "id", to: "recipeId" },
-              ],
-            },
-            {
-              table: "ProductUnitMapping",
-              match: { productId: "id" },
-              path: [
-                { table: "Product", from: "id", to: "ingredientId" },
-                {
-                  table: "Recipe",
-                  from: "defaultSubstituteIngredientId",
-                  to: "id",
-                },
-                {
-                  table: "RecipeSectionIngredientOption",
-                  from: "subRecipeId",
-                  to: "recipeSectionIngredientId",
-                },
-                {
-                  table: "RecipeSectionIngredient",
-                  from: "id",
-                  to: "recipeSectionId",
-                },
-                { table: "RecipeSection", from: "id", to: "recipeId" },
-              ],
-            },
+            ...recipeUsageInputs(
+              {
+                table: "ProductUnitMapping",
+                match: { productId: "id" },
+              },
+              [PRODUCT_TO_INGREDIENT],
+            ),
           ],
           dependsOn: [
-            ...ingredientRecipePaths.map((path) => ({
+            ...PRODUCT_PRICE_RECIPE_PATHS.map((path) => ({
               entity: "product",
               key: "price",
-              path: [
-                { table: "Product", from: "id", to: "ingredientId" },
-                ...path,
-              ],
+              path,
             })),
-            ...ingredientRecipePaths.map((path) => ({
-              entity: "product",
-              key: "price",
-              path: [
-                { table: "Product", from: "id", to: "ingredientId" },
-                {
-                  table: "Ingredient",
-                  from: "derivedFromIngredientId",
-                  to: "id",
-                },
-                ...path,
-              ],
-            })),
-            {
-              entity: "product",
-              key: "price",
-              path: [
-                { table: "Product", from: "id", to: "ingredientId" },
-                {
-                  table: "Recipe",
-                  from: "defaultSubstituteIngredientId",
-                  to: "id",
-                },
-                {
-                  table: "RecipeSectionIngredient",
-                  from: "subRecipeId",
-                  to: "recipeSectionId",
-                },
-                { table: "RecipeSection", from: "id", to: "recipeId" },
-              ],
-            },
-            {
-              entity: "product",
-              key: "price",
-              path: [
-                { table: "Product", from: "id", to: "ingredientId" },
-                {
-                  table: "Recipe",
-                  from: "defaultSubstituteIngredientId",
-                  to: "id",
-                },
-                {
-                  table: "RecipeSectionIngredientOption",
-                  from: "subRecipeId",
-                  to: "recipeSectionIngredientId",
-                },
-                {
-                  table: "RecipeSectionIngredient",
-                  from: "id",
-                  to: "recipeSectionId",
-                },
-                { table: "RecipeSection", from: "id", to: "recipeId" },
-              ],
-            },
             {
               entity: "recipe",
               key: "totals",
@@ -1839,11 +1615,6 @@ const entity = defineEntity(
             { table: "MealRecipe", from: "mealId", to: "recipeId" },
             { table: "Recipe", from: "id", to: "id" },
           ]),
-          {
-            table: "RecipeSection",
-            match: { recipeId: "id" },
-            columns: ["deletedAt", "instructions"],
-          },
           {
             table: "RecipeSectionIngredient",
             match: { recipeSectionId: "id" },

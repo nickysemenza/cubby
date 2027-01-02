@@ -1,4 +1,5 @@
 import type { EntityId } from "@cubby/schemas/identifiers";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { and, count, eq, inArray } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 
@@ -63,7 +64,7 @@ type DirectSpendingCategoryCounts = {
 };
 
 /** Counts live direct assignment edges pointing at one or more SpendingCategories. */
-export async function countDirectSpendingCategoryAssignments(
+async function countDirectSpendingCategoryAssignments(
   db: Database | DrizzleTransaction,
   ids: readonly EntityId<"spendingCategory">[],
 ): Promise<DirectSpendingCategoryCounts> {
@@ -120,18 +121,12 @@ export async function countDirectSpendingCategoryAssignments(
 
 function summarizeDirectCounts(counts: DirectSpendingCategoryCounts): string {
   const parts: string[] = [];
-  if (counts.expenses > 0)
-    parts.push(`${counts.expenses} expense${counts.expenses === 1 ? "" : "s"}`);
+  if (counts.expenses > 0) parts.push(countLabel(counts.expenses, "expense"));
   if (counts.purchases > 0)
-    parts.push(
-      `${counts.purchases} purchase${counts.purchases === 1 ? "" : "s"}`,
-    );
-  if (counts.vendors > 0)
-    parts.push(`${counts.vendors} vendor${counts.vendors === 1 ? "" : "s"}`);
+    parts.push(countLabel(counts.purchases, "purchase"));
+  if (counts.vendors > 0) parts.push(countLabel(counts.vendors, "vendor"));
   if (counts.productCategories > 0)
-    parts.push(
-      `${counts.productCategories} item categor${counts.productCategories === 1 ? "y" : "ies"}`,
-    );
+    parts.push(countLabel(counts.productCategories, "item category"));
   return parts.join(", ");
 }
 
@@ -143,8 +138,9 @@ export async function assertNoDirectSpendingCategoryAssignments(
   db: Database | DrizzleTransaction,
   id: EntityId<"spendingCategory">,
   context: "toggle" | "merge" = "toggle",
+  checkIds: readonly EntityId<"spendingCategory">[] = [id],
 ): Promise<void> {
-  const counts = await countDirectSpendingCategoryAssignments(db, [id]);
+  const counts = await countDirectSpendingCategoryAssignments(db, checkIds);
   const summary = summarizeDirectCounts(counts);
   if (!summary) return;
   const [row] = await unwrapDb(db)

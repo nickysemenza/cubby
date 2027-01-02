@@ -250,9 +250,13 @@ async function backfillRowsIndividually(
     if (!agreed) continue;
     const preliminary = planStructuredBackfill(row, agreed, new Set());
     if (Object.keys(preliminary.patch).length === 0) continue;
-    let updated: boolean;
+    let rowResult: {
+      updated: boolean;
+      skippedMemberCleared: number;
+      skippedCollisions: number;
+    };
     try {
-      updated = await withTransaction(db, async (tx) => {
+      rowResult = await withTransaction(db, async (tx) => {
         const txDb = databaseForTransaction(tx);
         const candidateBrandId = agreed.brandId;
         await acquireMoneyScope(tx, [
@@ -263,7 +267,13 @@ async function backfillRowsIndividually(
           ? await vendorShortcode(txDb, candidateBrandId)
           : null;
         const current = await loadFreshProduct(txDb, row.id);
-        if (!current) return false;
+        if (!current) {
+          return {
+            updated: false,
+            skippedMemberCleared: 0,
+            skippedCollisions: 0,
+          };
+        }
         const heldFields = new Set(
           (
             await assignmentsInForce(
@@ -275,7 +285,8 @@ async function backfillRowsIndividually(
           ).keys(),
         );
         const plan = planStructuredBackfill(current, agreed, heldFields);
-        outcome.skippedMemberCleared += plan.held.length;
+        const skippedMemberCleared = plan.held.length;
+        let skippedCollisions = 0;
         const { patch } = plan;
         const planned = plannedIdentity(current, patch);
         if (
@@ -285,12 +296,16 @@ async function backfillRowsIndividually(
           ]))
         ) {
           dropCollision(patch);
-          outcome.skippedCollisions += 1;
+          skippedCollisions += 1;
         }
-        if (Object.keys(patch).length === 0) return false;
+        if (Object.keys(patch).length === 0) {
+          return { updated: false, skippedMemberCleared, skippedCollisions };
+        }
         const { brandId, ...fields } = patch;
-        const brand = brandId === candidateBrandId ? liveBrand : null;
-        if (brandId && !brand) return false;
+        if (brandId && !liveBrand) {
+          return { updated: false, skippedMemberCleared, skippedCollisions };
+        }
+        const brand = brandId ? liveBrand : null;
         await updateProduct(
           txDb,
           parseEntityId("product", current.id),
@@ -299,14 +314,16 @@ async function backfillRowsIndividually(
           (_tx, updated) => Promise.resolve(updated),
           { deferConvergence: true },
         );
-        return true;
+        return { updated: true, skippedMemberCleared, skippedCollisions };
       });
     } catch (error) {
       if (!isBrandNameCollision(error)) throw error;
       outcome.skippedCollisions += 1;
       continue;
     }
-    if (updated) outcome.updated += 1;
+    outcome.skippedMemberCleared += rowResult.skippedMemberCleared;
+    outcome.skippedCollisions += rowResult.skippedCollisions;
+    if (rowResult.updated) outcome.updated += 1;
   }
   outcome.reachedLimit = outcome.updated >= limit;
   return outcome;

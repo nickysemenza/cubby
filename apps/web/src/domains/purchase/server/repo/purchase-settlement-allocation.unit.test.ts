@@ -198,6 +198,13 @@ describe("checkSettlementAllocationDraft", () => {
         checkSettlementAllocationDraft(bad, 91, "purchase").allocations,
       ).toBeNull();
     }
+    expect(
+      checkSettlementAllocationDraft(
+        [{ purchaseId: "PUR-2345", amount: "  " }],
+        91,
+        "purchase",
+      ).reason,
+    ).toBe("Row 1: enter an amount.");
     const repeated = checkSettlementAllocationDraft(
       [
         { purchaseId: "PUR-2345", amount: "40.00" },

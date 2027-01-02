@@ -104,34 +104,7 @@ public struct DatePresentation: Sendable, Equatable {
         case 0: relative = "today"
         case -1: relative = "yesterday"
         case 1: relative = "tomorrow"
-        default:
-            if compact {
-                let magnitude = abs(days)
-                let amount: String
-                if magnitude < 7 {
-                    amount = "\(magnitude)d"
-                } else if magnitude < 30 {
-                    amount = "\(Int((Double(magnitude) / 7).rounded()))w"
-                } else if magnitude < 365 {
-                    amount = "\(min(11, max(1, Int((Double(magnitude) / 30.4375).rounded())))) mo"
-                } else {
-                    amount = "\(Int((Double(magnitude) / 365.2425).rounded()))y"
-                }
-                relative = days > 0 ? "in \(amount)" : "\(amount) ago"
-            } else {
-                let magnitude = abs(days)
-                let amount: String
-                if magnitude < 30 {
-                    amount = "\(magnitude) days"
-                } else if magnitude < 365 {
-                    let months = min(11, max(1, Int((Double(magnitude) / 30.4375).rounded())))
-                    amount = "about \(months) month" + (months == 1 ? "" : "s")
-                } else {
-                    let years = max(1, Int((Double(magnitude) / 365.2425).rounded()))
-                    amount = "about \(years) year" + (years == 1 ? "" : "s")
-                }
-                relative = days > 0 ? "in \(amount)" : "\(amount) ago"
-            }
+        default: relative = relativeDays(days, compact: compact)
         }
         return Self(
             absolute: day(date, now: now, compact: compact, locale: locale), relative: relative,
@@ -181,6 +154,35 @@ public struct DatePresentation: Sendable, Equatable {
         return format(date, as: compact && sameYear ? .monthDay : .dateShort, locale: locale)
     }
 
+    private static func relativeDays(_ days: Int, compact: Bool) -> String {
+        let magnitude = abs(days)
+        let count: Int
+        let unit: String
+        let approximate: Bool
+        if magnitude < 7 || (!compact && magnitude < 30) {
+            count = magnitude; unit = compact ? "d" : "day"; approximate = false
+        } else if magnitude < 30 {
+            count = Int((Double(magnitude) / 7).rounded()); unit = "w"; approximate = false
+        } else if magnitude < 365 {
+            count = min(11, max(1, Int((Double(magnitude) / 30.4375).rounded())))
+            unit = compact ? "mo" : "month"; approximate = true
+        } else {
+            count = max(1, Int((Double(magnitude) / 365.2425).rounded()))
+            unit = compact ? "y" : "year"; approximate = true
+        }
+        return formatRelative(
+            count: count, unit: unit, approximate: approximate, future: days > 0, compact: compact)
+    }
+
+    private static func formatRelative(
+        count: Int, unit: String, approximate: Bool, future: Bool, compact: Bool
+    ) -> String {
+        let label = unit + (!compact && count != 1 ? "s" : "")
+        let space = !compact || unit == "min" || unit == "mo" ? " " : ""
+        let amount = (!compact && approximate ? "about " : "") + "\(count)\(space)\(label)"
+        return future ? "in \(amount)" : "\(amount) ago"
+    }
+
     public static func relativeInstant(_ date: Date, now: Date = .now, compact: Bool = false) -> String {
         let seconds = date.timeIntervalSince(now)
         let magnitude = abs(seconds).rounded()
@@ -188,27 +190,16 @@ public struct DatePresentation: Sendable, Equatable {
         let minutes = Int((magnitude / 60).rounded())
         let hours = Int((Double(minutes) / 60).rounded())
         let days = Int((Double(hours) / 24).rounded())
-        let count: Int
-        let unit: String
-        let approximate: Bool
         if minutes < 60 {
-            count = minutes; unit = compact ? "min" : "minute"; approximate = false
-        } else if hours < 24 {
-            count = hours; unit = compact ? "h" : "hour"; approximate = true
-        } else if days < 7 || (!compact && days < 30) {
-            count = days; unit = compact ? "d" : "day"; approximate = false
-        } else if days < 30 {
-            count = Int((Double(days) / 7).rounded()); unit = "w"; approximate = false
-        } else if days < 365 {
-            count = min(11, max(1, Int((Double(days) / 30.4375).rounded()))); unit = compact ? "mo" : "month";
-            approximate = true
-        } else {
-            count = Int((Double(days) / 365.2425).rounded()); unit = compact ? "y" : "year";
-            approximate = true
+            return formatRelative(
+                count: minutes, unit: compact ? "min" : "minute", approximate: false,
+                future: seconds > 0, compact: compact)
         }
-        let label = unit + (!compact && count != 1 ? "s" : "")
-        let space = !compact || unit == "min" || unit == "mo" ? " " : ""
-        let amount = (!compact && approximate ? "about " : "") + "\(count)\(space)\(label)"
-        return seconds > 0 ? "in \(amount)" : "\(amount) ago"
+        if hours < 24 {
+            return formatRelative(
+                count: hours, unit: compact ? "h" : "hour", approximate: true,
+                future: seconds > 0, compact: compact)
+        }
+        return relativeDays(seconds > 0 ? days : -days, compact: compact)
     }
 }

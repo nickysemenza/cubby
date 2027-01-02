@@ -36,6 +36,10 @@ import { structuredSchemasForEntity } from "./structured-value-schemas.ts";
 import { governedFields } from "./field-envelopes.ts";
 import { scoredEntitiesFor } from "./data-quality.ts";
 
+/** A field is required on create when its create schema rejects `undefined`. */
+export const isRequiredOnCreate = (createSchema: z.ZodType | null): boolean =>
+  createSchema !== null && !createSchema.safeParse(undefined).success;
+
 const filterExpandRules = {
   resolveDateRange: "dateRange",
   resolveExpenseCount: "expenseCount",
@@ -307,12 +311,7 @@ export const renderEntityMetadataArtifacts = (
             storedPath: field.storedPath ?? null,
             // `resolution.inherit` is emitted compiled, as list fields' `inherit`.
             resolution: withoutInherit(field.resolution),
-            // A field is required on create when it declares a create schema
-            // that rejects `undefined` — a field with no create schema at all
-            // is never required (it is not part of the create roster).
-            requiredOnCreate:
-              validation.create !== null &&
-              !validation.create.safeParse(undefined).success,
+            requiredOnCreate: isRequiredOnCreate(validation.create),
           })),
         },
       ];
@@ -384,9 +383,8 @@ export const renderEntityMetadataArtifacts = (
   });
   // Catalogs and full slices share these data-only leaves. Neither a catalog
   // nor admitting one slice needs to evaluate another entity's full metadata.
-  const metadataProjections = [
-    {
-      property: "descriptor",
+  const metadataProjections = {
+    descriptor: {
       name: "generatedEntityManifest",
       type: "EntityDescriptor",
       from: "../entity-manifest",
@@ -394,8 +392,7 @@ export const renderEntityMetadataArtifacts = (
         entities.map((entity) => [entity.key, entity.descriptor]),
       ),
     },
-    {
-      property: "summary",
+    summary: {
       name: "entitySummary",
       type: "EntitySummary",
       from: "../entity-summary-types",
@@ -411,26 +408,17 @@ export const renderEntityMetadataArtifacts = (
         ]),
       ),
     },
-    {
-      property: "fields",
+    fields: {
       name: "generatedEntityFieldModels",
       type: "GeneratedEntityFieldModel",
       from: "../entity-projection-types",
       values: fieldModels,
     },
-  ] as const;
+  } as const;
   const projectionPath = (property: string, key: string) =>
     `./entity-metadata-${property}.${key}.gen`;
-  const projection = (
-    property: (typeof metadataProjections)[number]["property"],
-  ) => {
-    const definition = metadataProjections.find(
-      (entry) => entry.property === property,
-    );
-    if (!definition)
-      throw new EntityDeclarationError(
-        `Unknown metadata projection ${property}`,
-      );
+  const projection = (property: keyof typeof metadataProjections) => {
+    const definition = metadataProjections[property];
     return {
       imports: entities.map(({ key }, index) => ({
         from: projectionPath(property, key),
@@ -486,8 +474,13 @@ export const renderEntityMetadataArtifacts = (
     summary: "hydrateEntitySummary",
     fields: "hydrateEntityFieldModel",
   } as const;
+  const projectionKeys = [
+    "descriptor",
+    "summary",
+    "fields",
+  ] as const satisfies readonly (keyof typeof metadataProjections)[];
   const projectionPayload = (
-    property: (typeof metadataProjections)[number]["property"],
+    property: keyof typeof metadataProjections,
     value: unknown,
   ) =>
     tsJsonString(
@@ -882,7 +875,7 @@ export const renderEntityMetadataArtifacts = (
         },
       ],
     }),
-    ...metadataProjections.flatMap(({ property, values }) =>
+    ...projectionKeys.flatMap((property) =>
       entities.map(({ key }) =>
         artifact(
           `packages/schemas/src/generated/entity-metadata-${property}.${key}.gen.ts`,
@@ -896,7 +889,10 @@ export const renderEntityMetadataArtifacts = (
             consts: [
               {
                 name: "payload",
-                value: projectionPayload(property, values[key]),
+                value: projectionPayload(
+                  property,
+                  metadataProjections[property].values[key],
+                ),
                 exported: false,
               },
             ],
@@ -923,7 +919,7 @@ export const renderEntityMetadataArtifacts = (
               from: "../metadata-hydration",
               names: ["hydrateEntityMetadataSlice"],
             },
-            ...metadataProjections.map(({ property }) => ({
+            ...projectionKeys.map((property) => ({
               from: projectionPath(property, entity.key),
               names: [property],
             })),

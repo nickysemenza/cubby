@@ -319,10 +319,6 @@ async function publishLocationAnalysis(
   });
 }
 
-/**
- * Analyze location photos and generate a description of contents.
- * Persists the description to the location record.
- */
 export async function describeLocation(
   db: Database,
   locationId: LocationId,
@@ -409,12 +405,14 @@ async function analyzeLocationDescription(
       ),
     ));
   let modelAnswer = cached;
+  let produced = false;
   if (!modelAnswer) {
     await withDirectAnswer(
       db,
       {
         ...kind,
         produce: async () => {
+          produced = true;
           const answered = answeringModel(feature);
           const result = await ai.describeLocation(
             images.map((photo) => photo.url),
@@ -536,11 +534,11 @@ async function analyzeLocationDescription(
   );
   return {
     inputHash: source.inputHash,
-    produced: !cached,
+    produced,
     result: {
       ...result,
       cache: cacheMetadata(
-        cached ? "hit" : "miss",
+        produced ? "miss" : "hit",
         feature,
         modelOutput.model,
         inputFingerprint,
@@ -639,11 +637,11 @@ async function matchDetectedItems(
           if (
             semanticMatch &&
             semanticEntityId &&
+            semanticShortcode &&
             semanticMatch.similarity >=
               (semanticMatch.reranked
                 ? SEMANTIC_PRODUCT_RERANK_THRESHOLD
-                : SEMANTIC_PRODUCT_COSINE_THRESHOLD) &&
-            semanticShortcode != null
+                : SEMANTIC_PRODUCT_COSINE_THRESHOLD)
           ) {
             matched = {
               shortcode: semanticShortcode,
@@ -691,10 +689,6 @@ interface DetectedInventoryResult extends DetectedInventory {
   analyzedAt: Date;
 }
 
-/**
- * Detect inventory items from location photos.
- * Appends the observation as evidence and returns detected items for review.
- */
 export async function detectInventoryItems(
   db: Database,
   locationId: LocationId,
@@ -725,11 +719,13 @@ export async function detectInventoryItems(
     { inputFingerprint },
   );
   const cached = await readModelAnswer(db, kind, input);
+  let produced = false;
   const answer = await withDirectAnswer(
     db,
     {
       ...kind,
       produce: async () => {
+        produced = true;
         const answered = answeringModel(LOCATION_INVENTORY_DETECTION_FEATURE);
         const result = await ai.detectInventoryItems(
           images.map((photo) => photo.url),
@@ -753,8 +749,9 @@ export async function detectInventoryItems(
     { runId: owner.runId, record: { entity: "location", id: locationId } },
   );
   const raw = LOCATION_INVENTORY_DETECTION_FEATURE.schema.parse(answer.value);
-  const cacheStatus = cached ? "hit" : "miss";
-  const analyzedAt = cached?.createdAt ?? new Date();
+  const stored = cached ?? (await readModelAnswer(db, kind, input));
+  const cacheStatus = produced ? "miss" : "hit";
+  const analyzedAt = stored?.createdAt ?? new Date();
   await publishLocationAnalysis(
     fenced,
     locationId,

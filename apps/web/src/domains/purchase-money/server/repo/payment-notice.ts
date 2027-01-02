@@ -27,7 +27,10 @@ import {
 import { provePaymentNotice } from "~/domains/purchase-money/server/repo/payment-notice-proof";
 import { senderWebsiteVendors } from "~/domains/purchase-money/server/repo/sender-vendors";
 import type { Database } from "~/server/db/database";
-import { withTransaction } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { email } from "~/server/db/retained-tables";
@@ -198,64 +201,68 @@ export async function publishBankPaymentNotice(db: Database, id: EmailId) {
       agentId: admission.agentId,
     },
   );
-  await decideEmailFinancialAssociation(db, actor, {
-    emailId: id,
-    evidenceChecksum: admission.checksum,
-    transactionId: card.id,
-    fundingTransactionId: fundingId,
-    ...proof,
-  });
+  const receiptOwner = admission.memberSessionReceipt
+    ? admission.receiptRunId
+    : (admission.importRunId ?? admission.receiptRunId);
+  const now = new Date();
+  const receiptRunId = receiptOwner ? parseEntityId("run", receiptOwner) : null;
+  const mailOutcome = receiptRunId
+    ? await mailOutcomeSnapshotFor({
+        runId: receiptRunId,
+        checksum: admission.checksum,
+        judgment: { kind: "linked", event: "financial", purchases: [] },
+        createdAt: now,
+      })
+    : null;
   await withTransaction(db, async (tx) => {
+    const txDb = databaseForTransaction(tx);
+    const txQ = repositoryQueries(txDb);
+    await decideEmailFinancialAssociation(txDb, actor, {
+      emailId: id,
+      evidenceChecksum: admission.checksum,
+      transactionId: card.id,
+      fundingTransactionId: fundingId,
+      ...proof,
+    });
     await writeUnreconciledEmailStateWhere(
       tx,
-      { status: "completed", updatedAt: new Date() },
+      { status: "completed", updatedAt: now },
       and(
         eq(email.id, id),
         eq(email.checksum, admission.checksum),
         notDeleted(email),
       ),
     );
+    if (receiptRunId && mailOutcome) {
+      await writeMailOutcomeReceipt(txDb, {
+        runId: receiptRunId,
+        emailId: id,
+        checksum: admission.checksum,
+        workKey: checked.source.mail.id,
+        status: "completed",
+        detail: `financial:${card.shortcode}`,
+        now,
+        mailOutcome,
+      });
+    }
+    const field = `outcome:${admission.checksum}`;
+    const [prior] = await txQ
+      .select({ kind: decision.kind, actorKind: decision.actorKind })
+      .from(decision)
+      .where(and(eq(decision.subject, `email:${id}`), eq(decision.slot, field)))
+      .orderBy(desc(decision.at), desc(decision.id))
+      .limit(1);
+    if (prior?.kind === "set" && prior.actorKind !== "member") {
+      await txQ.insert(decision).values({
+        channel: "assignment",
+        kind: "release",
+        subject: `email:${id}`,
+        slot: field,
+        field,
+        value: null,
+        ...decisionActor(actor),
+      });
+    }
   });
-  const receiptOwner = admission.memberSessionReceipt
-    ? admission.receiptRunId
-    : (admission.importRunId ?? admission.receiptRunId);
-  if (receiptOwner) {
-    const runId = parseEntityId("run", receiptOwner);
-    const now = new Date();
-    const mailOutcome = await mailOutcomeSnapshotFor({
-      runId,
-      checksum: admission.checksum,
-      judgment: { kind: "linked", event: "financial", purchases: [] },
-      createdAt: now,
-    });
-    await writeMailOutcomeReceipt(db, {
-      runId,
-      emailId: id,
-      checksum: admission.checksum,
-      workKey: checked.source.mail.id,
-      status: "completed",
-      detail: `financial:${card.shortcode}`,
-      now,
-      mailOutcome,
-    });
-  }
-  const field = `outcome:${admission.checksum}`;
-  const [prior] = await q
-    .select({ kind: decision.kind, actorKind: decision.actorKind })
-    .from(decision)
-    .where(and(eq(decision.subject, `email:${id}`), eq(decision.slot, field)))
-    .orderBy(desc(decision.at), desc(decision.id))
-    .limit(1);
-  if (prior?.kind === "set" && prior.actorKind !== "member") {
-    await q.insert(decision).values({
-      channel: "assignment",
-      kind: "release",
-      subject: `email:${id}`,
-      slot: field,
-      field,
-      value: null,
-      ...decisionActor(actor),
-    });
-  }
   return null;
 }

@@ -11,7 +11,7 @@
  */
 import type { TaskSummaryOut } from "@cubby/schemas/project";
 import { taskStatusSchema } from "@cubby/schemas/task-fields";
-import { sql } from "drizzle-orm";
+import { type SQL, sql } from "drizzle-orm";
 
 import { effectiveTaskDueDateSql } from "~/domains/task/server/repo/helpers";
 import { householdDaysFromNow, householdLocalDate } from "~/lib/household-date";
@@ -36,6 +36,43 @@ const notStartedTask = sqlEnumConstant(
   taskStatusSchema.enum.not_started,
 );
 
+export function openTaskRollupCountsSql(options: {
+  tableAlias: string;
+  statusExpr: SQL;
+  isBlockedExpr: SQL;
+  notBlockedExpr: SQL;
+  today: string;
+  weekOut: string;
+  aliasSuffix?: string;
+}): SQL {
+  const {
+    tableAlias,
+    statusExpr,
+    isBlockedExpr,
+    notBlockedExpr,
+    today,
+    weekOut,
+    aliasSuffix = "",
+  } = options;
+  const dueDate = effectiveTaskDueDateSql(tableAlias);
+  return sql`
+    COUNT(*) FILTER (
+      WHERE ${notBlockedExpr} AND ${statusExpr} IN (${notStartedTask}, ${inProgressTask})
+    )::int AS ${sql.identifier(`next${aliasSuffix}`)},
+    COUNT(*) FILTER (
+      WHERE ${notBlockedExpr} AND ${statusExpr} = ${laterTask}
+    )::int AS ${sql.identifier(`later${aliasSuffix}`)},
+    COUNT(*) FILTER (WHERE ${isBlockedExpr})::int AS ${sql.identifier(`blocked${aliasSuffix}`)},
+    COUNT(*) FILTER (
+      WHERE ${dueDate} < ${today}
+    )::int AS ${sql.identifier(`overdue${aliasSuffix}`)},
+    COUNT(*) FILTER (
+      WHERE ${dueDate} >= ${today}
+        AND ${dueDate} <= ${weekOut}
+    )::int AS ${sql.identifier(`dueThisWeek${aliasSuffix}`)}
+  `;
+}
+
 export async function getTaskSummary(db: Database): Promise<TaskSummaryOut> {
   const today = householdLocalDate();
   const weekOut = householdDaysFromNow(7);
@@ -50,21 +87,15 @@ export async function getTaskSummary(db: Database): Promise<TaskSummaryOut> {
   }>(sql`${openTaskBlockingCtes}
     SELECT
       COUNT(*)::int AS "totalOpen",
-      COUNT(*) FILTER (
-        WHERE bt."id" IS NULL AND t."status" IN (${notStartedTask}, ${inProgressTask})
-      )::int AS "next",
-      COUNT(*) FILTER (
-        WHERE bt."id" IS NULL AND t."status" = ${laterTask}
-      )::int AS "later",
       COUNT(*) FILTER (WHERE t."projectId" IS NULL)::int AS "inbox",
-      COUNT(*) FILTER (
-        WHERE ${effectiveTaskDueDateSql("t")} < ${today}
-      )::int AS "overdue",
-      COUNT(*) FILTER (
-        WHERE ${effectiveTaskDueDateSql("t")} >= ${today}
-          AND ${effectiveTaskDueDateSql("t")} <= ${weekOut}
-      )::int AS "dueThisWeek",
-      COUNT(*) FILTER (WHERE bt."id" IS NOT NULL)::int AS "blocked"
+      ${openTaskRollupCountsSql({
+        tableAlias: "t",
+        statusExpr: sql`t."status"`,
+        isBlockedExpr: sql`bt."id" IS NOT NULL`,
+        notBlockedExpr: sql`bt."id" IS NULL`,
+        today,
+        weekOut,
+      })}
     FROM "Task" t
     LEFT JOIN blocked_tasks bt ON bt."id" = t."id"
     WHERE ${notDeleted("t")}

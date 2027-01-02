@@ -127,10 +127,8 @@ describe("purchase evidence policy", () => {
       expect(quality?.gaps.map((gap) => gap.check)).not.toContain(check);
   });
 
-  // Regression: itemization was a stored review flag that only one import path
-  // set, so ~2,700 item-lined online orders read "not reviewed". It is now the
-  // line shape: every expected Product linked, services and adjustments exempt,
-  // no allocation slice, and no document required.
+  // Itemization derives from line shape: every expected Product linked,
+  // services and adjustments exempt, no allocation slice, no document required.
   it("derives itemization from the order's lines", async () => {
     const { purchase } = await fixture();
     await updatePurchaseEventRecords(

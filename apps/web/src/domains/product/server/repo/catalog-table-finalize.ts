@@ -193,6 +193,9 @@ export function finalizeCatalogTableSection(input: {
     resolvedColumns = kept;
   }
 
+  const mostFrequentLabel = (counts: Map<string, number>): string =>
+    [...counts].reduce((best, next) => (next[1] > best[1] ? next : best))[0];
+
   const sizeFilter = (() => {
     if (
       (!showSizeColumn && !ownSize) ||
@@ -212,12 +215,7 @@ export function finalizeCatalogTableSection(input: {
     }
     if (labelsByKey.size < MIN_FILTER_VALUES) return [];
     return [...labelsByKey.values()]
-      .map(
-        (counts) =>
-          [...counts].reduce((best, next) =>
-            next[1] > best[1] ? next : best,
-          )[0],
-      )
+      .map(mostFrequentLabel)
       .sort(compareSizeLabels);
   })();
 
@@ -251,9 +249,7 @@ export function finalizeCatalogTableSection(input: {
       const optionOf = new Map<string, string>();
       const options = [...values.values()]
         .map(({ sortValue, texts }) => {
-          const [option] = [...texts].reduce((best, next) =>
-            next[1] > best[1] ? next : best,
-          );
+          const option = mostFrequentLabel(texts);
           for (const text of texts.keys()) optionOf.set(text, option);
           return [option, sortValue] as const;
         })

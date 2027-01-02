@@ -77,7 +77,7 @@ export async function purchaseOperatorReport(
     purchaseRow,
     sql`SELECT p.id::text AS id, p."lifecycleDisposition" = ${purchaseLifecycleDisposition.enum.cancelled} AS cancelled,
       r.shortcode AS "importRun"
-    FROM "Purchase" p LEFT JOIN "Run" r ON r.id = p."runId"
+    FROM "Purchase" p LEFT JOIN "Run" r ON r.id = p."runId" AND ${notDeleted("r")}
     WHERE p.shortcode = ${code} AND ${notDeleted("p")} LIMIT 1`,
   );
   if (!purchase)

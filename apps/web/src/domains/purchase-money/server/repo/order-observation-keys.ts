@@ -119,7 +119,8 @@ export async function orderObservationsNaming(
  * replace the source even when the new observation has a different order key. */
 export function currentOrderObservationSql(subject: SQL) {
   return sql`NOT EXISTS (SELECT 1 FROM "SourceOrderObservation" newer
-          WHERE newer."ledgerPartyId" = ${sourceOrderObservation.ledgerPartyId}
+          WHERE newer."ledgerPartyId" IS NOT DISTINCT FROM ${sourceOrderObservation.ledgerPartyId}
+            AND newer."vendorId" = ${sourceOrderObservation.vendorId}
             AND newer."orderKey" = ${sourceOrderObservation.orderKey}
             AND (newer."createdAt",newer.id) > (${sourceOrderObservation.createdAt},${sourceOrderObservation.id})) AND NOT EXISTS (SELECT 1 FROM "DecisionCurrentState" head
           WHERE head.channel = ${"assignment"} AND (head.subject IN (${subject},substr(${subject},length('purchaseEvent:')+1))

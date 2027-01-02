@@ -24,7 +24,6 @@ type ActionSpec = {
   uiResourceUri?: string;
 };
 type ToolDeclaration = { actions: Record<string, ActionSpec> };
-type ActionOverride = McpActionOverride;
 
 type ResolvedAction =
   | {
@@ -181,14 +180,14 @@ const MCP_DECLARATION_FILES = [
 
 const loadMcpTools = async (): Promise<{
   tools: Record<string, ToolDeclaration>;
-  overrides: Record<string, ActionOverride>;
+  overrides: Record<string, McpActionOverride>;
   descriptions: Record<string, { description: string }>;
 }> => {
   for (const file of MCP_DECLARATION_FILES)
     assertContractPurity(join(SOURCE_ROOT, file));
   const module: {
     MCP_TOOLS?: Record<string, ToolDeclaration>;
-    MCP_ACTION_OVERRIDES?: Record<string, ActionOverride>;
+    MCP_ACTION_OVERRIDES?: Record<string, McpActionOverride>;
     MCP_TOOL_DESCRIPTIONS?: Record<string, { description: string }>;
   } = await import(
     pathToFileURL(join(SOURCE_ROOT, "contracts/mcp-tools.ts")).href

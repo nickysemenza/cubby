@@ -956,9 +956,7 @@ export default defineEntity(
           derived: true,
           options: shipmentStatusSchema.options.map((value) => ({
             value,
-            label:
-              value.charAt(0).toUpperCase() +
-              value.slice(1).replaceAll("_", " "),
+            label: capitalize(value.replaceAll("_", " ")),
           })),
         },
         {

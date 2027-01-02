@@ -571,6 +571,19 @@ export function RecordScoreHeaderButton({
   );
 }
 
+function staleScoreState(
+  entity: Entity,
+  resolution: ReturnType<typeof fieldEnvelopeFor>,
+  quality: DataQuality | null | undefined,
+) {
+  const problemOnly = isScored(entity) && isProblemOnlyEntity(entity);
+  const hideStaleScore =
+    isStaleQualityEnvelope(resolution) &&
+    (problemOnly || entity === "run") &&
+    quality?.score != null;
+  return { problemOnly, hideStaleScore };
+}
+
 export function RecordHeaderScore({
   entity,
   record,
@@ -589,7 +602,11 @@ export function RecordHeaderScore({
     resolution ??
     assessment?.resolution ??
     fieldEnvelopeFor(record, "dataQuality");
-  const problemOnly = isScored(entity) && isProblemOnlyEntity(entity);
+  const { problemOnly, hideStaleScore } = staleScoreState(
+    entity,
+    qualityEnvelope,
+    quality,
+  );
   const runStatus =
     entity === "run"
       ? (readRecordField(record, "displayStatus", runDisplayStatus.nullish()) ??
@@ -597,10 +614,6 @@ export function RecordHeaderScore({
       : null;
   const uncompletedRun =
     entity === "run" && runStatus != null && runStatus !== "completed";
-  const hideStaleScore =
-    isStaleQualityEnvelope(qualityEnvelope) &&
-    (problemOnly || entity === "run") &&
-    quality?.score != null;
   const score = uncompletedRun || hideStaleScore ? null : quality?.score;
   const problems =
     quality?.gaps.filter(({ kind }) => kind === "defect").length ?? 0;
@@ -634,12 +647,11 @@ export function RecordHeaderScore({
 export function QualityTally() {
   const assessment = useContext(AssessmentContext);
   if (!assessment) return null;
-  const problemOnly =
-    isScored(assessment.entity) && isProblemOnlyEntity(assessment.entity);
-  const hideStaleScore =
-    isStaleQualityEnvelope(assessment.resolution) &&
-    (problemOnly || assessment.entity === "run") &&
-    assessment.quality?.score != null;
+  const { hideStaleScore } = staleScoreState(
+    assessment.entity,
+    assessment.resolution,
+    assessment.quality,
+  );
   const effectiveScore = hideStaleScore
     ? null
     : (assessment.quality?.score ?? null);

@@ -9,28 +9,9 @@ struct RecountSummaryView: View {
     let session: RecountSession
 
     var body: some View {
-        RecountSummaryContent(
-            summary: session.summary,
-            warning: session.lastError,
-            canRevisitSkipped: session.summary.binsSkipped > 0,
-            onRevisitSkipped: { Task { await session.revisitSkipped() } },
-            onCountAnother: { session.restart() }
-        )
-    }
-}
-
-/// The plain-data half of `RecountSummaryView`, so its `#Preview` can feed it a populated summary
-/// instead of a network call.
-private struct RecountSummaryContent: View {
-    let summary: RecountSummary
-    let warning: String?
-    let canRevisitSkipped: Bool
-    let onRevisitSkipped: () -> Void
-    let onCountAnother: () -> Void
-
-    var body: some View {
+        let summary = session.summary
         List {
-            if let warning {
+            if let warning = session.lastError {
                 Section {
                     Text(warning)
                         .foregroundStyle(CubbyTokens.warningInk)
@@ -55,11 +36,11 @@ private struct RecountSummaryContent: View {
                 }
             }
             Section {
-                if canRevisitSkipped {
-                    Button(revisitTitle, action: onRevisitSkipped)
+                if summary.binsSkipped > 0 {
+                    Button(revisitTitle) { Task { await session.revisitSkipped() } }
                         .accessibilityIdentifier("audit.revisitSkipped")
                 }
-                Button("Count another", action: onCountAnother)
+                Button("Count another") { session.restart() }
                     .accessibilityIdentifier("audit.countAnother")
             }
         }
@@ -67,6 +48,7 @@ private struct RecountSummaryContent: View {
 
     /// Finished and skipped bins in one line: a walk with skips is not complete.
     private var headline: String {
+        let summary = session.summary
         let finished =
             "\(ValueFormat.count(summary.binsDone)) \(summary.binsDone == 1 ? "bin" : "bins") finished"
         guard summary.binsSkipped > 0 else { return finished }
@@ -74,6 +56,7 @@ private struct RecountSummaryContent: View {
     }
 
     private var revisitTitle: String {
-        "Count \(ValueFormat.count(summary.binsSkipped)) skipped \(summary.binsSkipped == 1 ? "bin" : "bins")"
+        let skipped = session.summary.binsSkipped
+        return "Count \(ValueFormat.count(skipped)) skipped \(skipped == 1 ? "bin" : "bins")"
     }
 }

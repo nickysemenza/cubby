@@ -50,6 +50,44 @@ function findTextContent(content: unknown): string | undefined {
   return undefined;
 }
 
+function parseEventStreamJsonRpc(body: string, id: string | number): unknown {
+  let fallback: unknown = null;
+  for (const event of body.split(/\r?\n\r?\n/u)) {
+    const dataLines: string[] = [];
+    for (const line of event.split(/\r?\n/u)) {
+      if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).replace(/^ /u, ""));
+      }
+    }
+    if (dataLines.length === 0) continue;
+    const payload = dataLines.join("\n").trim();
+    if (!payload) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(payload);
+    } catch {
+      continue;
+    }
+    if (isObject(parsed) && parsed.jsonrpc === "2.0") {
+      if (parsed.id === id) return parsed;
+      if (isObject(parsed.error) || isObject(parsed.result)) fallback = parsed;
+    }
+  }
+  return fallback;
+}
+
+async function parseMcpResponse(
+  response: Response,
+  id: string | number,
+): Promise<unknown> {
+  const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
+  if (contentType.includes("text/event-stream")) {
+    const text = await response.text().catch(() => "");
+    return parseEventStreamJsonRpc(text, id);
+  }
+  return response.json().catch(() => null);
+}
+
 async function callTool(
   endpoint: URL,
   auth: AuthHeaders,
@@ -97,7 +135,7 @@ async function callTool(
       },
     }),
   });
-  const rpc: unknown = await response.json().catch(() => null);
+  const rpc: unknown = await parseMcpResponse(response, id);
   if (isObject(rpc) && isObject(rpc.error)) {
     const message =
       typeof rpc.error.message === "string"

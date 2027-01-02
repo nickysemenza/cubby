@@ -139,10 +139,6 @@ struct HouseholdFrame: Decodable, Sendable {
 struct HouseholdImageCursor {
     private(set) var revision: String?
 
-    mutating func receive(_ frame: HouseholdFrame) -> ImageChanges? {
-        receiveHousehold(frame).images
-    }
-
     mutating func receiveHousehold(
         _ frame: HouseholdFrame, isInitialAttempt: Bool = true
     ) -> HouseholdChanges {
@@ -185,14 +181,6 @@ public actor HouseholdImageFeed {
         self.baseURL = baseURL
         self.credentials = credentials
         self.identity = identity
-    }
-
-    /// Runs until cancelled, reconnecting from the last revision seen.
-    public func run(
-        onFailure: @escaping @Sendable (any Error) -> Void,
-        onChange: @escaping @MainActor @Sendable (ImageChanges) -> Void
-    ) async {
-        await run(onFailure: onFailure, onImageChange: onChange, onEntityChange: { _ in })
     }
 
     /// Runs until cancelled, reconnecting from the last revision seen and delivering both image

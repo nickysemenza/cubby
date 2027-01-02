@@ -41,11 +41,9 @@ struct DeviceParticipationTests {
 
     // MARK: - Gate matrix: master on/off × each gate
 
-    /// The gates PR 2 wires the master switch into that are testable without a live PhotoKit
-    /// library or companion socket (see `apps/apple/AGENTS.md` — `PhotoLibraryStore`/
-    /// `CompanionImageWorker`'s deeper behavior needs a real photo library or socket and is
-    /// exercised separately: `CompanionImageWorkerTests` in CubbyKit,
-    /// `PhotoClassificationSweepTests`'s end-to-end run below).
+    /// Gates wired to the master switch that are testable without a live PhotoKit library or
+    /// companion socket (deeper behavior is covered by `CompanionImageWorkerTests` in CubbyKit and
+    /// `PhotoClassificationSweepTests`).
     enum Gate: String, CaseIterable {
         /// `PhotoLibraryStore.scanStatus` reads "Automatic matching is off" once the switch is off,
         /// regardless of what the grid itself is doing.

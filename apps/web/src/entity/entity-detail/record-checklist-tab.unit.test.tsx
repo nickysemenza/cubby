@@ -401,4 +401,32 @@ describe("RecordChecklistTab", () => {
       expect(screen.queryByText(/5 of 5 emails completed/u)).toBeNull();
     },
   );
+
+  it("never interpolates literal null in footer for scored runs or zero-weight records below 100", async () => {
+    await renderChecklist({
+      entity: "run",
+      record: { id: "RUN-PARTIAL", status: "completed" },
+      breakdown: {
+        status: "defect",
+        passed: 1,
+        missing: 1,
+        exempt: 0,
+        score: 50,
+        blankReason: null,
+        earnedWeight: 0,
+        totalWeight: 0,
+        weightedScore: null,
+        scoreCap: null,
+        expectedWeight: 0,
+        satisfiedWeight: 0,
+        summary: "1 unresolved: Saved result verified.",
+        checks: [],
+      },
+    });
+    expect(await screen.findByText("50 of 100")).toBeVisible();
+    expect(
+      screen.getByText("50 of 100 · 1 unresolved: Saved result verified."),
+    ).toBeVisible();
+    expect(screen.queryByText(/\bnull\b/u)).toBeNull();
+  });
 });

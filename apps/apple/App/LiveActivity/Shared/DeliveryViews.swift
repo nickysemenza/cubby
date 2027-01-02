@@ -67,12 +67,16 @@ struct CarrierBrandStyle {
     }
 }
 
+private func deliveryMarkCornerRadius(for size: CGFloat) -> CGFloat {
+    size <= 22 ? size / 2 : (size <= 28 ? 7 : 9)
+}
+
 struct CarrierBadgeView: View {
     let code: String
     let size: CGFloat
 
     private var cornerRadius: CGFloat {
-        size <= 22 ? size / 2 : (size <= 28 ? 7 : 9)
+        deliveryMarkCornerRadius(for: size)
     }
 
     var body: some View {
@@ -133,7 +137,7 @@ struct DeliveryThumbnailView: View {
     let size: CGFloat
 
     private var cornerRadius: CGFloat {
-        size <= 22 ? size / 2 : (size <= 28 ? 7 : 9)
+        deliveryMarkCornerRadius(for: size)
     }
 
     var body: some View {
@@ -179,7 +183,7 @@ struct DeliveryRowMark: View {
     let size: CGFloat
 
     private var cornerRadius: CGFloat {
-        size <= 22 ? size / 2 : (size <= 28 ? 7 : 9)
+        deliveryMarkCornerRadius(for: size)
     }
 
     private var cachedThumbnail: Data? {
@@ -270,8 +274,12 @@ struct DeliveryStatusPill: View {
 }
 
 extension DeliveryActivityAttributes.ContentState {
+    private var effectiveOutForDeliveryCount: Int {
+        outForDeliveryCount ?? items.filter { $0.outForDelivery == true }.count
+    }
+
     var showingDelay: Bool {
-        !allDelivered && (outForDeliveryCount ?? 0) == 0 && items.contains { $0.delayed == true }
+        !allDelivered && effectiveOutForDeliveryCount == 0 && items.contains { $0.delayed == true }
     }
 
     var sharedPackageTitle: String? {
@@ -289,7 +297,7 @@ extension DeliveryActivityAttributes.ContentState {
             }
             return totalCount == 1 ? "Package delivered" : "\(totalCount) delivered today"
         }
-        let out = outForDeliveryCount ?? items.filter { $0.outForDelivery == true }.count
+        let out = effectiveOutForDeliveryCount
         let delivered = deliveredCount ?? items.filter(\.delivered).count
         let delayed = delayedCount ?? items.filter { $0.delayed == true }.count
         let activeBuckets = [

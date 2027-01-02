@@ -71,7 +71,7 @@ const isoText = (expression: SQL): SQL =>
   sql`to_char(${expression}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 
 /** Return the stored diagnostic text verbatim up to the response cap. */
-const errorText = (raw: string | null | undefined) =>
+export const errorText = (raw: string | null | undefined) =>
   raw ? raw.slice(0, ERROR_TEXT_MAX_CHARS) : null;
 
 /**

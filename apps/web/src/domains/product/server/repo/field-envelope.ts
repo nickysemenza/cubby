@@ -26,45 +26,6 @@ import {
   type StoredDerivedRead,
 } from "~/server/generic/derived/repo/read-context";
 
-const storedEvidenceMeasured = z.object({
-  measuredPrices: z.array(productMeasuredPrice).nullish(),
-});
-
-const rowPricingMeasured = z.object({
-  pricing: z
-    .object({
-      measuredPrices: z.array(productMeasuredPrice).nullish(),
-    })
-    .nullish(),
-});
-
-function readMeasuredPrices(
-  row: Record<string, unknown>,
-  stored: ReadonlyMap<string, StoredDerivedRead> | undefined,
-): ProductMeasuredPrice[] {
-  const priceRead = stored?.get("price");
-  if (priceRead?.resultExists && priceRead.evidence !== undefined) {
-    const parsed = storedEvidenceMeasured.safeParse(priceRead.evidence);
-    if (parsed.success && parsed.data.measuredPrices != null) {
-      return parsed.data.measuredPrices;
-    }
-  }
-  const readFacts = stored?.get("readFacts");
-  if (readFacts?.resultExists) {
-    const parsed = productReadFacts.safeParse(readFacts.value);
-    if (parsed.success) return parsed.data.pricing.measuredPrices ?? [];
-  }
-  const fromRow = rowPricingMeasured.safeParse(row);
-  if (fromRow.success && fromRow.data.pricing?.measuredPrices != null) {
-    return fromRow.data.pricing.measuredPrices;
-  }
-  return [];
-}
-
-const storedEvidenceAverage = z.object({
-  averagePrices: z.array(productAveragePrice).nullish(),
-});
-
 const rowPricingAverage = z.object({
   pricing: z
     .object({
@@ -73,29 +34,78 @@ const rowPricingAverage = z.object({
     .nullish(),
 });
 
-function readAveragePrices(
+function readStoredOrRowPricingList<T>(
   row: Record<string, unknown>,
   stored: ReadonlyMap<string, StoredDerivedRead> | undefined,
-): ProductAveragePrice[] | undefined {
+  key: "measuredPrices" | "averagePrices",
+  itemSchema: z.ZodType<T>,
+  fallback: T[],
+): T[];
+function readStoredOrRowPricingList<T>(
+  row: Record<string, unknown>,
+  stored: ReadonlyMap<string, StoredDerivedRead> | undefined,
+  key: "measuredPrices" | "averagePrices",
+  itemSchema: z.ZodType<T>,
+  fallback: undefined,
+): T[] | undefined;
+function readStoredOrRowPricingList<T>(
+  row: Record<string, unknown>,
+  stored: ReadonlyMap<string, StoredDerivedRead> | undefined,
+  key: "measuredPrices" | "averagePrices",
+  itemSchema: z.ZodType<T>,
+  fallback: T[] | undefined,
+): T[] | undefined {
+  const listSchema = z.array(itemSchema).nullish();
+  const evidenceSchema = z.object({ [key]: listSchema });
+  const rowSchema = z.object({ pricing: evidenceSchema.nullish() });
+
   const priceRead = stored?.get("price");
   if (priceRead?.resultExists && priceRead.evidence !== undefined) {
-    const parsed = storedEvidenceAverage.safeParse(priceRead.evidence);
-    if (parsed.success && parsed.data.averagePrices != null) {
-      return parsed.data.averagePrices;
+    const parsed = evidenceSchema.safeParse(priceRead.evidence);
+    if (parsed.success && parsed.data[key] != null) {
+      return parsed.data[key];
     }
   }
   const readFacts = stored?.get("readFacts");
   if (readFacts?.resultExists) {
     const parsed = productReadFacts.safeParse(readFacts.value);
-    if (parsed.success && parsed.data.pricing.averagePrices != null) {
-      return parsed.data.pricing.averagePrices;
+    if (parsed.success) {
+      const value = parsed.data.pricing[key] as T[] | null | undefined;
+      if (value != null) return value;
+      if (key === "measuredPrices") return fallback;
     }
   }
-  const fromRow = rowPricingAverage.safeParse(row);
-  if (fromRow.success && fromRow.data.pricing?.averagePrices != null) {
-    return fromRow.data.pricing.averagePrices;
+  const fromRow = rowSchema.safeParse(row);
+  if (fromRow.success && fromRow.data.pricing?.[key] != null) {
+    return fromRow.data.pricing[key];
   }
-  return undefined;
+  return fallback;
+}
+
+function readMeasuredPrices(
+  row: Record<string, unknown>,
+  stored: ReadonlyMap<string, StoredDerivedRead> | undefined,
+): ProductMeasuredPrice[] {
+  return readStoredOrRowPricingList(
+    row,
+    stored,
+    "measuredPrices",
+    productMeasuredPrice,
+    [],
+  );
+}
+
+function readAveragePrices(
+  row: Record<string, unknown>,
+  stored: ReadonlyMap<string, StoredDerivedRead> | undefined,
+): ProductAveragePrice[] | undefined {
+  return readStoredOrRowPricingList(
+    row,
+    stored,
+    "averagePrices",
+    productAveragePrice,
+    undefined,
+  );
 }
 
 /** The row's averages are at least as new as the stored ones, and explain its unit price. */

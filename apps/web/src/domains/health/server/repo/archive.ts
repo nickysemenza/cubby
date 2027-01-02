@@ -1101,7 +1101,7 @@ export async function backfillPendingHealthDays(
               : isNotNull(reading.value),
           ),
         )
-        .orderBy(desc(reading.start))
+        .orderBy(desc(isSleep ? reading.end : reading.start))
         .limit(1),
       queryClient
         .select({

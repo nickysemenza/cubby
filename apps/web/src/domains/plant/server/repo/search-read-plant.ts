@@ -8,7 +8,6 @@ import {
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { plant as searchTableplant } from "~/server/db/schema";
 import { plant } from "~/server/db/schema";
 import { buildPlantEmbeddingText } from "~/server/generic/embedding/repo/semantic/text";
 import { storedKeywords } from "~/server/generic/search/repo/search-read-port";
@@ -52,6 +51,6 @@ export const plantSearch = {
         concat_ws(' · ', ${gardenCropLabelSql(sql`p."gardenGuideKey"`)}, p."verdict"), p."verdict",
         ARRAY[]::text[], ${storedKeywords("plant", "p")}
       FROM "Plant" p
-      WHERE ${notDeleted(alias(searchTableplant, "p"))} AND 'plant' IN (${types}) AND ${requested?.match({ entity: "plant", id: sql`p."id"` }) ?? sql`TRUE`} AND ${bounded(sql`p."createdAt"`)}`,
+      WHERE ${notDeleted(alias(plant, "p"))} AND 'plant' IN (${types}) AND ${requested?.match({ entity: "plant", id: sql`p."id"` }) ?? sql`TRUE`} AND ${bounded(sql`p."createdAt"`)}`,
   embedding: loadEmbeddingText,
 } satisfies SearchReadPort;

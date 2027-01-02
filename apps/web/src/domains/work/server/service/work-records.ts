@@ -5,7 +5,6 @@ import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
 import {
   countAllListEntities,
-  findFallbackShortcodesSlice,
   findMemberVisibleSlice,
 } from "~/domains/work/server/repo/work-records";
 import {
@@ -20,7 +19,6 @@ import {
   type WorkRecordBrowseItem,
   type WorkRecordBrowseOut,
   type WorkRecordCountsOut,
-  type WorkRecordEntity,
 } from "~/domains/work/work-records.contract";
 import { listEntities, type ListEntity } from "~/entity/model/list-contracts";
 import { mapConcurrently } from "~/lib/concurrency-limiter";
@@ -292,6 +290,116 @@ async function hydrateByShortcodes(
     .filter((item): item is WorkRecordBrowseItem => item !== undefined);
 }
 
+type NonSearchableEntityStrategy =
+  | { kind: "memberPrivate" }
+  | { kind: "nativeText"; filterKey: string }
+  | { kind: "fallback" };
+
+function nonSearchableEntityStrategy(
+  entity: ListEntity,
+): NonSearchableEntityStrategy {
+  if (isMemberPrivateEntity(entity)) return { kind: "memberPrivate" };
+  const filterKey = NATIVE_TEXT_FILTER_KEY[entity];
+  if (filterKey) return { kind: "nativeText", filterKey };
+  return { kind: "fallback" };
+}
+
+async function readNonSearchableEntitySlice(
+  context: WorkRecordsContext,
+  entity: ListEntity,
+  query: string,
+  offset: number,
+  take: number,
+  memberPartyId: LedgerPartyId | null,
+  exactShortcode?: string,
+): Promise<{ items: WorkRecordBrowseItem[]; totalCount: number }> {
+  const strategy = nonSearchableEntityStrategy(entity);
+  switch (strategy.kind) {
+    case "memberPrivate": {
+      const { shortcodes, totalCount } = await findMemberVisibleSlice(
+        context.db,
+        entity,
+        memberPartyId,
+        exactShortcode
+          ? { exactShortcode, offset, take }
+          : { query, offset, take },
+      );
+      const items = await hydrateByShortcodes(
+        context,
+        shortcodes.map((id) => ({ entity, id })),
+      );
+      return { items, totalCount };
+    }
+    case "nativeText":
+      return readEntitySlice(
+        context,
+        entity,
+        offset,
+        take,
+        { [strategy.filterKey]: query },
+        memberPartyId,
+      );
+    case "fallback": {
+      const { shortcodes, totalCount } = await findMemberVisibleSlice(
+        context.db,
+        entity,
+        memberPartyId,
+        { query, offset, take },
+      );
+      const items = await hydrateByShortcodes(
+        context,
+        shortcodes.map((id) => ({ entity, id })),
+      );
+      return { items, totalCount };
+    }
+  }
+}
+
+async function countNonSearchableEntityMatches(
+  context: WorkRecordsContext,
+  entity: ListEntity,
+  query: string,
+  memberPartyId: LedgerPartyId | null,
+): Promise<number> {
+  const strategy = nonSearchableEntityStrategy(entity);
+  switch (strategy.kind) {
+    case "memberPrivate": {
+      const { totalCount } = await findMemberVisibleSlice(
+        context.db,
+        entity,
+        memberPartyId,
+        { query, offset: 0, take: 0 },
+      );
+      return totalCount;
+    }
+    case "nativeText": {
+      const operations = await listOperations(entity);
+      const page = await operations.listFields(
+        context,
+        {
+          filters: { [strategy.filterKey]: query },
+          pagination: { pageIndex: 0, pageSize: 1 },
+          includeCount: true,
+          includeTotals: false,
+          includeSummaries: false,
+          includeActions: false,
+        },
+        ["id"],
+      );
+      return page.meta.totalCount ?? 0;
+    }
+    case "fallback": {
+      const { totalCount } = await findMemberVisibleSlice(
+        context.db,
+        entity,
+        memberPartyId,
+        { query, offset: 0, take: 0 },
+      );
+      return totalCount;
+    }
+  }
+}
+
 async function searchSingleListEntity(
   context: WorkRecordsContext,
   entity: ListEntity,
@@ -301,29 +409,27 @@ async function searchSingleListEntity(
   memberPartyId: LedgerPartyId | null,
 ): Promise<{ items: WorkRecordBrowseItem[]; totalCount: number }> {
   const parsedCode = parseShortcode(query);
+  const exactShortcode =
+    parsedCode && parsedCode.type === entity ? parsedCode.shortcode : undefined;
+  const offset = pageIndex * pageSize;
   if (isMemberPrivateEntity(entity)) {
-    const offset = pageIndex * pageSize;
-    const { shortcodes, totalCount } = await findMemberVisibleSlice(
-      context.db,
-      entity,
-      memberPartyId,
-      parsedCode && parsedCode.type === entity
-        ? { exactShortcode: parsedCode.shortcode, offset, take: pageSize }
-        : { query, offset, take: pageSize },
-    );
-    const items = await hydrateByShortcodes(
+    return readNonSearchableEntitySlice(
       context,
-      shortcodes.map((id) => ({ entity, id })),
+      entity,
+      query,
+      offset,
+      pageSize,
+      memberPartyId,
+      exactShortcode,
     );
-    return { items, totalCount };
   }
-  if (parsedCode && parsedCode.type === entity) {
+  if (exactShortcode) {
     return readEntitySlice(
       context,
       entity,
-      pageIndex * pageSize,
+      offset,
       pageSize,
-      { ids: [parsedCode.shortcode] },
+      { ids: [exactShortcode] },
       memberPartyId,
     );
   }
@@ -331,37 +437,49 @@ async function searchSingleListEntity(
     return readEntitySlice(
       context,
       entity,
-      pageIndex * pageSize,
+      offset,
       pageSize,
       { searchQuery: query },
       memberPartyId,
     );
   }
-  const nativeKey = NATIVE_TEXT_FILTER_KEY[entity];
-  if (nativeKey) {
-    return readEntitySlice(
-      context,
-      entity,
-      pageIndex * pageSize,
-      pageSize,
-      { [nativeKey]: query },
-      memberPartyId,
-    );
-  }
-  const offset = pageIndex * pageSize;
-  const { shortcodes, totalCount } = await findFallbackShortcodesSlice(
-    context.db,
+  return readNonSearchableEntitySlice(
+    context,
     entity,
     query,
     offset,
     pageSize,
     memberPartyId,
   );
-  const items = await hydrateByShortcodes(
-    context,
-    shortcodes.map((id) => ({ entity, id })),
-  );
-  return { items, totalCount };
+}
+
+function intersectPageSlices<T>(
+  items: readonly T[],
+  getCount: (item: T) => number,
+  pageIndex: number,
+  pageSize: number,
+): Array<{ item: T; offset: number; take: number }> {
+  const pageStart = pageIndex * pageSize;
+  const pageEnd = pageStart + pageSize;
+  let cursor = 0;
+  const slices: Array<{ item: T; offset: number; take: number }> = [];
+  for (const item of items) {
+    const count = getCount(item);
+    if (count <= 0) continue;
+    const start = cursor;
+    const end = cursor + count;
+    cursor = end;
+    if (end <= pageStart) continue;
+    if (start >= pageEnd) break;
+    const sliceStart = Math.max(0, pageStart - start);
+    const sliceEnd = Math.min(count, pageEnd - start);
+    slices.push({
+      item,
+      offset: sliceStart,
+      take: sliceEnd - sliceStart,
+    });
+  }
+  return slices;
 }
 
 export async function browseWorkRecords(
@@ -440,37 +558,18 @@ export async function browseWorkRecords(
         "Linked USDA foods could not be loaded right now; local records are shown below.",
       );
     }
-    const pageStart = pageIndex * pageSize;
-    const pageEnd = pageStart + pageSize;
-    let cursor = 0;
-    const slices: Array<{
-      entity: WorkRecordEntity;
-      offset: number;
-      take: number;
-    }> = [];
-
-    for (const entity of WORK_RECORD_ORDER) {
-      const count =
+    const slices = intersectPageSlices(
+      WORK_RECORD_ORDER,
+      (entity) =>
         entity === "usda-food"
           ? (summary.usdaLinked.count ?? 0)
-          : (summary.counts[entity] ?? 0);
-      if (count <= 0) continue;
-      const entityStart = cursor;
-      const entityEnd = cursor + count;
-      cursor = entityEnd;
-      if (entityEnd <= pageStart) continue;
-      if (entityStart >= pageEnd) break;
-      const sliceStart = Math.max(0, pageStart - entityStart);
-      const sliceEnd = Math.min(count, pageEnd - entityStart);
-      slices.push({
-        entity,
-        offset: sliceStart,
-        take: sliceEnd - sliceStart,
-      });
-    }
+          : (summary.counts[entity] ?? 0),
+      pageIndex,
+      pageSize,
+    );
 
     const pages = await mapConcurrently(slices, 3, async (slice) => {
-      if (slice.entity === "usda-food") {
+      if (slice.item === "usda-food") {
         try {
           return (await readLinkedUsdaSlice(context, slice.offset, slice.take))
             .items;
@@ -485,7 +584,7 @@ export async function browseWorkRecords(
       return (
         await readEntitySlice(
           context,
-          slice.entity,
+          slice.item,
           slice.offset,
           slice.take,
           {},
@@ -501,7 +600,7 @@ export async function browseWorkRecords(
       totalCount: summary.totalKnown,
       pageIndex,
       pageSize,
-      hasNextPage: pageEnd < summary.totalKnown,
+      hasNextPage: (pageIndex + 1) * pageSize < summary.totalKnown,
       partialWarnings,
     };
   }
@@ -548,43 +647,15 @@ export async function browseWorkRecords(
       query,
       entityKinds: searchableListKinds,
     }),
-    mapConcurrently(nonSearchableEntities, 3, async (entity) => {
-      if (isMemberPrivateEntity(entity)) {
-        const { totalCount } = await findMemberVisibleSlice(
-          context.db,
-          entity,
-          memberPartyId,
-          { query, offset: 0, take: 0 },
-        );
-        return { entity, count: totalCount };
-      }
-      const nativeKey = NATIVE_TEXT_FILTER_KEY[entity];
-      if (nativeKey) {
-        const operations = await listOperations(entity);
-        const page = await operations.listFields(
-          context,
-          {
-            filters: { [nativeKey]: query },
-            pagination: { pageIndex: 0, pageSize: 1 },
-            includeCount: true,
-            includeTotals: false,
-            includeSummaries: false,
-            includeActions: false,
-          },
-          ["id"],
-        );
-        return { entity, count: page.meta.totalCount ?? 0 };
-      }
-      const { totalCount } = await findFallbackShortcodesSlice(
-        context.db,
+    mapConcurrently(nonSearchableEntities, 3, async (entity) => ({
+      entity,
+      count: await countNonSearchableEntityMatches(
+        context,
         entity,
         query,
-        0,
-        0,
         memberPartyId,
-      );
-      return { entity, count: totalCount };
-    }),
+      ),
+    })),
     summary.usdaLinked.available
       ? summary.usdaLinked.count && summary.usdaLinked.count > 0
         ? countLinkedUsdaFoods(context.usdaService, query).then((result) => {
@@ -627,32 +698,15 @@ export async function browseWorkRecords(
   ];
 
   const totalCount = buckets.reduce((sum, bucket) => sum + bucket.count, 0);
-  const pageStart = pageIndex * pageSize;
-  const pageEnd = pageStart + pageSize;
-  let cursor = 0;
-  const slices: Array<{
-    bucket: SearchBucket;
-    offset: number;
-    take: number;
-  }> = [];
-
-  for (const bucket of buckets) {
-    const bucketStart = cursor;
-    const bucketEnd = cursor + bucket.count;
-    cursor = bucketEnd;
-    if (bucketEnd <= pageStart) continue;
-    if (bucketStart >= pageEnd) break;
-    const sliceStart = Math.max(0, pageStart - bucketStart);
-    const sliceEnd = Math.min(bucket.count, pageEnd - bucketStart);
-    slices.push({
-      bucket,
-      offset: sliceStart,
-      take: sliceEnd - sliceStart,
-    });
-  }
+  const slices = intersectPageSlices(
+    buckets,
+    (bucket) => bucket.count,
+    pageIndex,
+    pageSize,
+  );
 
   const hydratedSlices = await mapConcurrently(slices, 3, async (slice) => {
-    if (slice.bucket.kind === "lexical") {
+    if (slice.item.kind === "lexical") {
       const hits = await findLexicalSearchCandidates(
         context.db,
         {
@@ -671,7 +725,7 @@ export async function browseWorkRecords(
       });
       return hydrateByShortcodes(context, refs);
     }
-    if (slice.bucket.kind === "usda") {
+    if (slice.item.kind === "usda") {
       try {
         return (
           await readLinkedUsdaSlice(context, slice.offset, slice.take, query)
@@ -684,44 +738,16 @@ export async function browseWorkRecords(
         return [];
       }
     }
-    const { entity } = slice.bucket;
-    if (isMemberPrivateEntity(entity)) {
-      const { shortcodes } = await findMemberVisibleSlice(
-        context.db,
-        entity,
-        memberPartyId,
-        { query, offset: slice.offset, take: slice.take },
-      );
-      return hydrateByShortcodes(
+    return (
+      await readNonSearchableEntitySlice(
         context,
-        shortcodes.map((id) => ({ entity, id })),
-      );
-    }
-    const nativeKey = NATIVE_TEXT_FILTER_KEY[entity];
-    if (nativeKey) {
-      return (
-        await readEntitySlice(
-          context,
-          entity,
-          slice.offset,
-          slice.take,
-          { [nativeKey]: query },
-          memberPartyId,
-        )
-      ).items;
-    }
-    const { shortcodes } = await findFallbackShortcodesSlice(
-      context.db,
-      entity,
-      query,
-      slice.offset,
-      slice.take,
-      memberPartyId,
-    );
-    return hydrateByShortcodes(
-      context,
-      shortcodes.map((id) => ({ entity, id })),
-    );
+        slice.item.entity,
+        query,
+        slice.offset,
+        slice.take,
+        memberPartyId,
+      )
+    ).items;
   });
 
   const items = hydratedSlices.flat();
@@ -731,7 +757,7 @@ export async function browseWorkRecords(
     totalCount,
     pageIndex,
     pageSize,
-    hasNextPage: pageEnd < totalCount,
+    hasNextPage: (pageIndex + 1) * pageSize < totalCount,
     partialWarnings,
   };
 }

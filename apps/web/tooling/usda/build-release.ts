@@ -128,14 +128,14 @@ export async function buildRelease(
     await stageRelease(db, options.csvDir, log);
     reader = new Database(scratchFile, { readonly: true });
 
-    const nutrientsOf = db.prepare(`
+    const nutrientsOf = reader.prepare(`
       SELECT fn.amount, n.name, n.unit, n.nutrient_nbr
       FROM food_nutrient fn JOIN nutrient n ON n.id = fn.nutrient_id
       WHERE fn.fdc_id = ? ORDER BY fn.id`);
-    const portionsOf = db.prepare(`
+    const portionsOf = reader.prepare(`
       SELECT amount, modifier, gram_weight FROM food_portion
       WHERE fdc_id = ? ORDER BY id`);
-    const supersededOf = db
+    const supersededOf = reader
       .prepare(
         "SELECT fdc_id FROM superseded WHERE current_fdc_id = ? ORDER BY fdc_id",
       )

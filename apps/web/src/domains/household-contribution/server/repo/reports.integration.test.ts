@@ -16,8 +16,10 @@ import { updatePurchase } from "~/domains/purchase/server/repo/purchase";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { expense, financialAccount } from "~/server/db/schema";
+import { drainStoredDerived } from "~/server/testing/derived-refresh";
 
 import { loadExpenseAllocations } from "./allocation";
+import { refreshExpenseContributions } from "./expense-contribution-store";
 import { householdContributionLedger, projectContribution } from "./reports";
 
 describe("household contribution reports", () => {
@@ -823,6 +825,15 @@ describe("household contribution reports", () => {
         (g) => g.code === "missing_funders" && g.targetIds.includes(expFee.id),
       ),
     ).toBe(true);
+
+    // Materialize stored ExpenseContribution rows first so the UPDATE below
+    // exercises dirty-column tracking for productQuantityUnit rather than
+    // falling back to live recomputation because rows were absent.
+    await refreshExpenseContributions(ctx.db, [
+      expCancelOrigId,
+      expCancelRevId,
+    ]);
+    await drainStoredDerived(ctx.db);
 
     await unwrapDb(ctx.db).execute(sql`
       UPDATE "Expense" SET "productQuantityUnit" = ${productQuantityUnitSchema.enum.kilogram}

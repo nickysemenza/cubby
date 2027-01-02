@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { pascalCase } from "@cubby/schemas/values/text-case";
 import { generatedHeader } from "../artifacts.ts";
 import type { EntityArtifacts } from "../entities/declarations.ts";
 import type { NativeContract, NativeJsonSchema } from "./native-ir.ts";
@@ -9,11 +10,7 @@ import {
 
 type Schema = NativeJsonSchema;
 const pascal = (name: string): string =>
-  name
-    .replace(/Schema$/u, "")
-    .split(/[^A-Za-z0-9]+/u)
-    .map((part) => (part ? `${part[0]!.toUpperCase()}${part.slice(1)}` : ""))
-    .join("");
+  pascalCase(name.replace(/Schema$/u, ""));
 const isAnonymousName = (name: string): boolean =>
   /^Schema[0-9a-f]{8}/u.test(name);
 const isAnonymousRef = (ref: string): boolean =>
@@ -214,10 +211,7 @@ function deduplicateDeclarations(
 }
 
 /** A constrained Swift model emitter: unsupported wire shapes fail generation. */
-export function renderSwiftModels(
-  contract: NativeContract,
-  pinnedNames: ReadonlySet<string> = new Set(),
-): SwiftModels {
+export function renderSwiftModels(contract: NativeContract): SwiftModels {
   type RenderMode = {
     readonly decode: boolean;
     readonly encode: boolean;
@@ -234,7 +228,7 @@ export function renderSwiftModels(
   const codablePinned = new Set<string>();
   const constructiblePinned = new Set<string>();
   const declarationSchemas = new Map<string, string>();
-  const nominalPinned = new Set<string>(pinnedNames);
+  const nominalPinned = new Set<string>();
   const singleConstScalar = (
     schema: Schema,
   ): { swiftType: string; swiftLiteral: string } | undefined => {
@@ -388,6 +382,13 @@ export function renderSwiftModels(
       references.set(ref, swiftType);
       return swiftType;
     }
+    const pinDeclared = (target: string, source: Schema, nominal: boolean) => {
+      if (nominal && source["x-swift-nominal"] === true)
+        nominalPinned.add(target);
+      if (source["x-native-codable"] === true) codablePinned.add(target);
+      if (source["x-native-constructible"] === true)
+        constructiblePinned.add(target);
+    };
     if (isAnonymousRef(ref)) {
       const inline = inlineAnonymous(schema);
       if (inline !== undefined) {
@@ -397,15 +398,10 @@ export function renderSwiftModels(
       const name = anonymousName(schema);
       references.set(ref, name);
       depend(name);
-      if (schema["x-swift-nominal"] === true) nominalPinned.add(name);
-      if (schema["x-native-codable"] === true) codablePinned.add(name);
-      if (schema["x-native-constructible"] === true)
-        constructiblePinned.add(name);
+      pinDeclared(name, schema, true);
       const result = emit(schema, name);
       if (result !== name) {
-        if (schema["x-native-codable"] === true) codablePinned.add(result);
-        if (schema["x-native-constructible"] === true)
-          constructiblePinned.add(result);
+        pinDeclared(result, schema, false);
         references.set(ref, result);
         return result;
       }
@@ -416,15 +412,10 @@ export function renderSwiftModels(
     );
     references.set(ref, name);
     depend(name);
-    if (schema["x-swift-nominal"] === true) nominalPinned.add(name);
-    if (schema["x-native-codable"] === true) codablePinned.add(name);
-    if (schema["x-native-constructible"] === true)
-      constructiblePinned.add(name);
+    pinDeclared(name, schema, true);
     const result = emit(schema, name);
     if (result !== name) {
-      if (schema["x-native-codable"] === true) codablePinned.add(result);
-      if (schema["x-native-constructible"] === true)
-        constructiblePinned.add(result);
+      pinDeclared(result, schema, false);
       claimDeclaration(name, schema);
       declarations.set(name, `public typealias ${name} = ${result}`);
     }
@@ -607,11 +598,11 @@ export function renderSwiftModels(
       resolve(schema.properties.current).properties?.controls,
     );
 
-  const inlineAnonymous = (schema: Schema): string | undefined => {
-    if (isJSONValue(schema)) return "JSONValue";
-    const { schema: inner, nullable } = withoutNull(schema);
-    if (nullable) return `${emit(inner, anonymousName(inner))}?`;
-    if (schema.$ref) return refType(schema.$ref);
+  const emitSimpleSchema = (
+    schema: Schema,
+    resolveName: () => string,
+    allowTupleArray: boolean,
+  ): string | undefined => {
     if (isFieldEnvelope(schema)) return "JSONValue";
     if (schema.const === null || schema.type === "null") return "JSONNull";
     const singleConst = singleConstScalar(schema);
@@ -622,17 +613,31 @@ export function renderSwiftModels(
     if (schema.type === "integer") return "Int";
     if (schema.type === "number") return "Double";
     if (schema.type === "boolean") return "Bool";
-    if (schema.type === "array" && !Array.isArray(schema.prefixItems))
-      return emitArray(schema, anonymousName(schema));
     if (
+      schema.type === "array" &&
+      (allowTupleArray || !Array.isArray(schema.prefixItems))
+    )
+      return emitArray(schema, resolveName());
+    if (
+      !schema.oneOf &&
+      !schema.anyOf &&
+      !schema.allOf &&
       (schema.type === "object" || schema.properties) &&
       Object.keys(schema.properties ?? {}).length === 0
     ) {
       if (typeof schema.additionalProperties === "object")
-        return `[String: ${emit(schema.additionalProperties, `${anonymousName(schema)}Value`)}]`;
+        return `[String: ${emit(schema.additionalProperties, `${resolveName()}Value`)}]`;
       return "JSONValue";
     }
     return undefined;
+  };
+
+  const inlineAnonymous = (schema: Schema): string | undefined => {
+    if (isJSONValue(schema)) return "JSONValue";
+    const { schema: inner, nullable } = withoutNull(schema);
+    if (nullable) return `${emit(inner, anonymousName(inner))}?`;
+    if (schema.$ref) return refType(schema.$ref);
+    return emitSimpleSchema(schema, () => anonymousName(schema), false);
   };
 
   const pinMeta = (target: string, raw: Schema, schema: Schema) => {
@@ -678,7 +683,6 @@ export function renderSwiftModels(
         },
         name,
       );
-    if (schema.const === null) return "JSONNull";
     const literalArms = schema.oneOf ?? schema.anyOf;
     if (literalArms) {
       const values = literalArms.map((arm) => resolve(arm).const);
@@ -691,17 +695,10 @@ export function renderSwiftModels(
         return emit({ enum: values }, name);
       }
     }
-    const singleConst = singleConstScalar(schema);
-    if (singleConst !== undefined) return singleConst.swiftType;
+    const simple = emitSimpleSchema(schema, () => name, true);
+    if (simple !== undefined) return simple;
     if (schema.enum || schema.const !== undefined)
       return emitEnum(schema, name);
-    if (schema.type === "string")
-      return schema.format === "date-time" ? "Date" : "String";
-    if (schema.type === "integer") return "Int";
-    if (schema.type === "number") return "Double";
-    if (schema.type === "boolean") return "Bool";
-    if (schema.type === "null") return "JSONNull";
-    if (schema.type === "array") return emitArray(schema, name);
     const variants = schema.oneOf ?? schema.anyOf;
     if (variants) {
       if (claimDeclaration(name, schema)) return name;
@@ -831,11 +828,6 @@ export function renderSwiftModels(
       );
     if (schema.type === "object" || schema.properties) {
       const entries = Object.entries(schema.properties ?? {});
-      if (entries.length === 0) {
-        if (typeof schema.additionalProperties === "object")
-          return `[String: ${emit(schema.additionalProperties, `${name}Value`)}]`;
-        return "JSONValue";
-      }
       if (claimDeclaration(name, schema)) return name;
       const required = new Set(schema.required ?? []);
       const fields = entries.map(([key, child]) => {
@@ -1044,13 +1036,19 @@ export function renderSwiftModels(
     domains.set(name, used);
     for (const child of dependencies.get(name) ?? []) mark(child, domain);
   };
+  const markType = (typeExpr: string, domain: string) => {
+    for (const [token] of typeExpr.matchAll(/[A-Za-z_][A-Za-z0-9_]*/gu)) {
+      if (declarations.has(token)) mark(token, domain);
+    }
+  };
   for (const operation of contract.operations) {
     for (const key of [operation.body, operation.output]) {
-      if (key) mark(refType(`native://${key}`), operation.id.split(".")[0]!);
+      if (key)
+        markType(refType(`native://${key}`), operation.id.split(".")[0]!);
     }
   }
   for (const key of contract.records)
-    mark(refType(`native://${key}`), "shared");
+    markType(refType(`native://${key}`), "shared");
   // Any declaration with 0 or >1 domain uses lands in `shared`; propagate
   // `shared` to every declaration its source text names so `CubbyAPIShared`
   // is self-contained and never references a type in a domain sub-target.

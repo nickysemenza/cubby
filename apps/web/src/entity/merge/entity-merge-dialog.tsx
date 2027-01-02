@@ -448,21 +448,22 @@ function FixedMergeDialog<T extends MergeRow>({
         : [...previous, id],
     );
   const keeperLabel = config.rowLabel(keeper);
+  const handleOpenChange = (next: boolean) => {
+    if (!next) setSelected([]);
+    onOpenChange(next);
+  };
 
   return (
     <Overlay
       open={open}
-      onOpenChange={(next) => {
-        if (!next) setSelected([]);
-        onOpenChange(next);
-      }}
+      onOpenChange={handleOpenChange}
       title={resolveCopyText(config.copy.title, keeperLabel)}
       description={
         config.copy.description
           ? resolveCopyText(config.copy.description, keeperLabel)
           : undefined
       }
-      onCancel={() => onOpenChange(false)}
+      onCancel={() => handleOpenChange(false)}
       primary={{
         label: `Merge ${selected.length || ""}`.trim(),
         pending: isPending,

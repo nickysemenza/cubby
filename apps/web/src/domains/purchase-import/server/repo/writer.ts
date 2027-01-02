@@ -1266,7 +1266,7 @@ export async function resolvePreparedImportProducts(
         for (const distinct of resolution.distinctFrom ?? [])
           distinctFrom.push({
             ...distinct,
-            productId: await resolveOrThrow(db, "product", distinct.productId),
+            productId: await resolveOrThrow(tx, "product", distinct.productId),
           });
       const originalId =
         resolution.kind === "new"
@@ -1293,7 +1293,7 @@ export async function resolvePreparedImportProducts(
         );
       const selected =
         resolution.kind === "existing"
-          ? await resolveOrThrow(db, "product", resolution.productId)
+          ? await resolveOrThrow(tx, "product", resolution.productId)
           : reused;
       requests.push({
         lineIndex: choice.lineIndex,
@@ -1366,7 +1366,7 @@ export function resolveAcceptedReceiptProduct(
     const decision: ResolverDecision = {
       productId:
         resolution.kind === "existing"
-          ? await resolveOrThrow(db, "product", resolution.productId)
+          ? await resolveOrThrow(tx, "product", resolution.productId)
           : null,
       promote: resolution.kind === "new",
       unresolvedReason: null,

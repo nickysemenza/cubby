@@ -138,15 +138,11 @@ import {
   searchInvestigationMail,
 } from "./investigation-mail";
 import { repairContextPage } from "./repair-context-page";
-import { retryRunStepOperation, runCommandOperation } from "./run-command";
-
-/** Import runs belong to a household member's ledger party. */
-async function memberParty(context: AuthenticatedRequestContext) {
-  const party = await context.currentParty();
-  if (!party)
-    throw new Error("This login is not linked to a member ledger party yet.");
-  return party;
-}
+import {
+  requireMemberParty as memberParty,
+  retryRunStepOperation,
+  runCommandOperation,
+} from "./run-command";
 
 async function withPrivateRepair<T>(
   context: AuthenticatedRequestContext,

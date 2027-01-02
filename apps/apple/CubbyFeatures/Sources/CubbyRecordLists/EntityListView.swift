@@ -912,20 +912,10 @@ package struct EntityListView: View {
             }
             if index > 0, choice.levels > 0 {
                 Section("Level") {
-                    let levels: [Int?] = [nil] + (1...choice.levels).map { $0 }
-                    ForEach(levels, id: \.self) { level in
-                        let label =
-                            level.map { $0 == 1 ? "Top level" : "Level \($0)" }
-                            ?? "Exact \(choice.label.lowercased())"
-                        Button {
-                            Task { await model.apply(groupLevel: level, at: index) }
-                        } label: {
-                            if dimension.level == level {
-                                Label(label, icon: .check)
-                            } else {
-                                Text(label)
-                            }
-                        }
+                    groupLevelOptions(
+                        choice: choice, maxLevel: choice.levels, activeLevel: dimension.level
+                    ) { level in
+                        Task { await model.apply(groupLevel: level, at: index) }
                     }
                 }
             }
@@ -976,23 +966,43 @@ package struct EntityListView: View {
                 .disabled(true)
                 .accessibilityIdentifier("browse.\(key.rawValue).group-level.unavailable")
             } else if let choice = model.groupChoice {
-                let levels: [Int?] = [nil] + (1...max(1, choice.levels)).map { $0 }
-                ForEach(levels, id: \.self) { level in
-                    let label =
-                        level.map { $0 == 1 ? "Top level" : "Level \($0)" }
-                        ?? "Exact \(choice.label.lowercased())"
-                    Button {
-                        Task { await model.apply(groupLevel: level) }
-                    } label: {
-                        if model.activeGroupLevel == level {
-                            Label(label, icon: .check)
-                        } else {
-                            Text(label)
-                        }
-                    }
-                    .accessibilityIdentifier(
-                        "browse.\(key.rawValue).group-level.\(level.map(String.init) ?? "exact")")
+                groupLevelOptions(
+                    choice: choice, maxLevel: max(1, choice.levels), activeLevel: model.activeGroupLevel,
+                    identifierPrefix: "browse.\(key.rawValue).group-level"
+                ) { level in
+                    Task { await model.apply(groupLevel: level) }
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func groupLevelOptions(
+        choice: GroupChoice,
+        maxLevel: Int,
+        activeLevel: Int?,
+        identifierPrefix: String? = nil,
+        onSelect: @escaping (Int?) -> Void
+    ) -> some View {
+        let levels: [Int?] = [nil] + (1...maxLevel).map { $0 }
+        ForEach(levels, id: \.self) { level in
+            let label =
+                level.map { $0 == 1 ? "Top level" : "Level \($0)" }
+                ?? "Exact \(choice.label.lowercased())"
+            let button = Button {
+                onSelect(level)
+            } label: {
+                if activeLevel == level {
+                    Label(label, icon: .check)
+                } else {
+                    Text(label)
+                }
+            }
+            if let identifierPrefix {
+                button.accessibilityIdentifier(
+                    "\(identifierPrefix).\(level.map(String.init) ?? "exact")")
+            } else {
+                button
             }
         }
     }
@@ -1249,13 +1259,8 @@ package struct EntityListView: View {
     private func clearNonCategoryFilters(_ model: GenericEntityListModel) {
         if !searchText.isEmpty { clearSearch() }
         var kept = EntityFilterState()
-        let sentinels: Set<String> = ["__any__", "__none__", "__exact__", "__subtree__"]
-        let categories = (model.filters["categoryFilter"] ?? []).filter { !sentinels.contains($0) }
-        if categories.count == 1,
-            (model.filters["categoryExclude"] ?? []).isEmpty,
-            (model.filters["categoryPresenceFilter"] ?? []).isEmpty
-        {
-            kept.set(categories, for: "categoryFilter")
+        if let categoryID = ProductCatalogListSlotView.singleCategoryID(from: model.filters) {
+            kept.set([categoryID], for: "categoryFilter")
         }
         Task { await model.apply(filters: kept) }
     }
@@ -1916,15 +1921,24 @@ package struct EntityListView: View {
         }
     }
 
-    private func tableTitle(_ row: EntityRow) -> some View {
-        let titleParts = EntityRowPresentation.titleParts(descriptor: descriptor, row: row)
-        let subtitle = [
+    private func resolvedTableTitle(_ row: EntityRow) -> (title: String, subtitle: String?) {
+        let declared = [
             EntityRowPresentation.titleSubtitle(descriptor: descriptor, row: row)?.value,
-            row.subtitle, titleParts.subtitle,
+            row.subtitle,
         ].compactMap { $0 }.first(where: EntityRowPresentation.isVisibleListFactValue)
+        let titleParts = EntityRowPresentation.titleParts(
+            descriptor: descriptor, row: row, subtitle: declared)
+        let subtitle = [declared, titleParts.subtitle]
+            .compactMap { $0 }
+            .first(where: EntityRowPresentation.isVisibleListFactValue)
+        return (titleParts.title, subtitle)
+    }
+
+    private func tableTitle(_ row: EntityRow) -> some View {
+        let resolved = resolvedTableTitle(row)
         return EntityTableTitleCell(
-            title: titleParts.title,
-            subtitle: descriptor.presentation.titleSubtitle ? subtitle : nil,
+            title: resolved.title,
+            subtitle: descriptor.presentation.titleSubtitle ? resolved.subtitle : nil,
             imageURL: row.imageURL, symbol: descriptor.recordSymbol(in: row),
             emoji: descriptor.recordEmoji(in: row),
             shortcode: descriptor.shortcodePrefix != nil ? row.id : nil,
@@ -2273,13 +2287,7 @@ package struct EntityListView: View {
             let facts = EntityRowPresentation.resolve(
                 descriptor: descriptor, row: row, columns: fields.map(\.key)
             ).facts
-            let declaredTitleSubtitle =
-                EntityRowPresentation.titleSubtitle(
-                    descriptor: descriptor, row: row)?.value ?? row.subtitle
-            let titleParts = EntityRowPresentation.titleParts(
-                descriptor: descriptor, row: row, subtitle: declaredTitleSubtitle)
-            let titleSubtitle = [declaredTitleSubtitle, titleParts.subtitle].compactMap { $0 }
-                .first(where: EntityRowPresentation.isVisibleListFactValue)
+            let resolved = resolvedTableTitle(row)
             return VStack(spacing: 0) {
                 HStack(spacing: 0) {
                     HStack(spacing: 0) {
@@ -2293,7 +2301,7 @@ package struct EntityListView: View {
                         }
                         NavigationLink(value: Route.entityDetail(key, id: row.id)) {
                             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                                Text(titleParts.title)
+                                Text(resolved.title)
                                     .font(.body.weight(.medium))
                                     .lineLimit(1)
                                     .truncationMode(.tail)
@@ -2305,7 +2313,7 @@ package struct EntityListView: View {
                                         .font(.caption.weight(.medium))
                                         .foregroundStyle(CubbyTokens.foregroundSecondary)
                                         .lineLimit(1)
-                                } else if let subtitle = titleSubtitle {
+                                } else if let subtitle = resolved.subtitle {
                                     Text(subtitle)
                                         .font(.caption)
                                         .foregroundStyle(.secondary)

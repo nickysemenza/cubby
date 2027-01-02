@@ -47,13 +47,6 @@ import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolv
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
-export {
-  expenseAnalyzeInput,
-  expenseAnalyzeOut,
-  expenseFacetCountsInput,
-  expenseFacetCountsOut,
-};
-
 type TraceAttributes = Record<string, string | number | boolean | undefined>;
 export const expenseAnalyzeTraceAttributes = (
   input: z.output<typeof expenseAnalyzeInput>,

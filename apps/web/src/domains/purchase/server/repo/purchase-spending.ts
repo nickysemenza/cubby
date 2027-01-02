@@ -358,10 +358,7 @@ export async function loadPurchaseSpending(
     loadPurchaserNames(db, purchaserIds),
   ]);
   const linesByPurchase = groupBy(lines, (row) => row.purchaseId ?? "");
-  const allocationsByPurchase = groupBy(
-    allocations,
-    (row) => row.purchaseId ?? "",
-  );
+  const allocationsByPurchase = groupBy(allocations, (row) => row.purchaseId);
 
   return purchases
     .flatMap((row) => {

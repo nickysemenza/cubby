@@ -199,13 +199,18 @@ const recipientListFormat = new Intl.ListFormat("en", {
   type: "conjunction",
 });
 
-function opaqueHouseholdDeliveryId(shipmentId: string): string {
+/** Exact UTF-8 FNV-1a 64-bit hex digest (unpadded) matching Swift's `HouseholdPulseSnapshot`. */
+export function fnv1a64Hex(input: string): string {
   let hash = 0xcbf29ce484222325n;
-  for (const byte of new TextEncoder().encode(`household:${shipmentId}`)) {
+  for (const byte of new TextEncoder().encode(input)) {
     hash ^= BigInt(byte);
     hash = BigInt.asUintN(64, hash * 0x100000001b3n);
   }
-  return `household-${hash.toString(16)}`;
+  return hash.toString(16);
+}
+
+function opaqueHouseholdDeliveryId(shipmentId: string): string {
+  return `household-${fnv1a64Hex(`household:${shipmentId}`)}`;
 }
 
 function summarizeItems(

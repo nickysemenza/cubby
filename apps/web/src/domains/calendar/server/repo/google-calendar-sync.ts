@@ -737,7 +737,6 @@ async function recordFailure(
         failureCount: failureCount + 1,
         nextAttemptAt: nextAttemptAfter(failureCount, now),
         lastErrorCode: failure.code,
-        lastErrorMessage: failure.message,
         lastErrorAt: now,
         updatedAt: now,
       })
@@ -1004,8 +1003,11 @@ const KIND_ORDER: Record<GoogleCalendarKind, number> = {
   us_holidays: 2,
 };
 
-async function readSourceRows(db: Database) {
-  const rows = await getDb(db)
+export async function queryGoogleCalendarSourcesWithSync(
+  db: Database,
+  extraWhere?: SQL,
+) {
+  return getDb(db)
     .select({
       source: googleCalendarSource,
       sync: googleCalendarSync,
@@ -1016,8 +1018,18 @@ async function readSourceRows(db: Database) {
       googleCalendarSync,
       eq(googleCalendarSync.sourceId, googleCalendarSource.id),
     )
-    .leftJoin(ledgerParty, eq(ledgerParty.id, googleCalendarSource.memberId))
-    .where(isNotNull(googleCalendarSource.accountId));
+    .leftJoin(
+      ledgerParty,
+      and(
+        eq(ledgerParty.id, googleCalendarSource.memberId),
+        notDeleted(ledgerParty),
+      ),
+    )
+    .where(and(isNotNull(googleCalendarSource.accountId), extraWhere));
+}
+
+async function readSourceRows(db: Database) {
+  const rows = await queryGoogleCalendarSourcesWithSync(db);
   return rows.sort(
     (a, b) =>
       Number(b.source.primary) - Number(a.source.primary) ||

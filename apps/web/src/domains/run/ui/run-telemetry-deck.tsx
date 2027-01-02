@@ -6,6 +6,7 @@ import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useMemo, useRef, useState } from "react";
 
+import { humanizeKey } from "~/domains/run/humanize-key";
 import type { RunDetail } from "~/domains/run/run.contract";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import {
@@ -49,7 +50,10 @@ import { displayToolAction } from "./agent-tool-names";
 import { formatToolValue, traceTool } from "./agent-tool-renderers";
 import {
   AgentTranscript,
+  TRACE_FILTER_OPTIONS,
   ToolPayloads,
+  isTraceFilter,
+  isVisibleHotkeyTarget,
   type AgentTranscriptInspection,
   type ToolPart,
   type TraceFilter,
@@ -83,14 +87,6 @@ type DeckSelection =
   | AgentTranscriptInspection
   | { kind: "pass"; pass: PassRow }
   | null;
-
-const FILTER_OPTIONS: ReadonlyArray<{ value: TraceFilter; label: string }> = [
-  { value: "all", label: "All" },
-  { value: "tools", label: "Tools" },
-  { value: "thinking", label: "Thinking" },
-  { value: "writes", label: "Writes" },
-  { value: "errors", label: "Errors" },
-];
 
 const INSPECTOR_TABS: ReadonlyArray<{ value: InspectorTab; label: string }> = [
   { value: "details", label: "Details" },
@@ -575,7 +571,7 @@ function RunImageJobsFold({ runId }: { runId: RunOut["id"] }) {
                     <EntityRefLink
                       entity="imageJob"
                       id={job.id}
-                      name={job.kind.replaceAll("_", " ")}
+                      name={humanizeKey(job.kind)}
                     />
                   </RecordPillHost>
                 }
@@ -677,18 +673,8 @@ function TelemetryContent({
 
   useScopedHotkeys(
     (event) => {
-      const root = rootRef.current;
-      if (
-        !root ||
-        root.closest("[hidden], [aria-hidden='true'], [inert]") !== null
-      )
-        return false;
-      const style = getComputedStyle(root);
-      if (style.display === "none" || style.visibility === "hidden")
-        return false;
+      if (!isVisibleHotkeyTarget(rootRef.current, event)) return false;
       if (!data.active || (event.key !== "l" && event.key !== "L"))
-        return false;
-      if (event.metaKey || event.ctrlKey || event.altKey || event.repeat)
         return false;
       telemetry.toggleClock();
       return true;
@@ -892,18 +878,10 @@ function TelemetryContent({
               <Picker
                 mode="segmented"
                 label="Filter trace rows"
-                options={FILTER_OPTIONS}
+                options={TRACE_FILTER_OPTIONS}
                 value={filter}
                 onValueChange={(next) => {
-                  if (
-                    next === "all" ||
-                    next === "tools" ||
-                    next === "thinking" ||
-                    next === "writes" ||
-                    next === "errors"
-                  ) {
-                    setFilter(next);
-                  }
+                  if (isTraceFilter(next)) setFilter(next);
                 }}
               />
             ) : null}

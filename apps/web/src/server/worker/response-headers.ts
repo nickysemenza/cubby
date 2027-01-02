@@ -7,6 +7,19 @@ const WORKER_VERSION_HEADER = "x-cubby-worker-version";
 const TELEMETRY_SCHEMA_HEADER = "x-cubby-telemetry-schema";
 export const TELEMETRY_SCHEMA_VERSION = "1";
 
+function cloneResponseWithHeaders(
+  response: Response,
+  update: (headers: Headers) => void,
+): Response {
+  const headers = new Headers(response.headers);
+  update(headers);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 export function withResponseDiagnostics(
   response: Response,
   diagnostics: {
@@ -24,23 +37,19 @@ export function withResponseDiagnostics(
     (response as Response & { webSocket?: WebSocket }).webSocket
   )
     return response;
-  const headers = new Headers(response.headers);
-  if (diagnostics.requestId) {
-    headers.set(REQUEST_ID_HEADER, diagnostics.requestId);
-  }
-  // Preserve any upstream Worker identity and version headers already set on
-  // a forwarded response.
-  if (diagnostics.workerName && !headers.has(WORKER_NAME_HEADER)) {
-    headers.set(WORKER_NAME_HEADER, diagnostics.workerName);
-  }
-  if (!headers.has(WORKER_VERSION_HEADER)) {
-    headers.set(WORKER_VERSION_HEADER, diagnostics.workerVersion);
-  }
-  headers.set(TELEMETRY_SCHEMA_HEADER, TELEMETRY_SCHEMA_VERSION);
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
+  return cloneResponseWithHeaders(response, (headers) => {
+    if (diagnostics.requestId) {
+      headers.set(REQUEST_ID_HEADER, diagnostics.requestId);
+    }
+    // Preserve any upstream Worker identity and version headers already set on
+    // a forwarded response.
+    if (diagnostics.workerName && !headers.has(WORKER_NAME_HEADER)) {
+      headers.set(WORKER_NAME_HEADER, diagnostics.workerName);
+    }
+    if (!headers.has(WORKER_VERSION_HEADER)) {
+      headers.set(WORKER_VERSION_HEADER, diagnostics.workerVersion);
+    }
+    headers.set(TELEMETRY_SCHEMA_HEADER, TELEMETRY_SCHEMA_VERSION);
   });
 }
 
@@ -50,12 +59,8 @@ export function withRequestId(
   requestId?: string,
 ): Response {
   if (!requestId) return response;
-  const headers = new Headers(response.headers);
-  headers.set(REQUEST_ID_HEADER, requestId);
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
+  return cloneResponseWithHeaders(response, (headers) => {
+    headers.set(REQUEST_ID_HEADER, requestId);
   });
 }
 
@@ -75,12 +80,8 @@ export function withHtmlNoCache(
   const contentType = response.headers.get("content-type")?.toLowerCase();
   if (!contentType?.startsWith("text/html")) return response;
 
-  const headers = new Headers(response.headers);
-  headers.set("Cache-Control", HTML_CACHE_CONTROL);
-  if (requestId) headers.set(REQUEST_ID_HEADER, requestId);
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
+  return cloneResponseWithHeaders(response, (headers) => {
+    headers.set("Cache-Control", HTML_CACHE_CONTROL);
+    if (requestId) headers.set(REQUEST_ID_HEADER, requestId);
   });
 }

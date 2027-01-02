@@ -80,7 +80,6 @@ const creditBucket = (provider: string) => `subscriber-credit:${provider}`;
 const CREDIT_BUCKETS = mapRecord(CREDIT_SOURCE_IDS, (id) =>
   creditBucket(creditProvider(id)),
 );
-const REFUSAL_BUCKETS = CREDIT_BUCKETS;
 const isCreditBucket = (bucket: string) =>
   Object.values(CREDIT_BUCKETS).includes(bucket);
 // Enough of a stream's end to hold its terminal error frame.
@@ -150,7 +149,7 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
       .all();
     const rows = new Map(active.map((row) => [row.bucket, row]));
     return mapRecord(fundingRefusalSource.options, (source) => {
-      const row = rows.get(REFUSAL_BUCKETS[source]);
+      const row = rows.get(CREDIT_BUCKETS[source]);
       return row ? { until: row.untilMs, reason: row.reason } : null;
     });
   }
@@ -158,8 +157,8 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
   /** Retry one source now, or every source without one. */
   async resetFundingRefusal(source?: FundingRefusalSource) {
     const buckets = source
-      ? [REFUSAL_BUCKETS[source]]
-      : Object.values(REFUSAL_BUCKETS);
+      ? [CREDIT_BUCKETS[source]]
+      : Object.values(CREDIT_BUCKETS);
     for (const bucket of buckets) {
       this.clearCreditRefusal(bucket);
       this.bumpCreditEpoch(bucket);
@@ -173,7 +172,7 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
       .where(
         and(
           gt(creditRefusals.untilMs, now),
-          inArray(creditRefusals.bucket, Object.values(REFUSAL_BUCKETS)),
+          inArray(creditRefusals.bucket, Object.values(CREDIT_BUCKETS)),
         ),
       )
       .all();
@@ -241,7 +240,7 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
     epoch?: number,
     privatePayload?: boolean,
   ) {
-    const bucket = REFUSAL_BUCKETS[source];
+    const bucket = CREDIT_BUCKETS[source];
     const currentEpoch = this.creditEpoch(bucket);
     if (epoch !== undefined && epoch !== currentEpoch) return;
     if (status !== undefined && status >= 200 && status < 300)
@@ -338,11 +337,11 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
     }
     const token = crypto.randomUUID();
     // Spent only once admitted, so a capacity wait cannot use up the probe.
-    if (probing)
+    if (probing && refusalBucket)
       this.db
         .update(creditRefusals)
         .set({ probeWindow: windowStart(now) })
-        .where(eq(creditRefusals.bucket, refusalBucket ?? bucket))
+        .where(eq(creditRefusals.bucket, refusalBucket))
         .run();
     if (bucket === WORKERS_AI_BUCKET)
       this.db.insert(starts).values({ bucket, started: now }).run();
@@ -457,8 +456,12 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
       this.env,
     );
     const byokJev = isByokJevEndpoint(input.provider, input.endpoint);
+    // Preserve configuration refusals across the Durable Object boundary so
+    // callers and queues do not mistake them for transient transport failures.
     if (byokJev && !gatewayToken)
-      throw new Error("Jev BYOK requires the AI Gateway token");
+      return new Response("Jev BYOK requires gateway authentication", {
+        status: 401,
+      });
     const credit = subscriberCreditSource(
       input.provider,
       new Headers(input.headers),
@@ -480,14 +483,14 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
         { status: 400 },
       );
     const source = credit;
-    const refusalBucket = source && REFUSAL_BUCKETS[source];
+    const refusalBucket = source && CREDIT_BUCKETS[source];
     const priority: GatewayPriority = input.controls.priority ?? "background";
     const admitStartedAt = performance.now();
     const admitted = await this.admit(
       byokJev
         ? TYPESAFE_BUCKET
         : credit
-          ? REFUSAL_BUCKETS[credit]
+          ? CREDIT_BUCKETS[credit]
           : WORKERS_AI_BUCKET,
       Date.now(),
       refusalBucket,

@@ -1503,22 +1503,10 @@ Rules:
       dataQuality: {
         // Rows the stored evaluator reads beyond its own row (ADR 0021).
         inputs: [
-          {
-            table: "Product",
-            match: { id: "id" },
-            columns: ["deletedAt", "id"],
-            path: [{ table: "Expense", from: "productId", to: "id" }],
-          },
           ...attachedImageInputs([
             { table: "Product", from: "id", to: "id" },
             { table: "Expense", from: "productId", to: "id" },
           ]),
-          {
-            table: "Purchase",
-            match: { id: "id" },
-            columns: ["deletedAt", "id"],
-            path: [{ table: "Expense", from: "purchaseId", to: "id" }],
-          },
           ...attachedImageInputs([
             { table: "Purchase", from: "id", to: "id" },
             { table: "Expense", from: "purchaseId", to: "id" },
@@ -1537,21 +1525,6 @@ Rules:
             { table: "Product", from: "brandId", to: "id" },
             { table: "Expense", from: "productId", to: "id" },
           ]),
-          {
-            table: "Expense",
-            match: { purchaseId: "id" },
-            columns: [
-              "deletedAt",
-              "productId",
-              "purchaseId",
-              "projectId",
-              "lineKind",
-            ],
-            path: [
-              { table: "Purchase", from: "id", to: "id" },
-              { table: "Expense", from: "purchaseId", to: "id" },
-            ],
-          },
           {
             table: "Product",
             match: { id: "id" },
@@ -1600,11 +1573,6 @@ Rules:
             { table: "Purchase", from: "id", to: "id" },
             { table: "Expense", from: "purchaseId", to: "id" },
           ]),
-          {
-            table: "Product",
-            match: { id: "productId" },
-            columns: ["categoryId", "deletedAt"],
-          },
           {
             table: "ProductCategory",
             match: { id: "id" },

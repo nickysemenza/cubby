@@ -7,6 +7,7 @@ import type { Icon } from "~/ui/icon";
 import { ChangedValue, type ValueChange } from "~/ui/machinery/value-change";
 import { Skeleton } from "~/ui/primitives/skeleton";
 
+import { TONE_TEXT } from "./facts";
 import type { RecordTone } from "./record-list";
 import { StageGlyph } from "./state-badge";
 
@@ -204,13 +205,6 @@ export function KeyNumbers({
     </section>
   );
 }
-
-const TONE_TEXT = {
-  positive: "text-positive",
-  warning: "text-warning-ink",
-  destructive: "text-destructive",
-  muted: "text-muted-foreground",
-} as const satisfies Record<RecordTone, string>;
 
 /**
  * What sits beside a figure that jumps: its links and popovers stay above the

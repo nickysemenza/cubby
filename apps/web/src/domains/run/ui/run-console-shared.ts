@@ -360,7 +360,6 @@ export function useRunConsoleData(
   useEffect(() => {
     if (historyStuck) void refetchHistory();
   }, [historyStuck, refetchHistory]);
-  const conversation = authoritativeConversation;
   const messages = useMemo(() => trace?.messages ?? [], [trace?.messages]);
   const settlements = useMemo(
     () => trace?.settlements ?? [],
@@ -439,8 +438,7 @@ export function useRunConsoleData(
     agentSnapshot,
     observationFresh,
     observedAsOf,
-    authoritativeConversation,
-    conversation,
+    conversation: authoritativeConversation,
     traceConversation,
     messages,
     settlements,

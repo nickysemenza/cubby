@@ -35,7 +35,6 @@ export {
   recipeIngredientInput,
   recipeInstructionInput,
   recipeLineAsInput,
-  recipeLineOptionAsInput,
   recipeLineOptionInput,
   type RecipeLineOptionInput,
   type RecipeLineOptionOut,
@@ -90,9 +89,6 @@ export const recipeWithSideEffectsOut = recipeOut.extend({
 });
 
 export const recipeGraphListOut = z.array(recipeGraphOut);
-
-// Summary shape for `recipe.list`: scalar fields + persisted totals, no section
-// graph (the list/pickers never read `.sections` — that was the ~4.7s over-fetch).
 
 export const recipeTagsOut = z.array(z.string());
 

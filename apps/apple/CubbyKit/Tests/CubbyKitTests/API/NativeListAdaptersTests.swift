@@ -230,3 +230,21 @@ struct NativeListAdaptersTests {
     }
 
 }
+
+enum ListPageTestFixture {
+    static func encode(
+        items: [JSONValue], pageIndex: Int = 0, pageSize: Int = 50, total: Int? = nil,
+        hasNextPage: Bool = false
+    ) -> Data {
+        let payload = JSONValue.object([
+            "meta": .object([
+                "pageIndex": .number(Double(pageIndex)),
+                "pageSize": .number(Double(pageSize)),
+                "totalCount": .number(Double(total ?? items.count)),
+                "hasNextPage": .bool(hasNextPage),
+            ]),
+            "items": .array(items),
+        ])
+        return try! JSONEncoder.cubby().encode(payload)
+    }
+}

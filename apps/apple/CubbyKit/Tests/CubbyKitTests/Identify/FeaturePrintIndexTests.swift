@@ -1,6 +1,6 @@
 import CoreGraphics
+import CubbyKitPhoto
 import Foundation
-import ImageIO
 import Testing
 
 @testable import CubbyKit
@@ -76,17 +76,8 @@ struct FeaturePrintIndexTests {
     }
 
     @Test func decodesAndDownsamplesPNGData() throws {
-        let data = try #require(pngData(red))
+        let data = try ImageEncoding.encode(red, as: .png)
         let decoded = try CoverImageLoader.decode(data, maxPixelSize: 32)
         #expect(decoded.width <= 32 && decoded.height <= 32)
     }
-}
-
-private func pngData(_ image: CGImage) -> Data? {
-    let data = NSMutableData()
-    guard let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil) else {
-        return nil
-    }
-    CGImageDestinationAddImage(destination, image, nil)
-    return CGImageDestinationFinalize(destination) ? data as Data : nil
 }

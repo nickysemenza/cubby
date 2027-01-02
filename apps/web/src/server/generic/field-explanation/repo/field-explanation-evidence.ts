@@ -247,36 +247,66 @@ export const loadCookbookRecipeEvidence = entityEvidenceLoader(
       .orderBy(asc(recipe.name), asc(recipe.shortcode)),
 );
 
-type JsonPreview = { value: FieldExplanationEvidenceValue; truncated: boolean };
+type BoundedJson = { value: FieldExplanationEvidenceValue; truncated: boolean };
 
-function previewStoredJson(
+/** Recursively bound a JSON payload by depth, array/object widths, and optional node budget. */
+export function boundJsonValue(
   value: FieldExplanationEvidenceValue,
+  options: {
+    readonly maxDepth: number;
+    readonly maxArrayItems: number;
+    readonly maxObjectFields: number;
+    readonly placeholder: string;
+    readonly preservePrimitivesAtMaxDepth?: boolean;
+    readonly budget?: { remaining: number };
+  },
   depth = 0,
-): JsonPreview {
-  if (value === null || typeof value !== "object")
+): BoundedJson {
+  if (
+    options.preservePrimitivesAtMaxDepth &&
+    (value === null || typeof value !== "object")
+  ) {
     return { value, truncated: false };
-  if (depth >= RAW_PREVIEW_DEPTH)
-    return { value: "[stored import preview truncated]", truncated: true };
+  }
+  if (
+    (options.budget && options.budget.remaining <= 0) ||
+    depth >= options.maxDepth
+  ) {
+    return { value: options.placeholder, truncated: true };
+  }
+  if (options.budget) options.budget.remaining -= 1;
+  if (value === null || typeof value !== "object") {
+    return { value, truncated: false };
+  }
   if (Array.isArray(value)) {
-    const kept = value.slice(0, RAW_PREVIEW_FIELDS);
-    const previews = kept.map((item) => previewStoredJson(item, depth + 1));
-    return {
-      value: previews.map((preview) => preview.value),
-      truncated:
-        kept.length !== value.length ||
-        previews.some((preview) => preview.truncated),
-    };
+    const kept = value.slice(0, options.maxArrayItems);
+    let truncated = kept.length !== value.length;
+    const bounded: FieldExplanationEvidenceValue[] = [];
+    for (const item of kept) {
+      const result = boundJsonValue(item, options, depth + 1);
+      bounded.push(result.value);
+      truncated ||= result.truncated;
+      if (options.budget && options.budget.remaining <= 0) {
+        truncated ||= bounded.length !== kept.length;
+        break;
+      }
+    }
+    return { value: bounded, truncated };
   }
   const allEntries = Object.entries(value);
-  const entries = allEntries.slice(0, RAW_PREVIEW_FIELDS);
-  let truncated = entries.length !== allEntries.length;
-  const preview: Record<string, FieldExplanationEvidenceValue> = {};
-  for (const [key, item] of entries) {
-    const result = previewStoredJson(item, depth + 1);
-    preview[key] = result.value;
+  const kept = allEntries.slice(0, options.maxObjectFields);
+  let truncated = kept.length !== allEntries.length;
+  const bounded: Record<string, FieldExplanationEvidenceValue> = {};
+  for (const [key, item] of kept) {
+    const result = boundJsonValue(item, options, depth + 1);
+    bounded[key] = result.value;
     truncated ||= result.truncated;
+    if (options.budget && options.budget.remaining <= 0) {
+      truncated ||= Object.keys(bounded).length !== kept.length;
+      break;
+    }
   }
-  return { value: preview, truncated };
+  return { value: bounded, truncated };
 }
 
 export async function loadCookbookSourceRecipeEvidence(
@@ -298,7 +328,13 @@ export async function loadCookbookSourceRecipeEvidence(
     .where(and(eq(cookbook.shortcode, shortcode), notDeleted(cookbook)))
     .limit(1);
   if (!row) return { sources: [], truncated: false };
-  const rawImport = previewStoredJson(evidenceJson.parse(row.rawJson));
+  const rawImport = boundJsonValue(evidenceJson.parse(row.rawJson), {
+    maxDepth: RAW_PREVIEW_DEPTH,
+    maxArrayItems: RAW_PREVIEW_FIELDS,
+    maxObjectFields: RAW_PREVIEW_FIELDS,
+    placeholder: "[stored import preview truncated]",
+    preservePrimitivesAtMaxDepth: true,
+  });
   return {
     sources: [
       {

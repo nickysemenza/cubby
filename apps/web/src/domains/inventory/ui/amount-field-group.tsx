@@ -41,11 +41,6 @@ export function AmountFieldGroup<
   step = "1",
   compact = false,
 }: AmountFieldGroupProps<TFieldValues, TValuePath, TUnitPath>): ReactNode {
-  const getIcon = (x: string | null): ReactNode | undefined => {
-    if (!x) return undefined;
-    return getHoverableMeasureUnitIcon(x);
-  };
-
   return (
     <SideBySideFields
       narrowFirst={compact}
@@ -69,7 +64,7 @@ export function AmountFieldGroup<
         label={compact ? "Unit" : "Amount Unit"}
         placeholder={compact ? "each" : "Enter unit"}
         nullable={false}
-        getIcon={getIcon}
+        getIcon={(x) => (x ? getHoverableMeasureUnitIcon(x) : undefined)}
       />
     </SideBySideFields>
   );

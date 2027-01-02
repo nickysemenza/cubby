@@ -3,7 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { buildInventoryEmbeddingText, buildProductEmbeddingText } from "./text";
 
 describe("apparel search text", () => {
-  it("carries structured apparel facts without notes", () => {
+  it("carries structured apparel facts and notes", () => {
     const productText = buildProductEmbeddingText({
       name: "Synthetic top",
       size: "M",
@@ -11,7 +11,7 @@ describe("apparel search text", () => {
       fit: "relaxed",
       materialComposition: "100% linen",
       careInstructions: "Do not hand wash",
-      notes: "",
+      notes: "Pack for summer trips",
     });
     const expected = [
       "product: Synthetic top",
@@ -20,6 +20,7 @@ describe("apparel search text", () => {
       "fit: relaxed",
       "material: 100% linen",
       "care: Do not hand wash",
+      "notes: Pack for summer trips",
     ].join("\n");
 
     expect(productText).toBe(expected);

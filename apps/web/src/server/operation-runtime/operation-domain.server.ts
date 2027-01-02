@@ -88,20 +88,6 @@ type OperationImplementationMap<Contract extends OperationContract> = {
   };
 };
 
-function declaredInputSchema<Descriptor extends OperationDomainDescriptor>(
-  descriptor: Descriptor,
-): RuntimeInputSchema<Descriptor>;
-function declaredInputSchema(descriptor: OperationDomainDescriptor) {
-  return descriptor.definition.input;
-}
-
-function declaredOutputSchema<Descriptor extends OperationDomainDescriptor>(
-  descriptor: Descriptor,
-): RuntimeOutputSchema<Descriptor>;
-function declaredOutputSchema(descriptor: OperationDomainDescriptor) {
-  return descriptor.definition.output;
-}
-
 /**
  * A query's run with `@me` resolved in every Ledger Party filter its input
  * schema declares (ADR 0018), and relative date tokens in every date bound
@@ -123,8 +109,14 @@ function operationHandlerFor<Descriptor extends OperationDomainDescriptor>(
 ): OperationHandler<DeclaredOutput<Descriptor>> {
   const configured: ConfiguredOperationHandler<Descriptor> =
     typeof entry === "function" ? { run: entry } : entry;
-  const inputSchema = configured.input ?? declaredInputSchema(descriptor);
-  const outputSchema = configured.output ?? declaredOutputSchema(descriptor);
+  const inputSchema =
+    configured.input ??
+    // SAFETY: descriptor.definition.input matches RuntimeInputSchema<Descriptor>.
+    (descriptor.definition.input as RuntimeInputSchema<Descriptor>);
+  const outputSchema =
+    configured.output ??
+    // SAFETY: descriptor.definition.output matches RuntimeOutputSchema<Descriptor>.
+    (descriptor.definition.output as RuntimeOutputSchema<Descriptor>);
   const run = resolvingCurrentMember(
     descriptor.definition.kind,
     inputSchema,

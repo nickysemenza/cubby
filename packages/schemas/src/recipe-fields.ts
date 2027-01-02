@@ -228,7 +228,7 @@ export type RecipeSectionLineRead =
       recipe: Pick<z.output<typeof rawRecipeTopLevel>, "id" | "name" | "yield">;
     });
 
-export const recipeLineOptionAsInput = (
+const recipeLineOptionAsInput = (
   option: RecipeLineOptionOut,
 ): RecipeLineOptionInput =>
   option.type === "ingredient"

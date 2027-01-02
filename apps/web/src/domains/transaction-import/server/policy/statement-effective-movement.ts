@@ -101,6 +101,54 @@ export function statementLoanInput(
   };
 }
 
+const LOAN_PAYMENT_DESCRIPTORS = new Set([
+  "payment",
+  "loan payment",
+  "mortgage payment",
+  "payment received",
+  "automatic payment",
+]);
+
+function isLoanPaymentDescriptor(
+  text: string,
+  providerVendorNames: readonly string[],
+): boolean {
+  if (LOAN_PAYMENT_DESCRIPTORS.has(text)) return true;
+  if (text === "" || /\b(refund|interest|disbursement)\b/.test(text)) {
+    return false;
+  }
+  return providerVendorNames.some((name) => canonicalDescriptor(name) === text);
+}
+
+function classifyLoanMovement(
+  text: string,
+  providerAmountMinor: bigint,
+  providerVendorNames: readonly string[],
+): StatementMovementClass {
+  if (providerAmountMinor === 0n) return "loan_unknown";
+  const interest =
+    text === "interest on esc" || /\bescrow interest\b/.test(text);
+  const refund = text === "escrow refund";
+  const disbursement =
+    /\b(property tax|county tax|tax disbursement|homeowners insurance(?: disbursement)?)\b/.test(
+      text,
+    );
+  const payment = isLoanPaymentDescriptor(text, providerVendorNames);
+  // Recognize contradictory class words even when the phrase is not itself an exact class.
+  const signals = [
+    interest || /\binterest\b/.test(text),
+    refund || /\brefund\b/.test(text),
+    payment || /\bpayment\b/.test(text),
+    disbursement,
+  ];
+  if (signals.filter(Boolean).length > 1) return "loan_unknown";
+  if (interest) return "escrow_interest";
+  if (refund) return "escrow_refund";
+  if (payment) return "loan_payment";
+  if (disbursement) return "escrow_disbursement";
+  return "loan_unknown";
+}
+
 export function statementEffectiveMovement(
   input: StatementMovementInput,
 ): StatementEffectiveMovement {
@@ -116,62 +164,29 @@ export function statementEffectiveMovement(
       movementClass: "loan_unknown",
       reviewReason: "Loan account binding requires review.",
     };
-  const text = canonicalDescriptor(input.description ?? input.merchant ?? "");
-  const interest =
-    text === "interest on esc" || /\bescrow interest\b/.test(text);
-  const refund = text === "escrow refund";
-  const disbursement =
-    /\b(property tax|county tax|tax disbursement|homeowners insurance(?: disbursement)?)\b/.test(
-      text,
-    );
-  const payment =
-    [
-      "payment",
-      "loan payment",
-      "mortgage payment",
-      "payment received",
-      "automatic payment",
-    ].includes(text) ||
-    (text !== "" &&
-      input.loan.providerVendorNames.some(
-        (name) => canonicalDescriptor(name) === text,
-      ) &&
-      !/\b(refund|interest|disbursement)\b/.test(text));
-  // Recognize contradictory class words even when the phrase is not itself an exact class.
-  const signals = [
-    interest || /\binterest\b/.test(text),
-    refund || /\brefund\b/.test(text),
-    payment || /\bpayment\b/.test(text),
-    disbursement,
-  ];
-  const contradictory =
-    signals.filter(Boolean).length > 1 || input.providerAmountMinor === 0n;
-  const movementClass: StatementMovementClass = contradictory
-    ? "loan_unknown"
-    : interest
-      ? "escrow_interest"
-      : refund
-        ? "escrow_refund"
-        : payment
-          ? "loan_payment"
-          : disbursement
-            ? "escrow_disbursement"
-            : "loan_unknown";
+  const text =
+    canonicalDescriptor(input.description ?? "") ||
+    canonicalDescriptor(input.merchant ?? "");
+  const movementClass = classifyLoanMovement(
+    text,
+    input.providerAmountMinor,
+    input.loan.providerVendorNames,
+  );
+  if (movementClass === "loan_unknown") {
+    return {
+      effectiveAmountMinor: -input.providerAmountMinor,
+      movementClass,
+      reviewReason: "Loan movement requires review.",
+    };
+  }
   const magnitude =
     input.providerAmountMinor < 0n
       ? -input.providerAmountMinor
       : input.providerAmountMinor;
   return {
     effectiveAmountMinor:
-      movementClass === "loan_unknown"
-        ? -input.providerAmountMinor
-        : movementClass === "escrow_disbursement"
-          ? magnitude
-          : -magnitude,
+      movementClass === "escrow_disbursement" ? magnitude : -magnitude,
     movementClass,
-    reviewReason:
-      movementClass === "loan_unknown"
-        ? "Loan movement requires review."
-        : null,
+    reviewReason: null,
   };
 }

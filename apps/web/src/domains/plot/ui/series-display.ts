@@ -10,6 +10,7 @@ import {
   type PlotGapMode,
   type PlotScaleMode,
 } from "./plot-scale";
+import { isFiniteNumber } from "./plot-statistics";
 import {
   plotTrendlineModeSchema,
   type PlotTrendlineMode,
@@ -89,18 +90,6 @@ function hasSeriesDisplayOverrides(
   );
 }
 
-export function countSeriesDisplayOverrides(
-  entry: SeriesDisplayEntry | undefined,
-): number {
-  if (!entry) return 0;
-  let count = 0;
-  if (entry.trendline !== undefined) count += 1;
-  if (entry.gapMode !== undefined) count += 1;
-  if (entry.scaleMode !== undefined) count += 1;
-  if (entry.showCompare !== undefined) count += 1;
-  return count;
-}
-
 /**
  * Merge a partial override patch for `requestId` into `display`.
  * Fields set to `undefined` revert to inheriting the panel setting, and empty
@@ -141,11 +130,7 @@ export function resetSeriesDisplayEntry(
 export function seriesHasCompareBaseline(
   series: Pick<PlotSeriesOut, "compareValues">,
 ): boolean {
-  return Boolean(
-    series.compareValues?.some(
-      (v) => v !== null && v !== undefined && Number.isFinite(v),
-    ),
-  );
+  return Boolean(series.compareValues?.some(isFiniteNumber));
 }
 
 interface SeriesDisplayNotes {
@@ -161,6 +146,7 @@ interface SeriesDisplayNotes {
  */
 export function resolveSeriesDisplayNotes(opts: {
   entry: SeriesDisplayEntry | undefined;
+  panelTrendline?: PlotTrendlineMode;
   layout?: EffectivePlotLayout | "auto";
   sharedOverlayAxis?: boolean;
   compareMode?: PlotQueryOutput["compare"];
@@ -171,6 +157,7 @@ export function resolveSeriesDisplayNotes(opts: {
 }): SeriesDisplayNotes {
   const {
     entry,
+    panelTrendline,
     layout,
     sharedOverlayAxis,
     compareMode,
@@ -203,11 +190,12 @@ export function resolveSeriesDisplayNotes(opts: {
         : null;
 
   let trendlineNote: string | null = null;
-  if (entry?.trendline !== undefined && entry.trendline !== "none") {
+  const requestedTrendline = entry?.trendline ?? panelTrendline;
+  if (requestedTrendline !== undefined && requestedTrendline !== "none") {
     if (isNonLaneLayout) {
       trendlineNote =
         "Smoothing and fit overrides apply in synced lanes or overlay";
-    } else if (isModeledTrend && entry.trendline === "rolling") {
+    } else if (isModeledTrend && requestedTrendline === "rolling") {
       trendlineNote =
         "Rolling average skipped: series is already a modeled trend";
     }
@@ -257,6 +245,7 @@ export function resolveSeriesDisplay(opts: {
   const gapBridgeEligible = isGapBridgeEligible(series, useBar);
   const controlNotes = resolveSeriesDisplayNotes({
     entry,
+    panelTrendline: panel.trendline,
     layout,
     sharedOverlayAxis,
     compareMode: panel.compareMode,

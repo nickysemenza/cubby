@@ -390,43 +390,49 @@ describe("Run detail reports", () => {
       });
     // A live Run's reports show time passing, so both reads happen at one time.
     vi.useFakeTimers({ toFake: ["Date"], now: new Date() });
-    const read = async () => {
-      const batch = await buildEntityReports(ctx.db, {
-        id,
-        slots: [...POLLED],
-      });
-      return {
-        failed: (batch.failures ?? []).map((failure) => failure.slot),
-        blocks: (slot: (typeof POLLED)[number]) =>
-          batch.reports.find((entry) => entry.slot === slot)?.report.blocks,
+    try {
+      const read = async () => {
+        const batch = await buildEntityReports(ctx.db, {
+          id,
+          slots: [...POLLED],
+        });
+        return {
+          failed: (batch.failures ?? []).map((failure) => failure.slot),
+          blocks: (slot: (typeof POLLED)[number]) =>
+            batch.reports.find((entry) => entry.slot === slot)?.report.blocks,
+        };
       };
-    };
 
-    const whole = await read();
-    expect(whole.failed).toEqual([]);
-    expect(whole.blocks("run.import-prepared-orders")?.[0]).toMatchObject({
-      form: { disabledReason: expect.stringMatching(/^Submission recorded/u) },
-    });
+      const whole = await read();
+      expect(whole.failed).toEqual([]);
+      expect(whole.blocks("run.import-prepared-orders")?.[0]).toMatchObject({
+        form: {
+          disabledReason: expect.stringMatching(/^Submission recorded/u),
+        },
+      });
 
-    await getDb(ctx.db)
-      .update(importPreparedLine)
-      .set({ line: {} })
-      .where(eq(importPreparedLine.id, line.id));
-    const broken = await read();
-    expect(broken.failed).toEqual(["run.import-prepared-orders"]);
-    const others = POLLED.filter(
-      (slot) => slot !== "run.import-prepared-orders",
-    );
-    expect(others.map(broken.blocks)).toEqual(others.map(whole.blocks));
-    expect(broken.blocks("run.import-stats")?.[0]).toMatchObject({
-      figures: expect.arrayContaining([
-        expect.objectContaining({ label: "Imported", value: 2 }),
-      ]),
-    });
-    expect(broken.blocks("run.import-progress-live")?.[0]).toMatchObject({
-      kind: "note",
-      text: "reading",
-    });
+      await getDb(ctx.db)
+        .update(importPreparedLine)
+        .set({ line: {} })
+        .where(eq(importPreparedLine.id, line.id));
+      const broken = await read();
+      expect(broken.failed).toEqual(["run.import-prepared-orders"]);
+      const others = POLLED.filter(
+        (slot) => slot !== "run.import-prepared-orders",
+      );
+      expect(others.map(broken.blocks)).toEqual(others.map(whole.blocks));
+      expect(broken.blocks("run.import-stats")?.[0]).toMatchObject({
+        figures: expect.arrayContaining([
+          expect.objectContaining({ label: "Imported", value: 2 }),
+        ]),
+      });
+      expect(broken.blocks("run.import-progress-live")?.[0]).toMatchObject({
+        kind: "note",
+        text: "reading",
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("lists only unfinished work as open", async () => {

@@ -157,26 +157,26 @@ export function splitTrendSeries(
 }
 
 /**
- * Convert an uncertainty band map into stacked `(base, span)` arrays for
- * ECharts area rendering. Missing days remain `null` so gaps never bridge.
+ * Map an uncertainty band lookup onto aligned `(low, high)` arrays for
+ * `bandSeries`. Missing or degenerate days remain `null` so gaps never bridge.
  */
 export function buildUncertaintyBandSeries(
   dates: readonly string[],
   bandByDate: ReadonlyMap<string, { low: number; high: number }>,
-): { base: Array<number | null>; span: Array<number | null> } {
-  const base: Array<number | null> = [];
-  const span: Array<number | null> = [];
+): { low: Array<number | null>; high: Array<number | null> } {
+  const low: Array<number | null> = [];
+  const high: Array<number | null> = [];
   for (const date of dates) {
     const band = bandByDate.get(date);
     if (!band || band.high <= band.low) {
-      base.push(null);
-      span.push(null);
+      low.push(null);
+      high.push(null);
     } else {
-      base.push(band.low);
-      span.push(band.high - band.low);
+      low.push(band.low);
+      high.push(band.high);
     }
   }
-  return { base, span };
+  return { low, high };
 }
 
 type MeasurementDotKind = "fasting" | "partial" | "estimated" | "measured";
@@ -1131,11 +1131,8 @@ export function ExpenditureIntakeChart({
       chartSeries.push(
         ...bandSeries({
           name: "Uncertainty",
-          low: band.base,
-          high: band.base.map((low, i) => {
-            const span = band.span[i];
-            return low == null || span == null ? null : low + span;
-          }),
+          low: band.low,
+          high: band.high,
           color: TREND_COLOR,
           tokens,
           stackId: "uncertainty",

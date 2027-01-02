@@ -29,7 +29,11 @@ import {
   googleCalendarSyncReceipt,
   shopSyncWindowReceipt,
 } from "~/server/db/retained-tables";
-import { email as emailTable, qualitySnapshot } from "~/server/db/schema";
+import {
+  email as emailTable,
+  ledgerParty,
+  qualitySnapshot,
+} from "~/server/db/schema";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { loadQualityRubric } from "~/server/generic/data-quality/repo/hydrate";
 import { loadPublishedQuality } from "~/server/generic/data-quality/repo/stored";
@@ -39,6 +43,8 @@ import {
   makeRecipeInput,
 } from "~/server/testing/repo.fixtures";
 
+import { readCoverageCalendar } from "./coverage";
+import { readEmailFunnels } from "./email";
 import { readQualityOverview } from "./quality";
 import { readRecipeWaterfall } from "./recipe";
 import { readSourcesOverview } from "./sources";
@@ -1071,5 +1077,102 @@ describe("observability overview", () => {
     expect("vendorFunnels" in parsed).toBe(false);
     expect("vendorOverlapNote" in parsed).toBe(false);
     expect("templateDriftAlerts" in parsed).toBe(false);
+  });
+
+  it("excludes soft-deleted LedgerParty members from coverageCalendar, emailFunnels, and sourceDaysByMember", async () => {
+    const activeParty = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic Active Member",
+      kind: "member",
+    });
+    const deletedParty = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic Former Member",
+      kind: "member",
+    });
+    const now = new Date();
+    const earlier = new Date(now.getTime() - 2 * 60 * 60 * 1000);
+
+    await insertFieldsFixture(ctx.db, "email", {
+      ledgerPartyId: activeParty.id,
+      mailboxId: "synthetic-mailbox-active",
+      messageId: "synthetic-msg-active",
+      checksum: "synthetic-checksum-active",
+      sender: "orders@example.invalid",
+      receivedAt: now,
+      subject: "Synthetic Active Order",
+      status: "pending",
+    });
+    await insertFieldsFixture(ctx.db, "email", {
+      ledgerPartyId: deletedParty.id,
+      mailboxId: "synthetic-mailbox-former",
+      messageId: "synthetic-msg-former",
+      checksum: "synthetic-checksum-former",
+      sender: "orders@example.invalid",
+      receivedAt: now,
+      subject: "Synthetic Former Order",
+      status: "pending",
+    });
+    const receiptBase = {
+      mode: "incremental",
+      windowFrom: earlier,
+      windowTo: now,
+      nativeOrders: 1,
+      emailOrders: 0,
+      standaloneShipments: 0,
+      linkedPurchases: 0,
+      pagesFetched: 1,
+      upstream429Count: 0,
+      localDeferralCount: 0,
+      completedAt: now,
+    };
+    await getDb(ctx.db)
+      .insert(shopSyncWindowReceipt)
+      .values([
+        { ...receiptBase, ledgerPartyId: activeParty.id },
+        { ...receiptBase, ledgerPartyId: deletedParty.id },
+      ]);
+
+    // Soft-delete the former member.
+    await getDb(ctx.db)
+      .update(ledgerParty)
+      .set({ deletedAt: now })
+      .where(eq(ledgerParty.id, deletedParty.id));
+
+    const calendar = await readCoverageCalendar(ctx.db);
+    const calendarMembers = new Set(
+      calendar.flatMap((month) =>
+        (month.byMember ?? []).map((entry) => entry.ledgerPartyId),
+      ),
+    );
+    expect(calendarMembers.has(activeParty.shortcode)).toBe(true);
+    expect(calendarMembers.has(deletedParty.shortcode)).toBe(false);
+
+    const funnels = await readEmailFunnels(ctx.db, now);
+    expect(funnels.globalEmailFunnel.known).toBe(1);
+    expect(
+      funnels.memberMail.some(
+        (member) => member.ledgerPartyId === deletedParty.shortcode,
+      ),
+    ).toBe(false);
+
+    const sources = await readSourcesOverview(ctx.db, {
+      shopGate: async () => ({
+        provider: "shop",
+        connected: false,
+        status: "open",
+        retryAt: null,
+        streak: 0,
+        upstream429Count: 0,
+        localDeferralCount: 0,
+        lastUpstream429At: null,
+        lastErrorDetail: null,
+        updatedAt: null,
+      }),
+      parcelAccount: async () => null,
+    });
+    expect(
+      (sources.sourceDaysByMember ?? []).some(
+        (entry) => entry.ledgerPartyId === deletedParty.shortcode,
+      ),
+    ).toBe(false);
   });
 });

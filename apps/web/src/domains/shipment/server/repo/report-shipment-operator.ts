@@ -28,6 +28,7 @@ import {
   trackingIdentityNumber,
 } from "~/domains/shipment/server/repo/carrier-recognition";
 import {
+  formatEtaWindowLabel,
   loadShipmentDeliveryStates,
   type ShipmentDeliveryState,
 } from "~/domains/shipment/server/repo/delivery-state";
@@ -816,9 +817,7 @@ export async function shipmentOperatorReport(
       : "no tracking yet";
   const eta =
     state?.etaDay && state.lifecycle !== "closed"
-      ? state.etaBounds && state.etaBounds.from !== state.etaBounds.until
-        ? state.etaWindow
-        : [state.etaDay, state.etaWindow].filter(Boolean).join(" · ")
+      ? formatEtaWindowLabel(state.etaDay, state.etaBounds, state.etaWindow)
       : null;
   const summary = [
     `${statusWord[0]!.toUpperCase()}${statusWord.slice(1)}`,

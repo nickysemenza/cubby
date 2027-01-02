@@ -52,6 +52,14 @@ import {
 type Session = NonNullable<
   Awaited<ReturnType<typeof authClient.listSessions>>["data"]
 >[number];
+type SessionRow = {
+  id: string;
+  userAgent?: string | null;
+  ipAddress?: string | null;
+  updatedAt: Date | string;
+  createdAt: Date | string;
+  expiresAt: Date | string;
+};
 type ApiKey = {
   id: string;
   name?: string | null;
@@ -79,6 +87,153 @@ function listState(query: UseQueryResult<unknown>, title: string) {
       onRetry: () => void query.refetch(),
     };
   return { status: "success" as const };
+}
+
+function SessionList<TSession extends SessionRow>({
+  sessions,
+  rows,
+  ariaLabel,
+  errorTitle,
+  empty,
+  currentId,
+  onSignOutCurrent,
+  isRevoking,
+  onRevoke,
+  bulkAction,
+}: {
+  sessions: UseQueryResult<TSession[]>;
+  rows: readonly TSession[];
+  ariaLabel: string;
+  errorTitle: string;
+  empty: string;
+  currentId?: string;
+  onSignOutCurrent?: () => void;
+  isRevoking: (session: TSession) => boolean;
+  onRevoke: (session: TSession) => void;
+  bulkAction?: {
+    label: string;
+    dialogTitle: string;
+    dialogDescription: string;
+    confirmLabel: string;
+    pending: boolean;
+    open: boolean;
+    onOpenChange: (open: boolean) => void;
+    onConfirm: () => void;
+  } | null;
+}) {
+  return (
+    <Stack gap="sm">
+      <RecordList
+        aria-label={ariaLabel}
+        state={listState(sessions, errorTitle)}
+        columns={[
+          { id: "active", label: "Last active" },
+          { id: "signed-in", label: "Signed in" },
+          { id: "expires", label: "Expires" },
+        ]}
+        empty={empty}
+      >
+        {rows.map((session) => {
+          const client = describeSessionClient(session.userAgent);
+          const Icon = CLIENT_ICONS[client.kind];
+          const current = currentId !== undefined && session.id === currentId;
+          const ipLabel = (
+            <span className="min-w-0 font-mono break-all tabular-nums">
+              {compactIpAddress(session.ipAddress) ?? "No IP recorded"}
+            </span>
+          );
+          return (
+            <RecordRow
+              key={session.id}
+              // An IPv6 address outruns the evidence column; it wraps whole
+              // rather than clipping to its first groups.
+              clip={false}
+              leading={<Icon aria-hidden className="size-4" />}
+              primary={
+                <span
+                  className="truncate font-medium"
+                  title={session.userAgent ?? undefined}
+                >
+                  {client.label}
+                </span>
+              }
+              secondary={
+                current ? (
+                  <Row gap="xs" align="center" wrap>
+                    <Badge variant="positive">This browser</Badge>
+                    {ipLabel}
+                  </Row>
+                ) : (
+                  ipLabel
+                )
+              }
+              facts={[
+                {
+                  id: "active",
+                  label: "Last active",
+                  value: <DateDisplay timestamp={session.updatedAt} />,
+                },
+                {
+                  id: "signed-in",
+                  label: "Signed in",
+                  value: <DateDisplay timestamp={session.createdAt} />,
+                },
+                {
+                  id: "expires",
+                  label: "Expires",
+                  value: <DateDisplay timestamp={session.expiresAt} />,
+                },
+              ]}
+              actions={
+                current && onSignOutCurrent ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={onSignOutCurrent}
+                  >
+                    Sign out
+                  </Button>
+                ) : (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={isRevoking(session)}
+                    onClick={() => onRevoke(session)}
+                  >
+                    Revoke
+                  </Button>
+                )
+              }
+            />
+          );
+        })}
+      </RecordList>
+      {bulkAction ? (
+        <>
+          <div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => bulkAction.onOpenChange(true)}
+            >
+              {bulkAction.label}
+            </Button>
+          </div>
+          <ConfirmDialog
+            irreversible
+            title={bulkAction.dialogTitle}
+            description={bulkAction.dialogDescription}
+            action={bulkAction.confirmLabel}
+            pendingAction="Signing out…"
+            pending={bulkAction.pending}
+            open={bulkAction.open}
+            onOpenChange={bulkAction.onOpenChange}
+            onConfirm={bulkAction.onConfirm}
+          />
+        </>
+      ) : null}
+    </Stack>
+  );
 }
 
 export function SessionSettings({
@@ -114,112 +269,34 @@ export function SessionSettings({
   const others = rows.filter((session) => session.id !== currentId).length;
 
   return (
-    <Stack gap="sm">
-      <RecordList
-        aria-label="Sessions"
-        state={listState(sessions, "Sessions could not be loaded")}
-        columns={[
-          { id: "active", label: "Last active" },
-          { id: "signed-in", label: "Signed in" },
-          { id: "expires", label: "Expires" },
-        ]}
-        empty="No active sessions."
-      >
-        {rows.map((session) => {
-          const client = describeSessionClient(session.userAgent);
-          const Icon = CLIENT_ICONS[client.kind];
-          const current = session.id === currentId;
-          return (
-            <RecordRow
-              key={session.id}
-              // An IPv6 address outruns the evidence column; it wraps whole
-              // rather than clipping to its first groups.
-              clip={false}
-              leading={<Icon aria-hidden className="size-4" />}
-              primary={
-                <span
-                  className="truncate font-medium"
-                  title={session.userAgent ?? undefined}
-                >
-                  {client.label}
-                </span>
-              }
-              secondary={
-                <Row gap="xs" align="center" wrap>
-                  {current ? (
-                    <Badge variant="positive">This browser</Badge>
-                  ) : null}
-                  <span className="min-w-0 font-mono break-all tabular-nums">
-                    {compactIpAddress(session.ipAddress) ?? "No IP recorded"}
-                  </span>
-                </Row>
-              }
-              facts={[
-                {
-                  id: "active",
-                  label: "Last active",
-                  value: <DateDisplay timestamp={session.updatedAt} />,
-                },
-                {
-                  id: "signed-in",
-                  label: "Signed in",
-                  value: <DateDisplay timestamp={session.createdAt} />,
-                },
-                {
-                  id: "expires",
-                  label: "Expires",
-                  value: <DateDisplay timestamp={session.expiresAt} />,
-                },
-              ]}
-              actions={
-                current ? (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => void authClient.signOut()}
-                  >
-                    Sign out
-                  </Button>
-                ) : (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={
-                      revoke.isPending && revoke.variables === session.token
-                    }
-                    onClick={() => revoke.mutate(session.token)}
-                  >
-                    Revoke
-                  </Button>
-                )
-              }
-            />
-          );
-        })}
-      </RecordList>
-      {others > 0 ? (
-        <div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setConfirmOthers(true)}
-          >
-            Sign out all other sessions
-          </Button>
-        </div>
-      ) : null}
-      <ConfirmDialog
-        irreversible
-        title={`Sign out ${others} other ${others === 1 ? "session" : "sessions"}?`}
-        description="Every browser and app except this one is signed out at once and must sign in again. Connected apps and API keys are not affected."
-        action="Sign out others"
-        pendingAction="Signing out…"
-        pending={revokeOthers.isPending}
-        open={confirmOthers}
-        onOpenChange={setConfirmOthers}
-        onConfirm={() => revokeOthers.mutate()}
-      />
-    </Stack>
+    <SessionList
+      sessions={sessions}
+      rows={rows}
+      ariaLabel="Sessions"
+      errorTitle="Sessions could not be loaded"
+      empty="No active sessions."
+      currentId={currentId}
+      onSignOutCurrent={() => void authClient.signOut()}
+      isRevoking={(session) =>
+        revoke.isPending && revoke.variables === session.token
+      }
+      onRevoke={(session) => revoke.mutate(session.token)}
+      bulkAction={
+        others > 0
+          ? {
+              label: "Sign out all other sessions",
+              dialogTitle: `Sign out ${others} other ${others === 1 ? "session" : "sessions"}?`,
+              dialogDescription:
+                "Every browser and app except this one is signed out at once and must sign in again. Connected apps and API keys are not affected.",
+              confirmLabel: "Sign out others",
+              pending: revokeOthers.isPending,
+              open: confirmOthers,
+              onOpenChange: setConfirmOthers,
+              onConfirm: () => revokeOthers.mutate(),
+            }
+          : null
+      }
+    />
   );
 }
 
@@ -271,103 +348,36 @@ function OtherMemberSessionSettings({ target }: { target: MemberTarget }) {
 
   const rows = sessions.data ?? [];
   return (
-    <Stack gap="sm">
-      <RecordList
-        aria-label={`${target.name}'s sessions`}
-        state={listState(
-          sessions,
-          `${target.name}'s sessions could not be loaded`,
-        )}
-        columns={[
-          { id: "active", label: "Last active" },
-          { id: "signed-in", label: "Signed in" },
-          { id: "expires", label: "Expires" },
-        ]}
-        empty={`No active sessions for ${target.name}.`}
-      >
-        {rows.map((session) => {
-          const client = describeSessionClient(session.userAgent);
-          const Icon = CLIENT_ICONS[client.kind];
-          return (
-            <RecordRow
-              key={session.id}
-              clip={false}
-              leading={<Icon aria-hidden className="size-4" />}
-              primary={
-                <span
-                  className="truncate font-medium"
-                  title={session.userAgent ?? undefined}
-                >
-                  {client.label}
-                </span>
-              }
-              secondary={
-                <span className="min-w-0 font-mono break-all tabular-nums">
-                  {compactIpAddress(session.ipAddress) ?? "No IP recorded"}
-                </span>
-              }
-              facts={[
-                {
-                  id: "active",
-                  label: "Last active",
-                  value: <DateDisplay timestamp={session.updatedAt} />,
-                },
-                {
-                  id: "signed-in",
-                  label: "Signed in",
-                  value: <DateDisplay timestamp={session.createdAt} />,
-                },
-                {
-                  id: "expires",
-                  label: "Expires",
-                  value: <DateDisplay timestamp={session.expiresAt} />,
-                },
-              ]}
-              actions={
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={
-                    revoke.isPending &&
-                    revoke.variables?.sessionId === session.id
-                  }
-                  onClick={() =>
-                    revoke.mutate({
-                      member: target.shortcode,
-                      sessionId: session.id,
-                    })
-                  }
-                >
-                  Revoke
-                </Button>
-              }
-            />
-          );
-        })}
-      </RecordList>
-      {rows.length > 1 ? (
-        <div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setConfirmAll(true)}
-          >
-            Sign out all sessions
-          </Button>
-        </div>
-      ) : null}
-      <ConfirmDialog
-        irreversible
-        title={`Sign ${target.name} out of ${rows.length} sessions?`}
-        description={`Every browser and app signed in as ${target.name} will be signed out and must sign in again. Connected apps and API keys are not affected.`}
-        action="Sign out all"
-        pendingAction="Signing out…"
-        pending={revokeAll.isPending}
-        open={confirmAll}
-        onOpenChange={setConfirmAll}
-        onConfirm={() => revokeAll.mutate({ member: target.shortcode })}
-      />
-    </Stack>
+    <SessionList
+      sessions={sessions}
+      rows={rows}
+      ariaLabel={`${target.name}'s sessions`}
+      errorTitle={`${target.name}'s sessions could not be loaded`}
+      empty={`No active sessions for ${target.name}.`}
+      isRevoking={(session) =>
+        revoke.isPending && revoke.variables?.sessionId === session.id
+      }
+      onRevoke={(session) =>
+        revoke.mutate({
+          member: target.shortcode,
+          sessionId: session.id,
+        })
+      }
+      bulkAction={
+        rows.length > 1
+          ? {
+              label: "Sign out all sessions",
+              dialogTitle: `Sign ${target.name} out of ${rows.length} sessions?`,
+              dialogDescription: `Every browser and app signed in as ${target.name} will be signed out and must sign in again. Connected apps and API keys are not affected.`,
+              confirmLabel: "Sign out all",
+              pending: revokeAll.isPending,
+              open: confirmAll,
+              onOpenChange: setConfirmAll,
+              onConfirm: () => revokeAll.mutate({ member: target.shortcode }),
+            }
+          : null
+      }
+    />
   );
 }
 
@@ -707,7 +717,7 @@ export function NewApiKeyAction({
 }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
-  const isOther = Boolean(target && !target.isSelf);
+  const otherTarget = target && !target.isSelf ? target : undefined;
   const createSelf = useMutation({
     mutationFn: () =>
       unwrapAuth(
@@ -723,9 +733,9 @@ export function NewApiKeyAction({
       onSuccess: () => onCreated(),
     }),
   );
-  const secret = isOther ? createOther.data?.key : createSelf.data?.key;
-  const isPending = isOther ? createOther.isPending : createSelf.isPending;
-  const error = isOther ? createOther.error : createSelf.error;
+  const secret = otherTarget ? createOther.data?.key : createSelf.data?.key;
+  const isPending = otherTarget ? createOther.isPending : createSelf.isPending;
+  const error = otherTarget ? createOther.error : createSelf.error;
   const formId = target
     ? `create-api-key-form-${target.shortcode}`
     : "create-api-key-form";
@@ -751,8 +761,8 @@ export function NewApiKeyAction({
         onOpenChange={close}
         trigger={trigger}
         title={
-          isOther && target
-            ? `Copy ${target.name}'s new key`
+          otherTarget
+            ? `Copy ${otherTarget.name}'s new key`
             : "Copy your new key"
         }
         description="This is the only time the full key is shown. Store it somewhere safe."
@@ -782,11 +792,11 @@ export function NewApiKeyAction({
       onOpenChange={close}
       trigger={trigger}
       title={
-        isOther && target ? `New API key for ${target.name}` : "New API key"
+        otherTarget ? `New API key for ${otherTarget.name}` : "New API key"
       }
       description={
-        isOther && target
-          ? `The key acts as ${target.name} and does not expire.`
+        otherTarget
+          ? `The key acts as ${otherTarget.name} and does not expire.`
           : "The key acts as you and does not expire."
       }
       error={error ? getErrorMessage(error) : undefined}
@@ -802,10 +812,12 @@ export function NewApiKeyAction({
         id={formId}
         onSubmit={(event) => {
           event.preventDefault();
-          if (isOther && target) {
+          const trimmed = name.trim();
+          if (!trimmed || isPending) return;
+          if (otherTarget) {
             createOther.mutate({
-              member: target.shortcode,
-              name: name.trim(),
+              member: otherTarget.shortcode,
+              name: trimmed,
             });
           } else {
             createSelf.mutate();

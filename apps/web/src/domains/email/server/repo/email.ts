@@ -55,6 +55,7 @@ import {
   parseEmailImportOutcomeDetail,
 } from "~/domains/email/server/repo/import-outcome";
 import { vendorSearchTerms } from "~/domains/purchase-import/server/repo/gmail/vendor-identity";
+import { purchaseOwnerMatchesPartySql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import { loadShopOrdersByEmailIds } from "~/domains/shop/server/repo/shop-order-emails";
 import {
   emailRepositoryReadSchema,
@@ -95,6 +96,57 @@ type EmailRow = typeof emailTable.$inferSelect;
  * Purchase. The Purchases' lines and other mail are declared derived
  * relations (`email.expenses`, `email.products`, `email.samePurchaseEmails`).
  */
+export async function readEmailAssociationsForOwnedEmail(
+  db: Database | DrizzleTransaction,
+  selectedEmail: EmailRow,
+  actor: ActorContext,
+) {
+  const client = unwrapDb(db);
+  const owned = and(
+    eq(ledgerParty.id, emailTable.ledgerPartyId),
+    eq(ledgerParty.userId, actor.userId),
+    notDeleted(ledgerParty),
+  );
+  const purchases = await readEmailPurchaseAssociations(
+    db,
+    parseEntityId("email", selectedEmail.id),
+  );
+  const emailFields = {
+    shortcode: emailTable.shortcode,
+    subject: emailTable.subject,
+    sender: emailTable.sender,
+    receivedAt: emailTable.receivedAt,
+  };
+  const otherOwnedEmails = and(
+    notDeleted(emailTable),
+    ne(emailTable.id, selectedEmail.id),
+  );
+  const threadEmails = selectedEmail.threadId
+    ? await client
+        .select(emailFields)
+        .from(emailTable)
+        .innerJoin(ledgerParty, owned)
+        .where(
+          and(
+            otherOwnedEmails,
+            eq(emailTable.ledgerPartyId, selectedEmail.ledgerPartyId),
+            eq(emailTable.provider, selectedEmail.provider),
+            eq(emailTable.mailboxId, selectedEmail.mailboxId),
+            eq(emailTable.threadId, selectedEmail.threadId),
+          ),
+        )
+        .orderBy(desc(emailTable.receivedAt), emailTable.id)
+    : [];
+  return {
+    financialAssociations: await readEmailFinancialAssociations(
+      db,
+      parseEntityId("email", selectedEmail.id),
+    ),
+    purchases,
+    threadEmails,
+  };
+}
+
 export async function readEmailAssociations(
   db: Database | DrizzleTransaction,
   code: string,
@@ -114,44 +166,7 @@ export async function readEmailAssociations(
     .where(and(eq(emailTable.id, id), notDeleted(emailTable)))
     .limit(1);
   if (!selected) throw new Error("Email was not found for this member.");
-  const purchases = await readEmailPurchaseAssociations(
-    db,
-    parseEntityId("email", selected.email.id),
-  );
-  const emailFields = {
-    shortcode: emailTable.shortcode,
-    subject: emailTable.subject,
-    sender: emailTable.sender,
-    receivedAt: emailTable.receivedAt,
-  };
-  const otherOwnedEmails = and(
-    notDeleted(emailTable),
-    ne(emailTable.id, selected.email.id),
-  );
-  const threadEmails = selected.email.threadId
-    ? await client
-        .select(emailFields)
-        .from(emailTable)
-        .innerJoin(ledgerParty, owned)
-        .where(
-          and(
-            otherOwnedEmails,
-            eq(emailTable.ledgerPartyId, selected.email.ledgerPartyId),
-            eq(emailTable.provider, selected.email.provider),
-            eq(emailTable.mailboxId, selected.email.mailboxId),
-            eq(emailTable.threadId, selected.email.threadId),
-          ),
-        )
-        .orderBy(desc(emailTable.receivedAt), emailTable.id)
-    : [];
-  return {
-    financialAssociations: await readEmailFinancialAssociations(
-      db,
-      parseEntityId("email", selected.email.id),
-    ),
-    purchases,
-    threadEmails,
-  };
+  return readEmailAssociationsForOwnedEmail(db, selected.email, actor);
 }
 
 /** An accepted Purchase source or accepted link names this Email. */
@@ -699,8 +714,11 @@ export const emailScaffold = listScaffold("email", emailTable, {
         JOIN "Purchase" p ON p.id = epl."purchaseId" AND ${notDeleted("p")}
         LEFT JOIN "VendorAccount" va ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
         WHERE ${eligible}
-          AND (coalesce(p."purchaserOverrideId", va."ledgerPartyId") IS NULL
-            OR coalesce(p."purchaserOverrideId", va."ledgerPartyId") = ${emailTable.ledgerPartyId})
+          AND ${purchaseOwnerMatchesPartySql({
+            purchaserOverrideId: sql`p."purchaserOverrideId"`,
+            accountPartyId: sql`va."ledgerPartyId"`,
+            partyId: sql`${emailTable.ledgerPartyId}`,
+          })}
       )
       SELECT membership."owner", membership.vendor, stages.stage FROM membership
       JOIN ${emailTable} ON ${emailTable.id} = membership."owner"
@@ -715,8 +733,11 @@ export const emailScaffold = listScaffold("email", emailTable, {
           WHERE epl."emailId" = ${emailTable.id}
             AND p."vendorId" = membership.vendor
             AND epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
-            AND (coalesce(p."purchaserOverrideId", va."ledgerPartyId") IS NULL
-              OR coalesce(p."purchaserOverrideId", va."ledgerPartyId") = ${emailTable.ledgerPartyId})
+            AND ${purchaseOwnerMatchesPartySql({
+              purchaserOverrideId: sql`p."purchaserOverrideId"`,
+              accountPartyId: sql`va."ledgerPartyId"`,
+              partyId: sql`${emailTable.ledgerPartyId}`,
+            })}
         ))
       ) stages(stage, included)
       WHERE stages.included ${requestedVendors ? sql`AND membership.vendor = ANY(${uuidArrayParam(requestedVendors)})` : sql``}

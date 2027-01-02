@@ -62,7 +62,7 @@ function point(value: CompactNutrientEstimate, unit: string) {
   const notes = [];
   if (typeof value === "object") {
     if (value.partial) notes.push("Known subtotal");
-    if (value.alternativesTotal != null)
+    if (value.alternativesCovered != null && value.alternativesTotal != null)
       notes.push(
         `${value.alternativesCovered} of ${value.alternativesTotal} alternatives`,
       );

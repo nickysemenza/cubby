@@ -3,6 +3,8 @@ import type {
   ProjectReportTrade,
 } from "@cubby/schemas/project-report";
 
+import { plainDateDaysBetween } from "~/lib/household-date";
+
 /** Beyond this many columns a month grid stops being readable. */
 const MONTH_COLUMNS = 14;
 const MONTH_NAMES = [
@@ -105,9 +107,6 @@ export const bucketSums = (
     ),
   );
 
-const dayNumber = (value: string) =>
-  Date.parse(`${value}T00:00:00Z`) / 86_400_000;
-
 /** Where a day falls on the axis, 0 to 100. Every column is equally wide. */
 export function axisPosition(
   buckets: readonly ReportBucket[],
@@ -118,10 +117,13 @@ export function axisPosition(
   const at = buckets.findIndex(({ end }) => day.slice(0, 7) < end);
   const bucket = buckets[at];
   if (!bucket) return 100;
-  const start = dayNumber(`${bucket.start}-01`);
-  const end = dayNumber(`${bucket.end}-01`);
+  const start = `${bucket.start}-01`;
+  const end = `${bucket.end}-01`;
   return (
-    ((at + (dayNumber(day) - start) / (end - start)) / buckets.length) * 100
+    ((at +
+      plainDateDaysBetween(start, day) / plainDateDaysBetween(start, end)) /
+      buckets.length) *
+    100
   );
 }
 

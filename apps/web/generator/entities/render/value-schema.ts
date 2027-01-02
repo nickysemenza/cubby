@@ -91,8 +91,6 @@ const textNode = (
   schema: JsonSchema,
   entityForPrefix: EntityForPrefix,
 ): NodeJSON => {
-  // Carried untouched and never shown (`.meta({ opaque: true })`): a claim's identity key.
-  if (schema.opaque === true) return { text: { format: "opaque" } };
   const pattern = schema.pattern ?? "";
   if (pattern === CALENDAR_DAY) return { text: { format: "date" } };
   const entity = entityForPrefix(SHORTCODE_PREFIX.exec(pattern)?.[1] ?? "");

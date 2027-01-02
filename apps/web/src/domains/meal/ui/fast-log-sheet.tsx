@@ -664,7 +664,6 @@ function FastLogSheetContent({
           </div>
         </fieldset>
 
-        {/* Fast-log mode switcher */}
         <fieldset
           aria-label="Logging method"
           className="flex min-w-0 flex-wrap gap-1 rounded-control border border-border bg-well p-1"
@@ -691,7 +690,6 @@ function FastLogSheetContent({
           })}
         </fieldset>
 
-        {/* Mode panel body */}
         <div hidden={mode !== "recent"}>
           <RecentAndSearchPanel
             recentFoods={recentFoodsQuery.data}
@@ -734,43 +732,23 @@ function FastLogSheetContent({
                             (draft.sourceKind === "manual"
                               ? null
                               : draft.amount);
-                          const evidence = draft.evidence;
-                          const repeated =
-                            evidence &&
-                            (draft.amount?.value !== nextAmount?.value ||
-                              draft.amount?.unit !== nextAmount?.unit)
-                              ? evidence.name ||
-                                evidence.estimate ||
-                                evidence.fdcId
-                                ? {
-                                    name: evidence.name,
-                                    estimate: evidence.estimate,
-                                    fdcId: evidence.fdcId,
-                                  }
-                                : undefined
-                              : evidence;
+                          const sameAmount =
+                            draft.amount?.value === nextAmount?.value &&
+                            draft.amount?.unit === nextAmount?.unit;
+                          const repeated = repeatFoodEvidence(
+                            draft.evidence,
+                            sameAmount,
+                          );
                           if (draft.sourceKind === "manual") {
-                            const scale =
-                              amount &&
-                              draft.amount &&
-                              amount.unit === draft.amount.unit
-                                ? amount.value / draft.amount.value
-                                : 1;
-                            return {
-                              ...draft,
-                              portionDescription:
-                                draft.amount?.value === amount?.value &&
-                                draft.amount?.unit === amount?.unit
-                                  ? draft.portionDescription
-                                  : undefined,
-                              evidence: repeated,
+                            return repeatManualDraft(
+                              {
+                                ...draft,
+                                evidence: repeated,
+                                ledgerPartyId: eaterId,
+                              },
+                              draft.amount,
                               amount,
-                              ledgerPartyId: eaterId,
-                              nutrients: scaleFoodNutrients(
-                                draft.nutrients,
-                                scale,
-                              ),
-                            };
+                            );
                           }
                           return {
                             ...draft,
@@ -796,26 +774,24 @@ function FastLogSheetContent({
             onRepeatManual={(item, source, amounts) =>
               saveForSelectedEaters((eaterId) => {
                 const amount = amounts.get(eaterId) ?? null;
-                const scale =
-                  amount && item.amount && amount.unit === item.amount.unit
-                    ? amount.value / item.amount.value
-                    : 1;
                 const sameAmount =
                   amount?.value === item.amount?.value &&
                   amount?.unit === item.amount?.unit;
-                return {
-                  sourceKind: "manual",
-                  ledgerPartyId: eaterId,
-                  name: item.name,
-                  fdcId: source.fdcId,
-                  portionDescription: sameAmount
-                    ? source.portionDescription
-                    : undefined,
+                return repeatManualDraft(
+                  {
+                    sourceKind: "manual",
+                    ledgerPartyId: eaterId,
+                    name: item.name,
+                    fdcId: source.fdcId,
+                    portionDescription: source.portionDescription,
+                    amount,
+                    nutrients: source.nutrients,
+                    evidence: repeatFoodEvidence(item.evidence, sameAmount),
+                    isEstimate: item.isEstimate,
+                  },
+                  item.amount,
                   amount,
-                  nutrients: scaleFoodNutrients(source.nutrients, scale),
-                  evidence: repeatFoodEvidence(item.evidence, sameAmount),
-                  isEstimate: item.isEstimate,
-                };
+                );
               }, item.name)
             }
             onPickProduct={(productId, productName, amountsByEater, repeat) =>
@@ -926,8 +902,6 @@ function FastLogSheetContent({
   );
 }
 
-// ── Shared helpers ───────────────────────────────────────────────────────────
-
 function buildNutrientsFromDraft(draft: ParsedFoodDraft): MealFoodNutrients {
   const out: MealFoodNutrients = {};
   const assign = (
@@ -959,6 +933,32 @@ function isLoggableDraft(draft: ParsedFoodDraft): boolean {
     (draft.amount == null ||
       (Number.isFinite(draft.amount.value) && draft.amount.value > 0))
   );
+}
+
+function repeatManualDraft<
+  Draft extends {
+    amount: MealFoodAmount | null;
+    portionDescription?: string | null;
+    nutrients: Parameters<typeof scaleFoodNutrients>[0];
+  },
+>(
+  draft: Draft,
+  previousAmount: MealFoodAmount | null | undefined,
+  amount: MealFoodAmount | null,
+): Draft {
+  const sameAmount =
+    previousAmount?.value === amount?.value &&
+    previousAmount?.unit === amount?.unit;
+  const scale =
+    amount && previousAmount && amount.unit === previousAmount.unit
+      ? amount.value / previousAmount.value
+      : 1;
+  return {
+    ...draft,
+    portionDescription: sameAmount ? draft.portionDescription : undefined,
+    amount,
+    nutrients: scaleFoodNutrients(draft.nutrients, scale),
+  };
 }
 
 function scaleUsdaFood(
@@ -1079,8 +1079,6 @@ function LiveBudgetImpactStrip({
     </Panel>
   );
 }
-
-// ── 1. Recent, Frequent & Catalog Search ─────────────────────────────────────
 
 function CatalogFoodAmounts({
   food,
@@ -1547,7 +1545,6 @@ function RecentAndSearchPanel({
         onPickRecipe={(recipe) => onPickRecipe(recipe.recipeId, recipe.name)}
       />
 
-      {/* Frequent / Recent 1-tap list */}
       <Stack gap="sm">
         <Row align="center" justify="between" gap="sm" wrap>
           <Row align="center" gap="xs">
@@ -1797,8 +1794,6 @@ function ManualRepeatAmounts({
   );
 }
 
-// ── 2. Quick Calories & Macros ───────────────────────────────────────────────
-
 const blankDraft = (
   id: string,
   amount: ParsedFoodDraft["amount"] = null,
@@ -1934,8 +1929,6 @@ function QuickMacrosPanel({
     </form>
   );
 }
-
-// ── 3. Barcode-to-log ────────────────────────────────────────────────────────
 
 function BarcodeLogPanel({
   targetBudgets,
@@ -2278,8 +2271,6 @@ function BarcodeLogPanel({
   );
 }
 
-// ── 4. Photo Estimate with Correction ────────────────────────────────────────
-
 async function mealJpeg(file: File) {
   const image = await createImageBitmap(file);
   try {
@@ -2397,6 +2388,13 @@ function PhotoEstimatePanel({
         ? drafts
         : drafts.map((draft) => ({
             ...draft,
+            amount: draft.amount
+              ? {
+                  ...draft.amount,
+                  value:
+                    Math.round(draft.amount.value * portionScale * 100) / 100,
+                }
+              : null,
             kcal: scaleNumericText(draft.kcal, portionScale),
             protein: scaleNumericText(draft.protein, portionScale),
             carbs: scaleNumericText(draft.carbs, portionScale),
@@ -2512,8 +2510,6 @@ function PhotoEstimatePanel({
     </Stack>
   );
 }
-
-// ── 5. Voice / Natural-Text Estimate with Correction ─────────────────────────
 
 function VoiceEstimatePanel({
   targetBudgets,
@@ -2712,8 +2708,6 @@ function VoiceEstimatePanel({
   );
 }
 
-// ── Shared editable draft rows (used by Photo & Voice correction) ────────────
-
 function scaleNumericText(text: string, scale: number): string {
   const trimmed = text.trim();
   const n = Number(trimmed);
@@ -2722,12 +2716,10 @@ function scaleNumericText(text: string, scale: number): string {
 }
 
 function sumDraftDelta(drafts: readonly ParsedFoodDraft[]): BudgetDelta | null {
-  const deltas = drafts
-    .filter((draft) => draft.name.trim() !== "")
-    .map((draft) => {
-      const { kcal = null, protein = null } = buildNutrientsFromDraft(draft);
-      return pointDelta(kcal, protein, draft.isEstimate);
-    });
+  const deltas = drafts.map((draft) => {
+    const { kcal = null, protein = null } = buildNutrientsFromDraft(draft);
+    return pointDelta(kcal, protein, draft.isEstimate);
+  });
   if (deltas.length === 0) return null;
   return {
     kcal: aggregateEstimates(deltas.map((delta) => delta.kcal)),
@@ -2817,8 +2809,6 @@ function DraftEstimateEditorList({
     </Stack>
   );
 }
-
-// ── 6. Leftovers & Open Batches ──────────────────────────────────────────────
 
 function LeftoversQuickPanel({
   date,

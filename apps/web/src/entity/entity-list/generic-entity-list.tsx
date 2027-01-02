@@ -1,4 +1,3 @@
-import { scoredEntities } from "@cubby/schemas/data-quality";
 import {
   compileFilterCodec,
   sortToParam,
@@ -27,7 +26,8 @@ import {
   entityListHiddenColumns,
 } from "~/entity/display/entity-display";
 import { entities, entityLabel } from "~/entity/entities";
-import type { StandardEntity } from "~/entity/entity-contracts";
+import { isGeneratedBrowserCrudEntity } from "~/entity/entity-contracts";
+import { isScored } from "~/entity/entity-detail/record-quality";
 import { useRememberRecordSequence } from "~/entity/entity-detail/record-sequence";
 import { entityListFor } from "~/entity/entity-list";
 import { listPagePresentation } from "~/entity/entity-list-query";
@@ -41,7 +41,6 @@ import { ListTotalSummary } from "~/entity/entity-list/list-total-summary";
 import { FieldInspectorProvider } from "~/entity/fields/explanation/field-inspector-context";
 import { useListFieldInspector } from "~/entity/fields/explanation/use-list-field-inspector";
 import { getEntityFilters } from "~/entity/filter-manifest";
-import { generatedBrowserCrudEntities } from "~/entity/generated/entity-routes.gen";
 import {
   type TimelineEntity,
   timelineEntities,
@@ -169,11 +168,6 @@ const isTimelineEntity = (
 ): entity is TimelineEntity =>
   timelineEntities.some((candidate) => candidate === entity);
 
-const isStandardEntity = (
-  entity: BrowserRoutedEntity,
-): entity is StandardEntity =>
-  generatedBrowserCrudEntities.some((candidate) => candidate === entity);
-
 function useListColumns(
   entity: BrowserRoutedEntity,
   parts: EntityListOverrideResult<BaseListRow, object>,
@@ -188,7 +182,7 @@ function useListColumns(
   const identity = useMemo(
     () =>
       identityListConfig(queryClient, entity, {
-        generatedCrud: isStandardEntity(entity),
+        generatedCrud: isGeneratedBrowserCrudEntity(entity),
         flatRows: !parts.tree && !nested,
       }),
     [entity, parts.tree, nested, queryClient],
@@ -275,9 +269,6 @@ export interface GenericEntityListProps {
   readProjection?: ListReadProjection;
 }
 
-const scoredEntitySet = new Set<string>(scoredEntities);
-const isScoredEntity = (entity: string) => scoredEntitySet.has(entity);
-
 /**
  * Standard columns a named-column embed shows only when it names them. A
  * scored entity's Quality column is on by default instead (unless its
@@ -338,7 +329,7 @@ export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
     [declared, visibleColumns],
   );
   const qualityByDefault =
-    isScoredEntity(entity) &&
+    isScored(entity) &&
     !entityMetadata(queryClient, entity).fields.fields.some(
       (field) =>
         (field.display.columnId ?? field.key) === "dataQuality" &&

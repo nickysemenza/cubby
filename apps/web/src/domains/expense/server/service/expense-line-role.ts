@@ -1,4 +1,3 @@
-import type { ActorContext } from "@cubby/schemas/context";
 import type { ExpenseLineKind } from "@cubby/schemas/expense-line-kind";
 import { expenseLineKindValues } from "@cubby/schemas/expense-line-kind";
 
@@ -16,7 +15,6 @@ import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import { PURCHASE_IMPORT_EXPENSE_LINE_ROLE_FEATURE } from "~/server/ai/policy/features";
 import { expenseLineRoleRules } from "~/server/ai/policy/prompts/purchase-lines";
 import type { AiRunContext } from "~/server/ai/usage";
-import type { Database } from "~/server/db";
 
 const roleChoices = expenseLineKindValues.filter(
   (lineKind): lineKind is Exclude<ExpenseLineKind, "unclassified"> =>
@@ -31,38 +29,23 @@ function acceptExpenseLineRole(result: DecisionChoiceResult): ExpenseLineKind {
   return roleChoices[result.selectedIndex] ?? "unclassified";
 }
 
-type RoleEvidence = ExpenseLineRoleEvidence;
-
-/**
- * Ask the existing Expense line-role Decision before a business transaction.
- * The Run is committed first so every usage row refers to durable ownership.
- */
-async function classifyExpenseLineRole(
-  db: Database,
-  actor: ActorContext,
-  evidence: RoleEvidence,
-  port?: DecisionPort,
-): Promise<ExpenseLineKind> {
-  return decideExpenseLineRole(
-    evidence,
-    {
-      db,
-      ...aiCallOwner(actor),
-      operation: "expense.create.line-role",
-    },
-    port,
-  );
-}
-
 /** The classifier Expense writes take; `port` replaces only the decision provider. */
 export const expenseLineRoleClassifier =
   (port?: DecisionPort): ExpenseLineRoleClassifier =>
   (db, actor, evidence) =>
-    classifyExpenseLineRole(db, actor, evidence, port);
+    decideExpenseLineRole(
+      evidence,
+      {
+        db,
+        ...aiCallOwner(actor),
+        operation: "expense.create.line-role",
+      },
+      port,
+    );
 
 /** Shared call seam lets tests replace only the decision provider. */
 export async function decideExpenseLineRole(
-  evidence: RoleEvidence,
+  evidence: ExpenseLineRoleEvidence,
   usage: AiRunContext,
   port?: DecisionPort,
 ): Promise<ExpenseLineKind> {
@@ -71,8 +54,12 @@ export async function decideExpenseLineRole(
     amount: evidence.cost,
     notes: evidence.notes,
   });
-  const rules = expenseLineRoleRules;
-  const prompt = { subject, rules, choices: roleChoices, allowNone: true };
+  const prompt = {
+    subject,
+    rules: expenseLineRoleRules,
+    choices: roleChoices,
+    allowNone: true,
+  };
   if (!decisionChoiceFitsContext(prompt)) {
     throw new Error(
       "Expense receipt-role evidence exceeds the decision context bound.",

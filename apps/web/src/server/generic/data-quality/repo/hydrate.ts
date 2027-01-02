@@ -323,8 +323,7 @@ const breakdownOf = async (
     loadOptionalRunBlankContexts(db, entity, [id]),
   ]);
   if (!row) throw new Error("Quality evaluation was not loaded");
-  const options =
-    entity === "run" ? runBlankRowOptions(runContexts.get(id)) : undefined;
+  const options = runBlankRowOptions(runContexts.get(id));
   const evaluation = evaluateRow(entity, row, options);
   const expected = checksOf(entity).filter((check) => isExpected(row, check));
   return buildQualityBreakdown(
@@ -938,30 +937,17 @@ const hydrateStoredQualityRows = async <E extends ScoredEntity>(
   );
   const optionsById = new Map<string, EvaluateRowOptions>();
   for (const row of probe.owners) {
-    if (entity === "run") {
-      const opts = runBlankRowOptions(runContexts.get(row.id));
-      if (opts) {
-        optionsById.set(
-          row.id,
-          row.hasSnapshot === false
-            ? {
-                ...opts,
-                scoring: {
-                  unscoredBlankReason:
-                    opts.scoring?.unscoredBlankReason ?? "not_checked",
-                },
-              }
-            : opts,
-        );
-      } else if (row.hasSnapshot === false) {
-        optionsById.set(row.id, {
-          scoring: { unscoredBlankReason: "not_checked" },
-        });
-      }
-    } else if (row.hasSnapshot === false) {
+    const opts = runBlankRowOptions(runContexts.get(row.id));
+    if (row.hasSnapshot === false) {
       optionsById.set(row.id, {
-        scoring: { unscoredBlankReason: "not_checked" },
+        ...opts,
+        scoring: {
+          unscoredBlankReason:
+            opts?.scoring?.unscoredBlankReason ?? "not_checked",
+        },
       });
+    } else if (opts) {
+      optionsById.set(row.id, opts);
     }
   }
   const evaluatedByTarget = new Map<ScoredEntity, Map<string, Evaluated>>();

@@ -1,8 +1,4 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import {
-  backgroundTaskMessageSchema,
-  type BackgroundTaskMessage,
-} from "@cubby/schemas/queue-messages";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { sql } from "drizzle-orm";
 
@@ -25,18 +21,13 @@ export {
 
 /** Direct v4 BACKGROUND_QUEUE capture and deterministic drain for tests (ADR 0036). */
 export function captureBackgroundQueue() {
-  const messages: (BackgroundTaskMessage | BackgroundJobMessage)[] = [];
+  const messages: BackgroundJobMessage[] = [];
   const fieldFills: Extract<BackgroundJobMessage, { kind: "field_fill" }>[] =
     [];
   const freshness = new DatabaseFreshnessFake();
   const enqueueOne = (body: unknown) => {
     const v4 = parseBackgroundJobMessage(body);
-    if (v4) {
-      messages.push(v4);
-      return;
-    }
-    const legacy = backgroundTaskMessageSchema.safeParse(body);
-    if (legacy.success) messages.push(legacy.data);
+    if (v4) messages.push(v4);
   };
   setCfEnv(
     fromPartial<Env>({

@@ -140,6 +140,10 @@ export function DailyNutrition(props: Parameters<typeof Diary>[0]) {
     </Tabs>
   );
 }
+function nextTransitionInterval(next: Date | null | undefined) {
+  return next ? Math.max(1000, next.getTime() - Date.now() + 250) : false;
+}
+
 function Diary({
   date,
   initialToday,
@@ -165,10 +169,8 @@ function Diary({
   const nutritionQuery = useQuery({
     ...meal.getNutrition.queryOptions({ date: selectedDate }),
     refetchOnReconnect: "always",
-    refetchInterval: ({ state }) => {
-      const next = state.data?.nextTransitionAt;
-      return next ? Math.max(1000, next.getTime() - Date.now() + 250) : false;
-    },
+    refetchInterval: ({ state }) =>
+      nextTransitionInterval(state.data?.nextTransitionAt),
   });
   const partyOptions = useEntityOptions("ledgerParty", { include: ["kind"] });
 
@@ -222,10 +224,8 @@ function Diary({
     queries: householdMembers.map(({ id }) => ({
       ...diary.week.queryOptions({ ledgerPartyId: id, from: weekStart }),
       refetchOnReconnect: "always" as const,
-      refetchInterval: ({ state }: { state: { data?: DiaryWeekOut } }) => {
-        const next = state.data?.nextTransitionAt;
-        return next ? Math.max(1000, next.getTime() - Date.now() + 250) : false;
-      },
+      refetchInterval: ({ state }: { state: { data?: DiaryWeekOut } }) =>
+        nextTransitionInterval(state.data?.nextTransitionAt),
     })),
     combine: (results) =>
       results.map(({ data, isError }) => ({ data, isError })),
@@ -656,7 +656,6 @@ function Diary({
         </section>
       )}
 
-      {/* Overlays */}
       <FastLogSheet
         open={fastLog != null}
         date={selectedDate}

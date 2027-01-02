@@ -7,9 +7,7 @@ extension Color {
     init?(calendarHex hex: String) {
         let digits = hex.hasPrefix("#") ? hex.dropFirst() : hex[...]
         guard digits.utf8.count == 6, let rgb = UInt32(digits, radix: 16) else { return nil }
-        self.init(
-            .sRGB, red: Double((rgb >> 16) & 255) / 255, green: Double((rgb >> 8) & 255) / 255,
-            blue: Double(rgb & 255) / 255)
+        self.init(hex: rgb)
     }
 }
 

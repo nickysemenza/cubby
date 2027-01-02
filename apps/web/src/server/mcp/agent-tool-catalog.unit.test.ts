@@ -242,7 +242,7 @@ describe("agent tool catalog", () => {
     ).toBe(false);
   });
 
-  it("offers a repair Run exactly four writes, and never to a script", () => {
+  it("offers a repair Run exactly five writes, and never to a script", () => {
     const write = purchaseAgentToolCatalog("purchase_repair").find(
       ({ name }) => name === "run",
     );

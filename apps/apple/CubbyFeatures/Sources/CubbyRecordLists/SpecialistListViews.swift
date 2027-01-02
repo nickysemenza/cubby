@@ -56,7 +56,7 @@ package struct ProductCatalogListSlotView: View {
     @Environment(AppModel.self) private var appModel
     @State private var selectedCategory: CatalogHomeNode?
 
-    private static let categorySentinels: Set<String> = [
+    package static let categorySentinels: Set<String> = [
         "__any__", "__none__", "__exact__", "__subtree__",
     ]
 
@@ -81,12 +81,16 @@ package struct ProductCatalogListSlotView: View {
         return next
     }
 
-    private var filterSingleCategoryID: String? {
-        let included = (filters["categoryFilter"] ?? []).filter { !Self.categorySentinels.contains($0) }
+    package static func singleCategoryID(from filters: EntityFilterState) -> String? {
+        let included = (filters["categoryFilter"] ?? []).filter { !categorySentinels.contains($0) }
         let excluded = filters["categoryExclude"] ?? []
         let presence = filters["categoryPresenceFilter"] ?? []
         guard included.count == 1, excluded.isEmpty, presence.isEmpty else { return nil }
         return included.first
+    }
+
+    private var filterSingleCategoryID: String? {
+        Self.singleCategoryID(from: filters)
     }
 
     private var activeCategoryID: String? {

@@ -6,7 +6,6 @@ import type {
 import type { Database } from "~/server/db/database";
 import {
   countFailedDerivedJobs,
-  DRAIN_LAG_ERROR_MS,
   evaluateFreshnessHealth,
   evaluateSweepFreshnessHealth,
   formatWait,
@@ -83,7 +82,6 @@ export async function readDerivedRecomputeStatus(
         evaluateFreshnessHealth({
           oldestAgeMs: row.oldestAgeMs,
           lane: pendingTableFreshnessLane(row.table),
-          errorMs: DRAIN_LAG_ERROR_MS,
         }),
       );
     }

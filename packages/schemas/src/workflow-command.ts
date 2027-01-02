@@ -62,6 +62,71 @@ export const workflowCommandRequest = z.object({
 });
 export type WorkflowCommandRequest = z.infer<typeof workflowCommandRequest>;
 
+const FORBIDDEN_PATH_SEGMENTS = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
+const ARRAY_INDEX_SEGMENT = /^(?:0|[1-9]\d*)$/u;
+
+function parseArrayIndex(segment: string, key: string): number {
+  if (!ARRAY_INDEX_SEGMENT.test(segment)) {
+    throw new Error(`Invalid command operand path: ${key}`);
+  }
+  const index = Number(segment);
+  if (!Number.isSafeInteger(index)) {
+    throw new Error(`Invalid command operand path: ${key}`);
+  }
+  return index;
+}
+
+function assertSafeObjectSegment(segment: string, key: string): void {
+  if (!segment || FORBIDDEN_PATH_SEGMENTS.has(segment)) {
+    throw new Error(`Invalid command operand path: ${key}`);
+  }
+}
+
+type JsonValue = z.infer<ReturnType<typeof z.json>>;
+
+function stepOperandCursor(
+  cursor: JsonValue,
+  segment: string,
+  key: string,
+): JsonValue {
+  if (cursor === null || typeof cursor !== "object") {
+    throw new Error(`Invalid command operand path: ${key}`);
+  }
+  if (Array.isArray(cursor)) {
+    const index = parseArrayIndex(segment, key);
+    if (index >= cursor.length) {
+      throw new Error(`Invalid command operand path: ${key}`);
+    }
+    return cursor[index]!;
+  }
+  assertSafeObjectSegment(segment, key);
+  if (!Object.hasOwn(cursor, segment)) {
+    throw new Error(`Invalid command operand path: ${key}`);
+  }
+  return cursor[segment]!;
+}
+
+function assignOperandValue(
+  cursor: JsonValue,
+  segment: string,
+  operand: string | number | boolean,
+  key: string,
+): void {
+  if (cursor === null || typeof cursor !== "object") {
+    throw new Error(`Invalid command operand path: ${key}`);
+  }
+  if (Array.isArray(cursor)) {
+    cursor[parseArrayIndex(segment, key)] = operand;
+    return;
+  }
+  assertSafeObjectSegment(segment, key);
+  cursor[segment] = operand;
+}
+
 /** Apply only declared form operands; evidence, approvals and fingerprints remain untouched. */
 export function workflowCommandBody(
   request: WorkflowCommandRequest,
@@ -73,20 +138,12 @@ export function workflowCommandBody(
     .parse(structuredClone(request.body));
   for (const [key, value] of Object.entries(values)) {
     const path = (request.bindings?.[key] ?? key).split(".");
-    let cursor: z.infer<ReturnType<typeof z.json>> = body;
+    let cursor: JsonValue = body;
     for (const segment of path.slice(0, -1)) {
-      if (cursor === null || typeof cursor !== "object")
-        throw new Error(`Invalid command operand path: ${key}`);
-      cursor = Array.isArray(cursor)
-        ? cursor[Number(segment)]!
-        : cursor[segment]!;
+      cursor = stepOperandCursor(cursor, segment, key);
     }
-    if (cursor === null || typeof cursor !== "object")
-      throw new Error(`Invalid command operand path: ${key}`);
     const operand = booleanInputs.includes(key) ? value === "true" : value;
-    const last = path.at(-1)!;
-    if (Array.isArray(cursor)) cursor[Number(last)] = operand;
-    else cursor[last] = operand;
+    assignOperandValue(cursor, path.at(-1)!, operand, key);
   }
   return body;
 }

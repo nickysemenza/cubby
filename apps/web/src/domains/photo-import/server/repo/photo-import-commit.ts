@@ -350,14 +350,9 @@ export async function verifyStagedImages(
 
   const verified: VerifiedStagedImage[] = [];
   try {
-    for (const [imageId, candidates] of itemsByCode) {
-      const row = byCode.get(imageId);
-      if (!row) {
-        throw createAppError(
-          "REFERENCED_RECORD_MISSING",
-          `Staged image ${imageId} is unavailable`,
-        );
-      }
+    for (const row of rows) {
+      const imageId = row.shortcode;
+      const candidates = itemsByCode.get(imageId)!;
       if (row.status === "UPLOADED") {
         verified.push(verifyUploadedStagedImage(row, imageId));
         continue;
@@ -465,10 +460,7 @@ async function verifyCommitImages(
           ...provenance,
         };
       }
-      const item = candidates[0];
-      if (!item) {
-        throw new Error(`Validated image ${row.shortcode} has no selection`);
-      }
+      const item = candidates[0]!;
       if (
         candidates.some(
           (candidate) => !analysesMatch(candidate.analysis, item.analysis),

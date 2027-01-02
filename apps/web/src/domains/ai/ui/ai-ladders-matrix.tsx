@@ -1,8 +1,5 @@
 import type { AiLadderOverview } from "@cubby/schemas/ai";
-import { CHATGPT_USAGE_URL } from "@cubby/schemas/chatgpt";
-import type { FundingRefusalSource } from "@cubby/schemas/mail-import-settings";
 import { useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import pluralize from "pluralize";
 import { useMemo, useState, type ReactNode } from "react";
 
@@ -26,24 +23,16 @@ import {
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
-import type { Icon } from "~/ui/icon";
 import { AiIcon } from "~/ui/icons/ai.gen";
 import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
-import { ErrorIcon } from "~/ui/icons/error.gen";
 import { MoneyIcon } from "~/ui/icons/money.gen";
 import { PendingIcon } from "~/ui/icons/pending.gen";
 import { ProductCategoryIcon } from "~/ui/icons/product-category.gen";
-import { ProviderAnthropicIcon } from "~/ui/icons/provider-anthropic.gen";
 import { ProviderCloudflareIcon } from "~/ui/icons/provider-cloudflare.gen";
-import { ProviderGoogleIcon } from "~/ui/icons/provider-google.gen";
-import { ProviderOpenaiIcon } from "~/ui/icons/provider-openai.gen";
-import { ProviderTypesafeIcon } from "~/ui/icons/provider-typesafe.gen";
-import { SuccessIcon } from "~/ui/icons/success.gen";
 import { TrendIcon } from "~/ui/icons/trend.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
-import { EnumPill } from "~/ui/primitives/enum-pill";
 import { countedProgress, ProgressMeter } from "~/ui/primitives/progress-meter";
 import { FloatingInspectorLayout } from "~/ui/surfaces/floating-inspector";
 import { Row } from "~/ui/surfaces/row";
@@ -60,15 +49,12 @@ import {
   type SparkMeasure,
   type UsageTotals,
 } from "./ai-ladders-model";
-import { AiRungInspector } from "./ai-rung-inspector";
-
-const PROVIDER_ICONS: Partial<Record<string, Icon>> = {
-  openai: ProviderOpenaiIcon,
-  anthropic: ProviderAnthropicIcon,
-  "google-ai-studio": ProviderGoogleIcon,
-  cloudflare: ProviderCloudflareIcon,
-  typesafe: ProviderTypesafeIcon,
-};
+import {
+  AiRungInspector,
+  PROVIDER_ICONS,
+  RungRefusalAction,
+  RungStatusPill,
+} from "./ai-rung-inspector";
 
 const GROUP_MODE_OPTIONS: readonly PickerOption[] = [
   { value: "ladder", label: "Ladder → Rung" },
@@ -256,6 +242,56 @@ function SparkCell({
   );
 }
 
+function renderChargedCell(totals: UsageTotals, isFooter: boolean) {
+  const covered = formatCoveredCostCell(
+    totals.chargedCost,
+    totals.chargedUnpricedCount,
+    totals,
+  );
+  return (
+    <span
+      className={
+        covered.fullyUnpriced
+          ? "text-2xs text-muted-foreground"
+          : isFooter
+            ? "font-mono font-semibold tabular-nums"
+            : "font-mono tabular-nums"
+      }
+      title={covered.title}
+    >
+      {covered.display}
+    </span>
+  );
+}
+
+function renderStandardSavedCell(totals: UsageTotals, isFooter: boolean) {
+  const std = formatCoveredCostCell(
+    totals.standardCost,
+    totals.standardUnpricedCount,
+    totals,
+  );
+  return (
+    <span
+      className="font-mono text-2xs whitespace-nowrap tabular-nums"
+      title={`Standard: ${std.title} · Saved: ${formatAiCost(totals.savings)}`}
+    >
+      <span
+        className={
+          !isFooter || std.fullyUnpriced ? "text-muted-foreground" : undefined
+        }
+      >
+        {std.display}
+      </span>
+      {totals.comparedCalls > 0 && totals.savings > 0 ? (
+        <span className="text-positive-ink">
+          {" "}
+          · −{formatCurrency(totals.savings, 2, { fixedCents: true })}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 export function AiLaddersMatrix({ overview }: { overview: AiLadderOverview }) {
   const queryClient = useQueryClient();
   const [groupMode, setGroupMode] = useState<PivotGroupMode>("ladder");
@@ -368,147 +404,19 @@ export function AiLaddersMatrix({ overview }: { overview: AiLadderOverview }) {
 
   const renderRungStatus = (leaf: LadderPivotLeafRow) => {
     const status = leaf.liveStatus;
-    if (status.kind === "historical") {
-      return (
-        <Badge variant="outline" size="sm">
-          Retired
-        </Badge>
-      );
+    if (status.kind === "historical" || status.kind === "postpaid") {
+      return <RungStatusPill leaf={leaf} compact />;
     }
-    if (status.kind === "postpaid") {
-      return (
-        <span className="text-2xs whitespace-nowrap text-muted-foreground">
-          {status.billingChannel === "workers_ai_postpaid"
-            ? "Workers AI postpaid"
-            : "BYOK postpaid"}
-        </span>
-      );
-    }
-    const pill = (() => {
-      switch (status.blocker) {
-        case null:
-          return (
-            <EnumPill
-              optionRole="status"
-              color="var(--positive)"
-              icon={<SuccessIcon weight="fill" />}
-            >
-              Usable
-            </EnumPill>
-          );
-        case "provider_refused":
-          return (
-            <EnumPill
-              optionRole="status"
-              color="var(--destructive)"
-              icon={<ErrorIcon weight="fill" />}
-            >
-              {status.until
-                ? `Refused · ${formatInstant(status.until, "monthDayTime")}`
-                : "Refused"}
-            </EnumPill>
-          );
-        case "plan_limit":
-          return (
-            <EnumPill
-              optionRole="status"
-              color={status.until ? "var(--warning)" : "var(--destructive)"}
-              icon={
-                status.until ? (
-                  <PendingIcon weight="fill" />
-                ) : (
-                  <ErrorIcon weight="fill" />
-                )
-              }
-            >
-              {status.until
-                ? `Limit · ${formatInstant(status.until, "monthDayTime")}`
-                : "Usage limit"}
-            </EnumPill>
-          );
-        case "disconnected":
-          return (
-            <EnumPill
-              optionRole="status"
-              color="var(--destructive)"
-              icon={<ErrorIcon weight="fill" />}
-            >
-              Disconnected
-            </EnumPill>
-          );
-        case "needs_reauthorization":
-          return (
-            <EnumPill
-              optionRole="status"
-              color="var(--destructive)"
-              icon={<ErrorIcon weight="fill" />}
-            >
-              Reconnect
-            </EnumPill>
-          );
-      }
-    })();
-
-    const inlineAction = (() => {
-      if (status.sourceId !== "plan" && status.blocker === "provider_refused") {
-        return (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={retry.isPending}
-            onClick={(event) => {
-              event.stopPropagation();
-              retry.mutate({
-                source: status.sourceId as FundingRefusalSource,
-              });
-            }}
-          >
-            Retry
-          </Button>
-        );
-      }
-      if (status.sourceId === "plan" && status.blocker === "plan_limit") {
-        return (
-          <Button
-            size="sm"
-            variant="outline"
-            nativeButton={false}
-            onClick={(event) => event.stopPropagation()}
-            render={
-              <a href={CHATGPT_USAGE_URL} target="_blank" rel="noreferrer">
-                Usage
-              </a>
-            }
-          />
-        );
-      }
-      if (
-        status.sourceId === "plan" &&
-        (status.blocker === "disconnected" ||
-          status.blocker === "needs_reauthorization")
-      ) {
-        return (
-          <Button
-            size="sm"
-            variant="outline"
-            nativeButton={false}
-            onClick={(event) => event.stopPropagation()}
-            render={
-              <Link to="/settings/connections" hash="chatgpt">
-                {status.blocker === "disconnected" ? "Connect" : "Reconnect"}
-              </Link>
-            }
-          />
-        );
-      }
-      return null;
-    })();
-
     return (
       <div className="flex items-center gap-1.5">
-        {pill}
-        {inlineAction}
+        <RungStatusPill leaf={leaf} compact />
+        <RungRefusalAction
+          leaf={leaf}
+          retrying={retry.isPending}
+          onRetrySource={(source) => retry.mutate({ source })}
+          compact
+          stopPropagation
+        />
       </div>
     );
   };
@@ -725,113 +633,34 @@ export function AiLaddersMatrix({ overview }: { overview: AiLadderOverview }) {
           <span className="text-2xs text-muted-foreground">—</span>
         ),
     },
-    {
-      id: "charged",
-      header: "Charged",
+    ...(
+      [
+        {
+          id: "charged",
+          header: "Charged",
+          render: renderChargedCell,
+        },
+        {
+          id: "standardSaved",
+          header: "Std · Saved",
+          render: renderStandardSavedCell,
+        },
+      ] as const
+    ).map(({ id, header, render }): StaticTableColumn<PivotDisplayRow> => ({
+      id,
+      header,
       numeric: true,
-      footer: (() => {
-        const covered = formatCoveredCostCell(
-          grandTotals.chargedCost,
-          grandTotals.chargedUnpricedCount,
-          grandTotals,
-        );
-        return (
-          <span
-            className={
-              covered.fullyUnpriced
-                ? "text-2xs text-muted-foreground"
-                : "font-mono font-semibold tabular-nums"
-            }
-            title={covered.title}
-          >
-            {covered.display}
-          </span>
-        );
-      })(),
+      footer: render(grandTotals, true),
       cell: (row) => {
         const totals =
           row.kind === "group" ? row.group.totals : row.leaf.totals;
-        if (totals.calls === 0) {
-          return <span className="text-2xs text-muted-foreground">—</span>;
-        }
-        const covered = formatCoveredCostCell(
-          totals.chargedCost,
-          totals.chargedUnpricedCount,
-          totals,
-        );
-        return (
-          <span
-            className={
-              covered.fullyUnpriced
-                ? "text-2xs text-muted-foreground"
-                : "font-mono tabular-nums"
-            }
-            title={covered.title}
-          >
-            {covered.display}
-          </span>
+        return totals.calls === 0 ? (
+          <span className="text-2xs text-muted-foreground">—</span>
+        ) : (
+          render(totals, false)
         );
       },
-    },
-    {
-      id: "standardSaved",
-      header: "Std · Saved",
-      numeric: true,
-      footer: (() => {
-        const std = formatCoveredCostCell(
-          grandTotals.standardCost,
-          grandTotals.standardUnpricedCount,
-          grandTotals,
-        );
-        return (
-          <span
-            className="font-mono text-2xs whitespace-nowrap tabular-nums"
-            title={`Standard: ${std.title} · Saved: ${formatAiCost(grandTotals.savings)}`}
-          >
-            <span
-              className={
-                std.fullyUnpriced ? "text-muted-foreground" : undefined
-              }
-            >
-              {std.display}
-            </span>
-            {grandTotals.comparedCalls > 0 ? (
-              <span className="text-positive-ink">
-                {" "}
-                · −
-                {formatCurrency(grandTotals.savings, 2, { fixedCents: true })}
-              </span>
-            ) : null}
-          </span>
-        );
-      })(),
-      cell: (row) => {
-        const totals =
-          row.kind === "group" ? row.group.totals : row.leaf.totals;
-        if (totals.calls === 0) {
-          return <span className="text-2xs text-muted-foreground">—</span>;
-        }
-        const std = formatCoveredCostCell(
-          totals.standardCost,
-          totals.standardUnpricedCount,
-          totals,
-        );
-        return (
-          <span
-            className="font-mono text-2xs whitespace-nowrap tabular-nums"
-            title={`Standard: ${std.title} · Saved: ${formatAiCost(totals.savings)}`}
-          >
-            <span className="text-muted-foreground">{std.display}</span>
-            {totals.comparedCalls > 0 && totals.savings > 0 ? (
-              <span className="text-positive-ink">
-                {" "}
-                · −{formatCurrency(totals.savings, 2, { fixedCents: true })}
-              </span>
-            ) : null}
-          </span>
-        );
-      },
-    },
+    })),
   ];
 
   return (

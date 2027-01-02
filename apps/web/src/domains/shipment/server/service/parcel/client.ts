@@ -136,7 +136,7 @@ type ParcelDeferral = {
   retryAfterMs: number | null;
 };
 
-export type ParcelPullResult =
+type ParcelPullResult =
   | { kind: "ok"; deliveries: ParcelDelivery[]; malformed: number }
   | ParcelDeferral
   | { kind: "failed"; httpStatus: number | null; detail: string };

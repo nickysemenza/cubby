@@ -329,7 +329,9 @@ export function savedOrderEvidence(
     return { id: id!, ...(groupId && { groupId }) };
   };
   const linkRefs = new Set(links.map(({ ref }) => ref));
-  const starts = [...new Set(positions.map(({ offset }) => offset))];
+  const starts = [...new Set(positions.map(({ offset }) => offset))].sort(
+    (a, b) => a - b,
+  );
   const blocks: BrowserEvidenceDocument["blocks"] = [];
   const add = (refs: string[], words: string, collapsed = false) => {
     if (!refs.length || !words) return;

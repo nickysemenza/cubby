@@ -21,6 +21,7 @@ import { Picker } from "~/ui/forms/picker";
 import { Badge } from "~/ui/primitives/badge";
 import { Panel } from "~/ui/surfaces/panel";
 
+import { formatPlotValue } from "../plot-format";
 import {
   countStat,
   decimalOrDash,
@@ -32,8 +33,6 @@ import {
   ReportList,
   stackedBar,
 } from "./report-kit";
-
-// ─── 7. Taste over time ─────────────────────────────────────────────────────
 
 export function TasteOverTimeView({ report }: { report: TasteOverTimeReport }) {
   const tokens = useChartTokens();
@@ -199,8 +198,6 @@ export function TasteOverTimeView({ report }: { report: TasteOverTimeReport }) {
   );
 }
 
-// ─── 8. Entertainment spending ──────────────────────────────────────────────
-
 /** Spend buckets in palette order. */
 const BUCKETS = [
   { key: "tickets", label: "Tickets", field: "ticketsCents" },
@@ -208,8 +205,6 @@ const BUCKETS = [
   { key: "lodging", label: "Lodging", field: "lodgingCents" },
   { key: "other_trip", label: "Other trip", field: "otherTripCents" },
 ] as const;
-
-const formatCents = (cents: number) => formatCurrency(cents / 100);
 
 export function EntertainmentSpendingView({
   report,
@@ -268,10 +263,13 @@ export function EntertainmentSpendingView({
         layout="strip"
         label="Outing spending totals"
         items={[
-          { label: "Total", value: formatCents(summary.totalCents) },
+          {
+            label: "Total",
+            value: formatPlotValue(summary.totalCents, "currency_cents"),
+          },
           ...BUCKETS.map(({ label, field }) => ({
             label,
-            value: formatCents(summary[field]),
+            value: formatPlotValue(summary[field], "currency_cents"),
           })),
           countStat("Expenses", summary.expenseCount),
         ]}
@@ -284,14 +282,14 @@ export function EntertainmentSpendingView({
           key: m.month,
           label: m.month,
           value: m.totalCents / 100,
-          detail: `Tickets ${formatCents(m.ticketsCents)} · Travel ${formatCents(m.travelCents)} · Lodging ${formatCents(m.lodgingCents)}`,
+          detail: `Tickets ${formatPlotValue(m.ticketsCents, "currency_cents")} · Travel ${formatPlotValue(m.travelCents, "currency_cents")} · Lodging ${formatPlotValue(m.lodgingCents, "currency_cents")}`,
           color: tokens.palette[0],
         }))}
         rowsLabel="Monthly entertainment spending"
         legend={BUCKETS.map(({ key, label, field }, slot) => ({
           key,
           label,
-          value: formatCents(summary[field]),
+          value: formatPlotValue(summary[field], "currency_cents"),
           color: paletteColor(tokens, slot),
         }))}
         howCalculated={report.howCalculated}
@@ -349,8 +347,6 @@ export function EntertainmentSpendingView({
     </div>
   );
 }
-
-// ─── 9. Collection overlap ──────────────────────────────────────────────────
 
 /** Overlap buckets in the order their bars stack, bottom to top. */
 const OVERLAP_BARS = [

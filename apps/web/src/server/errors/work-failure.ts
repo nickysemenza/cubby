@@ -1,30 +1,16 @@
+import { findErrorCause } from "~/lib/error-diagnostics";
 import type { UnparsedError } from "~/lib/error-utils";
 import {
-  findPgError,
   isLockContention,
+  isStatementTimeout,
   isTransactionTimeout,
   isTransientConnectionError,
 } from "~/server/errors/db-errors";
 import { WorkRetryableError } from "~/server/errors/work-errors";
 
-const causes = (error: UnparsedError) => {
-  const chain: unknown[] = [];
-  for (
-    let cause: unknown = error;
-    cause instanceof Error && !chain.includes(cause);
-    cause = cause.cause
-  )
-    chain.push(cause);
-  return chain.length ? chain : [error];
-};
-
 /** PostgreSQL terminated a statement or transaction at its configured budget. */
 export function databaseBudgetExpired(error: UnparsedError): boolean {
-  const pg = findPgError(error);
-  return (
-    isTransactionTimeout(error) ||
-    (pg?.code === "57014" && !!pg.message?.includes("statement timeout"))
-  );
+  return isTransactionTimeout(error) || isStatementTimeout(error);
 }
 
 /**
@@ -34,11 +20,15 @@ export function databaseBudgetExpired(error: UnparsedError): boolean {
  */
 export function isTransientWorkFailure(error: UnparsedError): boolean {
   return (
-    causes(error).some(
-      (cause) =>
-        cause instanceof WorkRetryableError ||
-        isLockContention(cause) ||
-        databaseBudgetExpired(cause),
-    ) || isTransientConnectionError(error)
+    Boolean(
+      findErrorCause(
+        error,
+        (cause): cause is WorkRetryableError =>
+          cause instanceof WorkRetryableError,
+      ),
+    ) ||
+    isLockContention(error) ||
+    databaseBudgetExpired(error) ||
+    isTransientConnectionError(error)
   );
 }

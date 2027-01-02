@@ -21,6 +21,7 @@ import {
 } from "~/domains/household-contribution/server/repo/allocation-seeds";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
+import { entityStoredDerivedDeclarations } from "~/server/db/derived-declarations";
 import { DERIVED_BROAD_ENTITY_ID } from "~/server/db/derived-write-schema";
 import { unwrapDb } from "~/server/db/helpers/core";
 import {
@@ -36,59 +37,128 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 import type { DerivedPublishOptions } from "~/server/generic/derived/repo/compute";
 import { idBatchDerivedSink } from "~/server/generic/derived/repo/dirty-child-overlay";
 
+const expenseContributionInputs = (() => {
+  const declaration = entityStoredDerivedDeclarations().find(
+    (entry) => entry.compute === "expense.contributions",
+  );
+  if (!declaration?.inputs) {
+    throw new Error(
+      "Missing stored derived declaration inputs for expense.contributions",
+    );
+  }
+  return declaration.inputs;
+})();
+
+const contributionInputColumns = (
+  table: string,
+  predicate?: (input: (typeof expenseContributionInputs)[number]) => boolean,
+): readonly string[] => {
+  const matched = expenseContributionInputs.filter(
+    (input) => input.table === table && (predicate ? predicate(input) : true),
+  );
+  const columns = [...new Set(matched.flatMap((input) => input.columns ?? []))];
+  if (columns.length === 0) {
+    throw new Error(
+      `Missing stored derived columns for ${table} in expense.contributions`,
+    );
+  }
+  return columns;
+};
+
 const BROAD_CONTRIBUTION_TABLES = [
   {
     compute: "table:LedgerParty",
-    columns: ["kind", "name", "shortcode", "activeFrom", "deletedAt"],
+    columns: contributionInputColumns("LedgerParty"),
   },
+  // VendorAccount capture omits a column allowlist in beneficiary-inputs.ts; keep
+  // broad-dirty invalidation narrowed to the two columns affecting contributions.
   { compute: "table:VendorAccount", columns: ["ledgerPartyId", "deletedAt"] },
-  { compute: "table:Project", columns: ["deletedAt"] },
+  {
+    compute: "table:Project",
+    columns: contributionInputColumns("Project"),
+  },
   {
     compute: "table:ProductCategory",
-    columns: ["parentId", "feature", "deletedAt"],
+    columns: contributionInputColumns("ProductCategory"),
   },
-  { compute: "table:Product", columns: ["categoryId", "deletedAt"] },
+  {
+    compute: "table:Product",
+    columns: contributionInputColumns("Product"),
+  },
 ] as const;
 
-const CONTRIBUTION_FINANCIAL_ACCOUNT_COLUMNS = [
-  "ledgerPartyId",
-  "fundingPeriods",
-  "authorizedUsers",
-  "cardNumbers",
-  "providerVendorId",
-  "primaryCardholderId",
-  "primaryCardholderMode",
-  "identity",
-  "deletedAt",
-] as const;
+const CONTRIBUTION_FINANCIAL_ACCOUNT_COLUMNS =
+  contributionInputColumns("FinancialAccount");
 
-const CONTRIBUTION_IMPORT_SOURCE_CLAIM_COLUMNS = [
-  "canonicalClaimId",
-  "ledgerPartyId",
-  "kind",
-  "externalKey",
-] as const;
+const CONTRIBUTION_IMPORT_SOURCE_CLAIM_COLUMNS =
+  contributionInputColumns("ImportSourceClaim");
 
-const CONTRIBUTION_SOURCE_ORDER_OBSERVATION_COLUMNS = [
-  "purchaseId",
-  "emailId",
-  "ledgerPartyId",
-] as const;
+const CONTRIBUTION_SOURCE_ORDER_OBSERVATION_COLUMNS = contributionInputColumns(
+  "SourceOrderObservation",
+);
 
+// Derive from the purchase-sibling Expense input (omitting `name`), keeping
+// `productQuantityUnit` until beneficiary-inputs.ts declares it directly.
 const CONTRIBUTION_EXPENSE_COLUMNS = [
-  "costMinor",
-  "date",
-  "future",
-  "purchaseId",
-  "projectId",
-  "productId",
-  "productQuantity",
-  "lineKind",
-  "economicRole",
-  "bookingTransactionCode",
-  "offsetsExpenseId",
-  "deletedAt",
-] as const;
+  ...new Set([
+    ...contributionInputColumns(
+      "Expense",
+      (input) => input.match.purchaseId === "purchaseId",
+    ),
+    "productQuantityUnit",
+  ]),
+];
+
+/**
+ * Largest-remainder rounding CTE chain (`weighted` -> `based` -> `ranked`)
+ * shared by materialized refresh, project-scoped reads, and live allocation reads.
+ */
+export const largestRemainderRoundingCtesSql = (
+  sourceCte: "seeded" | "stored",
+): SQL => {
+  const source = sql.raw(sourceCte);
+  return sql`weighted AS (
+      SELECT
+        ${source}.*,
+        sum(weight) OVER (PARTITION BY "expenseId", role) AS total_weight
+      FROM ${source}
+    ), based AS (
+      SELECT
+        weighted.*,
+        floor(abs(cost_cents)::numeric * weight / total_weight)::bigint AS base_cents,
+        /* Keep this numerator numeric: multiplying a near-bigint cost by an
+           int32-max accepted weight can overflow before mod reduces it. */
+        mod(
+          abs(cost_cents)::numeric * weight::numeric,
+          total_weight::numeric
+        ) AS fractional_remainder
+      FROM weighted
+    ), ranked AS (
+      SELECT
+        based.*,
+        sum(base_cents) OVER (PARTITION BY "expenseId", role) AS assigned_cents,
+        row_number() OVER (
+          PARTITION BY "expenseId", role
+          ORDER BY fractional_remainder DESC, "allocationKey" ASC
+        ) AS remainder_rank
+      FROM based
+    )`;
+};
+
+export const largestRemainderSignedCentsSql = (alias?: "r"): SQL => {
+  const prefix = alias ? `${alias}.` : "";
+  const costCents = sql.raw(`${prefix}cost_cents`);
+  const baseCents = sql.raw(`${prefix}base_cents`);
+  const remainderRank = sql.raw(`${prefix}remainder_rank`);
+  const assignedCents = sql.raw(`${prefix}assigned_cents`);
+  return sql`(
+        CASE WHEN ${costCents} < 0 THEN -1 ELSE 1 END
+        * (${baseCents} + CASE
+            WHEN ${remainderRank} <= abs(${costCents}) - ${assignedCents} THEN 1
+            ELSE 0
+          END)
+      )`;
+};
 
 const broadContributionDirtyConditionSql = (): SQL =>
   sql.join(
@@ -269,30 +339,7 @@ export async function loadStoredOrLiveExpenseAllocations(
           JOIN ${expense} ON ${expense.id} = ec."expenseId"
           JOIN derived_cost dc ON dc."expenseId" = ec."expenseId"
           WHERE ${condition} ${excludeDirty}
-        ), weighted AS (
-          SELECT
-            stored.*,
-            sum(weight) OVER (PARTITION BY "expenseId", role) AS total_weight
-          FROM stored
-        ), based AS (
-          SELECT
-            weighted.*,
-            floor(abs(cost_cents)::numeric * weight / total_weight)::bigint AS base_cents,
-            mod(
-              abs(cost_cents)::numeric * weight::numeric,
-              total_weight::numeric
-            ) AS fractional_remainder
-          FROM weighted
-        ), ranked AS (
-          SELECT
-            based.*,
-            sum(base_cents) OVER (PARTITION BY "expenseId", role) AS assigned_cents,
-            row_number() OVER (
-              PARTITION BY "expenseId", role
-              ORDER BY fractional_remainder DESC, "allocationKey" ASC
-            ) AS remainder_rank
-          FROM based
-        )
+        ), ${largestRemainderRoundingCtesSql("stored")}
         SELECT
           "expenseId",
           "expenseShortcode",
@@ -302,13 +349,7 @@ export async function loadStoredOrLiveExpenseAllocations(
           "allocationKey",
           "partyDeleted",
           basis,
-          (
-            CASE WHEN cost_cents < 0 THEN -1 ELSE 1 END
-            * (base_cents + CASE
-                WHEN remainder_rank <= abs(cost_cents) - assigned_cents THEN 1
-                ELSE 0
-              END)
-          )::text AS cents
+          ${largestRemainderSignedCentsSql()}::text AS cents
         FROM ranked
         ORDER BY "expenseId", role, "allocationKey"
       `)
@@ -384,12 +425,18 @@ const dirtyExpenseContributionsCtesSql = (
       WHERE ${narrowGuard}
         AND d.compute = 'table:FinancialTransactionAllocation'
       UNION
-      SELECT NULLIF(val, '')::uuid
+      SELECT parsed.purchase_id AS "purchaseId"
       FROM "DerivedDirtyTarget" d
       CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'purchaseId', '[]'::jsonb)) AS val
+      CROSS JOIN LATERAL (
+        SELECT CASE
+          WHEN val ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+            THEN val::uuid
+        END AS purchase_id
+      ) parsed
       WHERE ${narrowGuard}
         AND d.compute = 'table:FinancialTransactionAllocation'
-        AND NULLIF(val, '') IS NOT NULL
+        AND parsed.purchase_id IS NOT NULL
       UNION
       SELECT fta."purchaseId"
       FROM "DerivedDirtyTarget" d
@@ -425,13 +472,19 @@ const dirtyExpenseContributionsCtesSql = (
         AND ${dirtyMatchesColumns("d", CONTRIBUTION_SOURCE_ORDER_OBSERVATION_COLUMNS)}
         AND soo."purchaseId" IS NOT NULL
       UNION
-      SELECT NULLIF(val, '')::uuid AS "purchaseId"
+      SELECT parsed.purchase_id AS "purchaseId"
       FROM "DerivedDirtyTarget" d
       CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'purchaseId', '[]'::jsonb)) AS val
+      CROSS JOIN LATERAL (
+        SELECT CASE
+          WHEN val ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+            THEN val::uuid
+        END AS purchase_id
+      ) parsed
       WHERE ${narrowGuard}
         AND d.compute = 'table:SourceOrderObservation'
         AND ${dirtyMatchesColumns("d", CONTRIBUTION_SOURCE_ORDER_OBSERVATION_COLUMNS)}
-        AND NULLIF(val, '') IS NOT NULL
+        AND parsed.purchase_id IS NOT NULL
       UNION
       SELECT parsed.purchase_id AS "purchaseId"
       FROM "DerivedDirtyTarget" d
@@ -493,13 +546,19 @@ const dirtyExpenseContributionsCtesSql = (
         AND ${dirtyMatchesColumns("d", CONTRIBUTION_EXPENSE_COLUMNS)}
         AND e."purchaseId" IS NOT NULL
       UNION
-      SELECT NULLIF(val, '')::uuid
+      SELECT parsed.purchase_id AS "purchaseId"
       FROM "DerivedDirtyTarget" d
       CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'purchaseId', '[]'::jsonb)) AS val
+      CROSS JOIN LATERAL (
+        SELECT CASE
+          WHEN val ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+            THEN val::uuid
+        END AS purchase_id
+      ) parsed
       WHERE ${narrowGuard}
         AND d.compute = 'table:Expense'
         AND ${dirtyMatchesColumns("d", CONTRIBUTION_EXPENSE_COLUMNS)}
-        AND NULLIF(val, '') IS NOT NULL
+        AND parsed.purchase_id IS NOT NULL
       UNION
       SELECT e."purchaseId"
       FROM "DerivedDirtyTarget" d
@@ -512,18 +571,30 @@ const dirtyExpenseContributionsCtesSql = (
       SELECT e."purchaseId"
       FROM "DerivedDirtyTarget" d
       CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'expenseId', '[]'::jsonb)) AS val
-      JOIN "Expense" e ON e.id = NULLIF(val, '')::uuid
+      CROSS JOIN LATERAL (
+        SELECT CASE
+          WHEN val ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+            THEN val::uuid
+        END AS expense_id
+      ) parsed
+      JOIN "Expense" e ON e.id = parsed.expense_id
       WHERE ${narrowGuard}
         AND d.compute = 'table:ExpenseAttribution'
-        AND NULLIF(val, '') IS NOT NULL
+        AND parsed.expense_id IS NOT NULL
         AND e."purchaseId" IS NOT NULL
       UNION
-      SELECT NULLIF(val, '')::uuid AS "purchaseId"
+      SELECT parsed.purchase_id AS "purchaseId"
       FROM "DerivedDirtyTarget" d
       CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'purchaseId', '[]'::jsonb)) AS val
+      CROSS JOIN LATERAL (
+        SELECT CASE
+          WHEN val ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+            THEN val::uuid
+        END AS purchase_id
+      ) parsed
       WHERE ${narrowGuard}
         AND d.compute = 'table:ImportSourceOrder'
-        AND NULLIF(val, '') IS NOT NULL
+        AND parsed.purchase_id IS NOT NULL
     ), dirty_purchases AS MATERIALIZED (
       -- Evidence can keep naming an absorbed Purchase, so its survivor is dirty too.
       SELECT "purchaseId" FROM written_purchases
@@ -556,10 +627,16 @@ const dirtyExpenseContributionsCtesSql = (
       SELECT s.id
       FROM "DerivedDirtyTarget" d
       CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'expenseId', '[]'::jsonb)) AS val
-      JOIN scoped_ids s ON s.id = NULLIF(val, '')::uuid
+      CROSS JOIN LATERAL (
+        SELECT CASE
+          WHEN val ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+            THEN val::uuid
+        END AS expense_id
+      ) parsed
+      JOIN scoped_ids s ON s.id = parsed.expense_id
       WHERE ${narrowGuard}
         AND d.compute = 'table:ExpenseAttribution'
-        AND val ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        AND parsed.expense_id IS NOT NULL
       UNION
       SELECT s.id
       FROM scoped_ids s
@@ -633,6 +710,33 @@ export async function hasGuestExpenseAttribution(
   return Boolean(result.rows[0]?.hasGuestRows);
 }
 
+function guestPartyWeightsProjectionSql(
+  guestKindSql: SQL,
+  unattributedKey: string,
+  unattributedLabel: string,
+): SQL {
+  const isLive = sql`lp.id IS NOT NULL AND NOT raw."partyDeleted" AND ${notDeleted("lp")}`;
+  const isDeletedGuest = sql`lp.id IS NOT NULL AND lp.kind = ${guestKindSql} AND (raw."partyDeleted" OR NOT (${notDeleted("lp")}))`;
+  return sql`
+    SELECT
+      raw."expenseId",
+      CASE
+        WHEN ${isLive} THEN lp.shortcode
+        WHEN ${isDeletedGuest} THEN ${DELETED_PARTY_ALLOCATION_PREFIX} || lp.shortcode
+        ELSE ${unattributedKey}
+      END AS "partyKey",
+      CASE
+        WHEN ${isLive} OR ${isDeletedGuest} THEN lp.name
+        ELSE ${unattributedLabel}
+      END AS "partyLabel",
+      CASE
+        WHEN ${isLive} OR ${isDeletedGuest} THEN lp.kind::text
+        ELSE NULL::text
+      END AS "partyKind",
+      sum(raw.weight)::bigint AS weight
+  `;
+}
+
 /**
  * Build self-contained beneficiary attribution weights SQL for guest exclusion.
  *
@@ -657,8 +761,6 @@ export async function prepareGuestBeneficiaryExclusionWeightsSql(
   );
   const condition = storedScopeCondition(scope);
   const hasGuestGate = sql`(SELECT has_guest FROM has_guest_party)`;
-  const isLive = sql`lp.id IS NOT NULL AND NOT raw."partyDeleted" AND ${notDeleted("lp")}`;
-  const isDeletedGuest = sql`lp.id IS NOT NULL AND lp.kind = ${guestKindSql} AND (raw."partyDeleted" OR NOT (${notDeleted("lp")}))`;
 
   return sql`
     -- includes-deleted: keep guest presence, dirty scope, candidate discovery, and live fallback inside one MVCC snapshot
@@ -698,22 +800,7 @@ export async function prepareGuestBeneficiaryExclusionWeightsSql(
       WHERE ${hasGuestGate}
         AND NOT (SELECT is_broad FROM dirty_broad)
     )
-    SELECT
-      raw."expenseId",
-      CASE
-        WHEN ${isLive} THEN lp.shortcode
-        WHEN ${isDeletedGuest} THEN ${DELETED_PARTY_ALLOCATION_PREFIX} || lp.shortcode
-        ELSE ${"__unattributed_beneficiary__"}
-      END AS "partyKey",
-      CASE
-        WHEN ${isLive} OR ${isDeletedGuest} THEN lp.name
-        ELSE ${"Unattributed"}
-      END AS "partyLabel",
-      CASE
-        WHEN ${isLive} OR ${isDeletedGuest} THEN lp.kind::text
-        ELSE NULL::text
-      END AS "partyKind",
-      sum(raw.weight)::bigint AS weight
+    ${guestPartyWeightsProjectionSql(guestKindSql, "__unattributed_beneficiary__", "Unattributed")}
     FROM (
       SELECT
         ec."expenseId",
@@ -1032,26 +1119,9 @@ export function buildExpenseContributionWeightsSql(params: {
         ${unpricedExplicitSource}
       `;
 
-  const isLive = sql`lp.id IS NOT NULL AND NOT raw."partyDeleted" AND ${notDeleted("lp")}`;
-  const isDeletedGuest = sql`lp.id IS NOT NULL AND lp.kind = ${guestKindSql} AND (raw."partyDeleted" OR NOT (${notDeleted("lp")}))`;
   return sql`
     -- includes-deleted: soft-deleted guests keep their canonical deleted-party tiebreak key and guest kind so callers apportion identically to allocation-seeds and drop their shares
-    SELECT
-      raw."expenseId",
-      CASE
-        WHEN ${isLive} THEN lp.shortcode
-        WHEN ${isDeletedGuest} THEN ${DELETED_PARTY_ALLOCATION_PREFIX} || lp.shortcode
-        ELSE ${unattributedKey}
-      END AS "partyKey",
-      CASE
-        WHEN ${isLive} OR ${isDeletedGuest} THEN lp.name
-        ELSE ${unattributedLabel}
-      END AS "partyLabel",
-      CASE
-        WHEN ${isLive} OR ${isDeletedGuest} THEN lp.kind::text
-        ELSE NULL::text
-      END AS "partyKind",
-      sum(raw.weight)::bigint AS weight
+    ${guestPartyWeightsProjectionSql(guestKindSql, unattributedKey, unattributedLabel)}
     FROM (${rawSource}) raw
     LEFT JOIN "LedgerParty" lp
       ON lp.id = raw."ledgerPartyId"

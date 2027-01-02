@@ -239,7 +239,7 @@ extension ErrorDiagnostic {
         stage = Self.clean(diagnostics?.stage)
         self.context = Self.clean(context)
         failingURL = Self.clean((error as? URLError)?.failingURL?.absoluteString)
-        requestId = Self.clean(api?.resolvedRequestId ?? detail?.requestId)
+        requestId = Self.clean(detail?.requestId) ?? Self.clean(api?.responseRequestId)
         serverSentryEventId =
             Self.clean(diagnostics?.sentryEventId)
             ?? Self.clean(slotFailure?.sentryEventId)
@@ -248,7 +248,7 @@ extension ErrorDiagnostic {
             CubbyObservability.validatedSentryURL(diagnostics?.sentryUrl)
             ?? serverSentryEventId.flatMap(CubbyObservability.sentryEventURL(for:))
         clientSentryEventId = Self.clean(clientEvent)
-        cfRayId = Self.clean(api?.resolvedCFRayId ?? diagnostics?.cfRayId)
+        cfRayId = Self.clean(diagnostics?.cfRayId) ?? Self.clean(api?.responseCFRayId)
         cloudflareURL =
             CubbyObservability.validatedCloudflareURL(diagnostics?.cloudflareUrl)
             ?? cfRayId.map { _ in CubbyObservability.cloudflareObservabilityURL }

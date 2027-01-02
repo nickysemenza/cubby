@@ -190,29 +190,11 @@ function ShipmentExploreEvidenceContent({
             </Row>
           </Stack>
 
-          <Row gap="xs" align="center" className="shrink-0 flex-wrap">
-            <a
-              href={reportHref}
-              className={cn(
-                buttonVariants({ size: "sm", variant: "outline" }),
-                "gap-1.5",
-              )}
-            >
-              Open Shipment insights
-              <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
-            </a>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              onClick={() => onChange(undefined)}
-              aria-label="Dismiss shipping evidence"
-              className="gap-1 text-muted-foreground hover:text-foreground"
-            >
-              <CloseIcon aria-hidden="true" className="size-3.5" />
-              Dismiss
-            </Button>
-          </Row>
+          <ShipmentExploreEvidenceActions
+            href={reportHref}
+            onDismiss={() => onChange(undefined)}
+            className="shrink-0 flex-wrap"
+          />
         </Row>
       </Panel>
 
@@ -274,6 +256,42 @@ function ShipmentExploreEvidenceContent({
   );
 }
 
+function ShipmentExploreEvidenceActions({
+  href,
+  onDismiss,
+  className,
+}: {
+  href: string;
+  onDismiss: () => void;
+  className?: string;
+}) {
+  return (
+    <Row gap="xs" align="center" className={className}>
+      <a
+        href={href}
+        className={cn(
+          buttonVariants({ size: "sm", variant: "outline" }),
+          "gap-1.5",
+        )}
+      >
+        Open Shipment insights
+        <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
+      </a>
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        onClick={onDismiss}
+        aria-label="Dismiss shipping evidence"
+        className="gap-1 text-muted-foreground hover:text-foreground"
+      >
+        <CloseIcon aria-hidden="true" className="size-3.5" />
+        Dismiss
+      </Button>
+    </Row>
+  );
+}
+
 /**
  * Displays a transferred Shipping Insights row-level evidence scope inside
  * Explore while keeping its original delivery-date cohort independent of the
@@ -309,29 +327,11 @@ export function ShipmentExploreEvidence({
               </p>
             </div>
           </Row>
-          <Row gap="xs" align="center" className="shrink-0">
-            <a
-              href={SHIPMENTS_INSIGHTS_PATH}
-              className={cn(
-                buttonVariants({ size: "sm", variant: "outline" }),
-                "gap-1.5",
-              )}
-            >
-              Open Shipment insights
-              <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
-            </a>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              onClick={() => onChange(undefined)}
-              aria-label="Dismiss shipping evidence"
-              className="gap-1 text-muted-foreground hover:text-foreground"
-            >
-              <CloseIcon aria-hidden="true" className="size-3.5" />
-              Dismiss
-            </Button>
-          </Row>
+          <ShipmentExploreEvidenceActions
+            href={SHIPMENTS_INSIGHTS_PATH}
+            onDismiss={() => onChange(undefined)}
+            className="shrink-0"
+          />
         </Row>
       </Panel>
     );

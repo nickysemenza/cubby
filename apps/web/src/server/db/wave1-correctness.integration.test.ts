@@ -1206,9 +1206,7 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
         orderMailId: retainedA!.id,
       });
       // Seed an automatic email_link Decision referencing mailB as subject AND retainedA as originalId.
-      const client = new Client({ connectionString: ctx.databaseUrl });
-      await client.connect();
-      try {
+      await withRawPg(ctx.databaseUrl, async (client) => {
         await client.query(
           `INSERT INTO "Decision" (subject, channel, slot, field, kind, value, "actorKind", at)
            VALUES ($1, 'assignment', $2, $3, 'set', $4::jsonb, 'agent', now())`,
@@ -1224,9 +1222,7 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
             }),
           ],
         );
-      } finally {
-        await client.end();
-      }
+      });
       const decisionsForA = await listEmailDecisions(
         db,
         { kind: "email_link" },

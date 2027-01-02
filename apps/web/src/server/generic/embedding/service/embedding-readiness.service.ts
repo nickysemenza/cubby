@@ -6,18 +6,6 @@ import { getEntityEmbeddingReadiness } from "~/server/generic/embedding/repo/ent
 import { getSemanticEmbeddingConfig } from "~/server/generic/embedding/service/semantic/config";
 import { semanticEmbeddingsConfigured } from "~/server/generic/embedding/service/semantic/embeddings";
 
-interface EmbeddingReadinessPort {
-  readonly configured: () => boolean;
-  readonly config: typeof getSemanticEmbeddingConfig;
-  readonly read: typeof getEntityEmbeddingReadiness;
-}
-
-const productionEmbeddingReadinessPort: EmbeddingReadinessPort = {
-  configured: semanticEmbeddingsConfigured,
-  config: getSemanticEmbeddingConfig,
-  read: getEntityEmbeddingReadiness,
-};
-
 /**
  * One readiness seam for every explicit entity-to-entity semantic interaction.
  * An empty candidate list never has to impersonate missing, stale, or disabled
@@ -26,9 +14,12 @@ const productionEmbeddingReadinessPort: EmbeddingReadinessPort = {
 export async function getEmbeddingReadiness(
   db: Database | undefined,
   ref: SearchableEntityRef,
-  port: EmbeddingReadinessPort = productionEmbeddingReadinessPort,
 ): Promise<EmbeddingReadiness> {
-  if (!port.configured()) return "unavailable";
+  if (!semanticEmbeddingsConfigured()) return "unavailable";
   if (!db) throw new Error("Configured embeddings require a database.");
-  return await port.read(db, ref, port.config());
+  return await getEntityEmbeddingReadiness(
+    db,
+    ref,
+    getSemanticEmbeddingConfig(),
+  );
 }

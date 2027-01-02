@@ -479,5 +479,3 @@ export function cubbyAgentModel(
   const modelId = fixedModel ? QUALITY_MODEL : pinned;
   return { provider: getChatModelConfig(modelId).gatewayProvider, modelId };
 }
-
-/** One agent instance per Durable Object, so one recorder scope suffices. */

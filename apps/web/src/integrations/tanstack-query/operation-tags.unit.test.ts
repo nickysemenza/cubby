@@ -4,6 +4,7 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it } from "vite-plus/test";
 import { z, type JSONType } from "zod";
 
+import type { CacheTag } from "~/contracts/cache-policy";
 import { entityReportContract } from "~/contracts/entity-report.contract";
 
 import {
@@ -28,20 +29,8 @@ const catalog = Object.fromEntries(
     ]),
   ),
 );
-import { matchesTags } from "./operation-cache";
+import { matchesTags, tagMatches } from "./operation-cache";
 import type { OperationCacheTag } from "./operation-meta";
-
-/**
- * Tag matching is prefix-only: an invalidation `I` matches a query's declared
- * tag `C` iff `I.length <= C.length` and `I` is a prefix of `C`. Every
- * invariant below is a consequence of that one rule.
- */
-const isPrefixOf = (
-  invalidation: readonly string[],
-  candidate: readonly string[],
-) =>
-  invalidation.length <= candidate.length &&
-  invalidation.every((part, index) => candidate[index] === part);
 
 const show = (tag: readonly string[]) => `[${tag.join(",")}]`;
 
@@ -122,7 +111,7 @@ const liveDeclaredTags: readonly OperationCacheTag[] = [
 ];
 
 const invalidatesSomething = (tag: OperationCacheTag) =>
-  liveDeclaredTags.some((candidate) => isPrefixOf(tag, candidate));
+  liveDeclaredTags.some((candidate) => tagMatches(candidate, tag));
 
 const relatedDataTags: readonly OperationCacheTag[] = [["relatedData"]];
 
@@ -190,8 +179,8 @@ describe("operation cache tags", () => {
   it("refreshes slot reports when any record they are computed from changes", () => {
     // Purchase default-project and allocation edits, product price edits, and
     // ledger party edits all move report figures without touching a project.
-    const reportTags = (entityReportContract.ops.get.cache?.tags ??
-      []) as readonly (readonly string[])[];
+    const reportTags: readonly CacheTag[] =
+      entityReportContract.ops.get.cache?.tags ?? [];
     for (const entity of [
       "project",
       "task",
@@ -206,7 +195,7 @@ describe("operation cache tags", () => {
       "recipe",
     ]) {
       const invalidated = entityRipple(entity).some((tag) =>
-        reportTags.some((candidate) => isPrefixOf(tag, candidate)),
+        reportTags.some((candidate) => tagMatches(candidate, tag)),
       );
       expect(invalidated, `${entity} must invalidate entityReport.get`).toBe(
         true,
@@ -240,7 +229,7 @@ describe("operation cache tags", () => {
       const tags = descriptor.definition.tags ?? [];
       for (const tag of tags)
         for (const sibling of tags)
-          if (tag !== sibling && isPrefixOf(tag, sibling))
+          if (tag !== sibling && tagMatches(sibling, tag))
             redundant.push(
               `${descriptor.id} (${path}): ${show(tag)} subsumes ${show(sibling)}`,
             );

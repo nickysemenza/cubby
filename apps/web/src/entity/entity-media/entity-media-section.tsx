@@ -178,6 +178,14 @@ export function PhotoMetadataFooter({
 
 const INITIAL_BORROWED_LIMIT = 12;
 
+function displayImageOwnerLabel(image: DisplayImageSummary): string {
+  return (
+    image.ownerLabel ??
+    image.ownerRef?.entityId ??
+    SOURCE_CLASS_BADGE[image.sourceClass ?? "own"]
+  );
+}
+
 /** Single-line caption beneath a borrowed photo tile. */
 function BorrowedTileCaption({
   image,
@@ -186,10 +194,7 @@ function BorrowedTileCaption({
   image: DisplayImageSummary;
   showOwner: boolean;
 }) {
-  const ownerLabel =
-    image.ownerLabel ??
-    image.ownerRef?.entityId ??
-    SOURCE_CLASS_BADGE[image.sourceClass ?? "own"];
+  const ownerLabel = displayImageOwnerLabel(image);
 
   if (showOwner) {
     return (
@@ -257,10 +262,7 @@ function groupDisplayImagesByOwner(
       group = {
         key,
         ownerRef: image.ownerRef ?? null,
-        ownerLabel:
-          image.ownerLabel ??
-          image.ownerRef?.entityId ??
-          SOURCE_CLASS_BADGE[image.sourceClass ?? "own"],
+        ownerLabel: displayImageOwnerLabel(image),
         observedAt: image.observedAt ?? null,
         sourceClass: image.sourceClass ?? "own",
         items: [],

@@ -72,29 +72,34 @@ describe("entity manifest", () => {
   // `05-inventory.entity.ts`). Asserting in its own function (rather than
   // inline in an `if` branch) keeps every `expect` call unconditional from
   // the linter's point of view.
+  function expectTitleSchemaRejectsNull(
+    shape: Record<string, ParseableSchema>,
+    titleField: string,
+  ) {
+    const titleSchema = shape[titleField];
+    expect(titleSchema).toBeDefined();
+    expect(titleSchema!.safeParse(null).success).toBe(false);
+  }
+
   async function expectInventoryTitleSchemaRejectsNull(titleField: string) {
     const { inventoryFieldEnvelopeSchemas } =
       await import("./generated/entity-field-envelopes.inventory.gen");
-    const inventoryWithLocationAndProductOut =
-      inventoryFieldEnvelopeSchemas.detail;
     // SAFETY: `titleField` is dynamic per entity (looped from
     // `entitySummary` across every entity), so it can't be a literal key of
     // this one entity's own shape type; index a `Record`-typed view instead.
-    const inventoryReadSchemas: Record<string, ParseableSchema> =
-      inventoryWithLocationAndProductOut.shape;
-    const titleSchema = inventoryReadSchemas[titleField];
-    expect(titleSchema).toBeDefined();
-    expect(titleSchema!.safeParse(null).success).toBe(false);
+    expectTitleSchemaRejectsNull(
+      inventoryFieldEnvelopeSchemas.detail.shape,
+      titleField,
+    );
   }
 
   async function expectUsdaFoodTitleSchemaRejectsNull(titleField: string) {
     const { default: usdaFoodEntity } =
       await import("./entity-definitions/17-usda-food.entity");
-    const usdaReadSchemas: Record<string, ParseableSchema> =
-      usdaFoodEntity.readSchemas.output.shape;
-    const titleSchema = usdaReadSchemas[titleField];
-    expect(titleSchema).toBeDefined();
-    expect(titleSchema!.safeParse(null).success).toBe(false);
+    expectTitleSchemaRejectsNull(
+      usdaFoodEntity.readSchemas.output.shape,
+      titleField,
+    );
   }
 
   it("no entity has a nullable title: every titleField resolves to a non-null text field", async () => {

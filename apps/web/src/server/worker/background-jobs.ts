@@ -345,7 +345,7 @@ export async function enqueueBackgroundJobs(
   if (!queue) return false;
   const delaySeconds = normalizeDelaySeconds(options?.delaySeconds);
   // SAFETY: BACKGROUND_QUEUE is a Cloudflare Queue binding that accepts any
-  // JSON-serializable body (v3 kernel permits during transition and v4 direct jobs).
+  // JSON-serializable v4 direct job body.
   const directQueue = queue as unknown as DirectBackgroundQueueBinding;
   if (typeof directQueue.sendBatch === "function") {
     for (let offset = 0; offset < parsed.length; offset += 100)

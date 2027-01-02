@@ -62,69 +62,75 @@ const emptyAgg = (): DirectAgg => ({
   containerItemCount: 0,
 });
 
-/**
- * Compute every location's valuation rollup from the flat inventory + location
- * lists. A computed amount, including zero, counts as priced.
- */
-export function rollupLocationValuations(
-  entries: {
-    locationId: LocationId;
-    valuation: number | null;
-    replacementValue?: number | null;
-    valuationBasis?: InventoryValuationBasis | null;
-    valuationGap?: "price" | "conversion" | "unknown";
-    placement?: "stock" | "installed";
-    productName: string;
-  }[],
-  locations: {
-    id: LocationId;
-    parentId: LocationId | null;
-    /** Effective price of the SKU this location IS, when it is one. */
-    productPrice?: number | null;
-  }[],
-): Map<
-  LocationId,
-  LocationValuation & { basis: LocationValuationBasisEvidence }
-> {
+type LocationValuationEntry = {
+  locationId: LocationId;
+  valuation: number | null;
+  replacementValue?: number | null;
+  valuationBasis?: InventoryValuationBasis | null;
+  valuationGap?: "price" | "conversion" | "unknown";
+  placement?: "stock" | "installed";
+  productName: string;
+};
+
+type LocationRollupNode = {
+  id: LocationId;
+  parentId: LocationId | null;
+  /** Effective price of the SKU this location IS, when it is one. */
+  productPrice?: number | null;
+};
+
+type LocationRollupResult = LocationValuation & {
+  basis: LocationValuationBasisEvidence;
+};
+
+function getOrCreateAgg(
+  map: Map<LocationId, DirectAgg>,
+  id: LocationId,
+): DirectAgg {
+  let agg = map.get(id);
+  if (!agg) {
+    agg = emptyAgg();
+    map.set(id, agg);
+  }
+  return agg;
+}
+
+function accumulateEntry(agg: DirectAgg, e: LocationValuationEntry): void {
+  // Fixtures never reach the countable tallies, including the pricing
+  // breakdown: a "missing price" nudge you cannot act on by walking to a
+  // shelf is noise, and it would cap the pricing coverage meter forever.
+  if (e.placement === "installed") {
+    agg.installedItemCount += 1;
+    if (e.valuation !== null) agg.installedValuation += e.valuation;
+    return;
+  }
+  agg.itemCount += 1;
+  if (e.replacementValue != null) {
+    agg.replacement += e.replacementValue;
+    agg.replacementCount++;
+  }
+  if (e.valuation !== null) {
+    agg.valuation += e.valuation;
+    agg.priced += 1;
+    if (e.valuationBasis === "receipt") agg.receipt += 1;
+    else if (e.valuationBasis === "average_paid") agg.averagePaid += 1;
+    else if (e.valuationBasis === "kit_share") agg.kitShare++;
+    return;
+  }
+  if (e.valuationGap === "conversion") agg.missingConversion += 1;
+  else if (e.valuationGap === "unknown") agg.unknownValuation += 1;
+  else if (isMiscProduct(e.productName)) agg.miscNoPrice += 1;
+  else agg.missingPricing += 1;
+}
+
+function buildDirectAggs(
+  entries: LocationValuationEntry[],
+  locations: LocationRollupNode[],
+): Map<LocationId, DirectAgg> {
   const direct = new Map<LocationId, DirectAgg>();
   for (const e of entries) {
-    let agg = direct.get(e.locationId);
-    if (!agg) {
-      agg = emptyAgg();
-      direct.set(e.locationId, agg);
-    }
-    // Fixtures never reach the countable tallies, including the pricing
-    // breakdown: a "missing price" nudge you cannot act on by walking to a
-    // shelf is noise, and it would cap the pricing coverage meter forever.
-    if (e.placement === "installed") {
-      agg.installedItemCount += 1;
-      if (e.valuation !== null) {
-        agg.installedValuation += e.valuation;
-      }
-      continue;
-    }
-    agg.itemCount += 1;
-    if (e.replacementValue != null) {
-      agg.replacement += e.replacementValue;
-      agg.replacementCount++;
-    }
-    if (e.valuation !== null) {
-      agg.valuation += e.valuation;
-      agg.priced += 1;
-      if (e.valuationBasis === "receipt") agg.receipt += 1;
-      if (e.valuationBasis === "average_paid") agg.averagePaid += 1;
-      if (e.valuationBasis === "kit_share") agg.kitShare++;
-    } else if (e.valuationGap === "conversion") {
-      agg.missingConversion += 1;
-    } else if (e.valuationGap === "unknown") {
-      agg.unknownValuation += 1;
-    } else if (isMiscProduct(e.productName)) {
-      agg.miscNoPrice += 1;
-    } else {
-      agg.missingPricing += 1;
-    }
+    accumulateEntry(getOrCreateAgg(direct, e.locationId), e);
   }
-
   // A location that IS a product contributes its own price to its PARENT's
   // container tally, never to its own: "what is on this shelf" and "what is
   // this shelf" are different questions — the same split `installed` draws.
@@ -133,136 +139,140 @@ export function rollupLocationValuations(
   // location has a real parent that can own this container tally.
   for (const l of locations) {
     if (!l.parentId || l.productPrice == null) continue;
-    let agg = direct.get(l.parentId);
-    if (!agg) {
-      agg = emptyAgg();
-      direct.set(l.parentId, agg);
-    }
+    const agg = getOrCreateAgg(direct, l.parentId);
     agg.containerValuation += l.productPrice;
     agg.containerItemCount += 1;
   }
+  return direct;
+}
 
-  // Tree rollup: total = direct + Σ descendants (post-order, memoized).
+function buildChildrenByParent(
+  locations: LocationRollupNode[],
+): Map<LocationId, LocationId[]> {
   const childrenOf = new Map<LocationId, LocationId[]>();
   for (const l of locations) {
-    if (l.parentId) {
-      const sibs = childrenOf.get(l.parentId);
-      if (sibs) sibs.push(l.id);
-      else childrenOf.set(l.parentId, [l.id]);
-    }
+    if (!l.parentId) continue;
+    const sibs = childrenOf.get(l.parentId);
+    if (sibs) sibs.push(l.id);
+    else childrenOf.set(l.parentId, [l.id]);
   }
+  return childrenOf;
+}
 
-  type Rollup = LocationValuation & { basis: LocationValuationBasisEvidence };
-  const rollups = new Map<LocationId, Rollup>();
-  const visiting = new Set<LocationId>();
-  const computeTotal = (id: LocationId): Rollup => {
-    const memo = rollups.get(id);
-    if (memo) return memo;
-    const d = direct.get(id) ?? emptyAgg();
-    let totalValuation = d.valuation;
-    let totalItemCount = d.itemCount;
-    let tPriced = d.priced;
-    let tReceipt = d.receipt;
-    let tAveragePaid = d.averagePaid;
-    let tKitShare = d.kitShare;
-    let replacement = d.replacement;
-    let replacementCount = d.replacementCount;
-    let tMissing = d.missingPricing;
-    let tConversion = d.missingConversion;
-    let tUnknown = d.unknownValuation;
-    let tMisc = d.miscNoPrice;
-    let totalInstalledValuation = d.installedValuation;
-    let totalInstalledItemCount = d.installedItemCount;
-    let totalContainerValuation = d.containerValuation;
-    let totalContainerItemCount = d.containerItemCount;
-    if (!visiting.has(id)) {
-      // Guard against a malformed parent cycle (wouldCreateParentCycle should
-      // prevent these, but never recurse forever on bad data).
-      visiting.add(id);
-      for (const childId of childrenOf.get(id) ?? []) {
-        const ct = computeTotal(childId);
-        totalValuation += ct.totalValuation;
-        totalItemCount += ct.totalItemCount;
-        tPriced += ct.total.priced;
-        tReceipt += ct.basis.total.receipt;
-        tAveragePaid += ct.basis.total.averagePaid;
-        tKitShare += ct.basis.total.kitShare;
-        replacement += ct.basis.total.replacement?.value ?? 0;
-        replacementCount += ct.basis.total.replacement?.count ?? 0;
-        tMissing += ct.total.missingPricing;
-        tConversion += ct.total.missingConversion ?? 0;
-        tUnknown += ct.total.unknownValuation ?? 0;
-        tMisc += ct.total.miscNoPrice;
-        totalInstalledValuation += ct.installed?.totalValuation ?? 0;
-        totalInstalledItemCount += ct.installed?.totalItemCount ?? 0;
-        totalContainerValuation += ct.container?.totalValuation ?? 0;
-        totalContainerItemCount += ct.container?.totalItemCount ?? 0;
-      }
-      visiting.delete(id);
-    }
-    const v: Rollup = {
-      basis: {
-        direct: {
-          receipt: d.receipt,
-          averagePaid: d.averagePaid,
-          kitShare: d.kitShare,
-          ...(d.replacementCount
-            ? {
-                replacement: {
-                  value: round2(d.replacement),
-                  count: d.replacementCount,
-                },
-              }
-            : {}),
-        },
-        total: {
-          receipt: tReceipt,
-          averagePaid: tAveragePaid,
-          kitShare: tKitShare,
-          ...(replacementCount
-            ? {
-                replacement: {
-                  value: round2(replacement),
-                  count: replacementCount,
-                },
-              }
-            : {}),
-        },
-      },
-      directValuation: round2(d.valuation),
-      totalValuation: round2(totalValuation),
-      directItemCount: d.itemCount,
-      totalItemCount,
-      direct: {
-        priced: d.priced,
-        missingPricing: d.missingPricing,
-        missingConversion: d.missingConversion,
-        unknownValuation: d.unknownValuation,
-        miscNoPrice: d.miscNoPrice,
-      },
-      total: {
-        priced: tPriced,
-        missingPricing: tMissing,
-        missingConversion: tConversion,
-        unknownValuation: tUnknown,
-        miscNoPrice: tMisc,
-      },
-      installed: {
-        directValuation: round2(d.installedValuation),
-        totalValuation: round2(totalInstalledValuation),
-        directItemCount: d.installedItemCount,
-        totalItemCount: totalInstalledItemCount,
-      },
-      container: {
-        directValuation: round2(d.containerValuation),
-        totalValuation: round2(totalContainerValuation),
-        directItemCount: d.containerItemCount,
-        totalItemCount: totalContainerItemCount,
-      },
-    };
-    rollups.set(id, v);
-    return v;
+function addChildRollup(totals: DirectAgg, ct: LocationRollupResult): void {
+  totals.valuation += ct.totalValuation;
+  totals.itemCount += ct.totalItemCount;
+  totals.priced += ct.total.priced;
+  totals.receipt += ct.basis.total.receipt;
+  totals.averagePaid += ct.basis.total.averagePaid;
+  totals.kitShare += ct.basis.total.kitShare;
+  totals.replacement += ct.basis.total.replacement?.value ?? 0;
+  totals.replacementCount += ct.basis.total.replacement?.count ?? 0;
+  totals.missingPricing += ct.total.missingPricing;
+  totals.missingConversion += ct.total.missingConversion ?? 0;
+  totals.unknownValuation += ct.total.unknownValuation ?? 0;
+  totals.miscNoPrice += ct.total.miscNoPrice;
+  totals.installedValuation += ct.installed?.totalValuation ?? 0;
+  totals.installedItemCount += ct.installed?.totalItemCount ?? 0;
+  totals.containerValuation += ct.container?.totalValuation ?? 0;
+  totals.containerItemCount += ct.container?.totalItemCount ?? 0;
+}
+
+function formatBasisBucket(agg: DirectAgg) {
+  return {
+    receipt: agg.receipt,
+    averagePaid: agg.averagePaid,
+    kitShare: agg.kitShare,
+    ...(agg.replacementCount
+      ? {
+          replacement: {
+            value: round2(agg.replacement),
+            count: agg.replacementCount,
+          },
+        }
+      : {}),
   };
-  for (const l of locations) computeTotal(l.id);
+}
+
+function formatRollup(d: DirectAgg, t: DirectAgg): LocationRollupResult {
+  return {
+    basis: {
+      direct: formatBasisBucket(d),
+      total: formatBasisBucket(t),
+    },
+    directValuation: round2(d.valuation),
+    totalValuation: round2(t.valuation),
+    directItemCount: d.itemCount,
+    totalItemCount: t.itemCount,
+    direct: {
+      priced: d.priced,
+      missingPricing: d.missingPricing,
+      missingConversion: d.missingConversion,
+      unknownValuation: d.unknownValuation,
+      miscNoPrice: d.miscNoPrice,
+    },
+    total: {
+      priced: t.priced,
+      missingPricing: t.missingPricing,
+      missingConversion: t.missingConversion,
+      unknownValuation: t.unknownValuation,
+      miscNoPrice: t.miscNoPrice,
+    },
+    installed: {
+      directValuation: round2(d.installedValuation),
+      totalValuation: round2(t.installedValuation),
+      directItemCount: d.installedItemCount,
+      totalItemCount: t.installedItemCount,
+    },
+    container: {
+      directValuation: round2(d.containerValuation),
+      totalValuation: round2(t.containerValuation),
+      directItemCount: d.containerItemCount,
+      totalItemCount: t.containerItemCount,
+    },
+  };
+}
+
+/**
+ * Compute every location's valuation rollup from the flat inventory + location
+ * lists. A computed amount, including zero, counts as priced.
+ */
+export function rollupLocationValuations(
+  entries: LocationValuationEntry[],
+  locations: LocationRollupNode[],
+): Map<LocationId, LocationRollupResult> {
+  const direct = buildDirectAggs(entries, locations);
+  // Tree rollup: total = direct + Σ descendants (post-order, memoized).
+  const childrenOf = buildChildrenByParent(locations);
+  const acyclicMemo = new Map<LocationId, LocationRollupResult>();
+  const rollups = new Map<LocationId, LocationRollupResult>();
+  const visiting = new Set<LocationId>();
+
+  const computeTotal = (
+    id: LocationId,
+  ): { rollup: LocationRollupResult; cyclic: boolean } => {
+    const memo = acyclicMemo.get(id);
+    if (memo) return { rollup: memo, cyclic: false };
+    const d = direct.get(id) ?? emptyAgg();
+    const totals: DirectAgg = { ...d };
+    // Guard against a malformed parent cycle (wouldCreateParentCycle should
+    // prevent these, but never recurse forever or double-count on bad data).
+    visiting.add(id);
+    let cyclic = false;
+    for (const childId of childrenOf.get(id) ?? []) {
+      if (visiting.has(childId)) {
+        cyclic = true;
+        continue;
+      }
+      const { rollup: ct, cyclic: childCyclic } = computeTotal(childId);
+      if (childCyclic) cyclic = true;
+      addChildRollup(totals, ct);
+    }
+    visiting.delete(id);
+    const v = formatRollup(d, totals);
+    if (!cyclic) acyclicMemo.set(id, v);
+    return { rollup: v, cyclic };
+  };
+  for (const l of locations) rollups.set(l.id, computeTotal(l.id).rollup);
   return rollups;
 }

@@ -286,47 +286,51 @@ struct CalendarWeekGrid: View {
         .clipped()
     }
 
+    @ViewBuilder
     private func dayCell(_ cell: CalendarLayout.Cell, overflow: Int) -> some View {
-        let day = cell.day ?? 0
-        let inActive = model.range.active.contains(day)
-        let selected = model.selectedDay == day
-        let isToday = day == model.today
-        let summary = window.day(day)
-        let count = window.entries(on: day, where: model.isVisible).count
-        return Button {
-            onSelect(day)
-        } label: {
-            VStack(alignment: .leading, spacing: 0) {
-                dayHeading(day, inActive: inActive, isToday: isToday, summary: summary)
-                    .frame(height: header)
-                Spacer(minLength: 0)
-                if overflow > 0 {
-                    Text("+\(overflow) more")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(CubbyTokens.cta)
-                        .frame(height: lanePitch, alignment: .leading)
+        if let day = cell.day {
+            let inActive = model.range.active.contains(day)
+            let selected = model.selectedDay == day
+            let isToday = day == model.today
+            let summary = window.day(day)
+            let count = window.entries(on: day, where: model.isVisible).count
+            Button {
+                onSelect(day)
+            } label: {
+                VStack(alignment: .leading, spacing: 0) {
+                    dayHeading(day, inActive: inActive, isToday: isToday, summary: summary)
+                        .frame(height: header)
+                    Spacer(minLength: 0)
+                    if overflow > 0 {
+                        Text("+\(overflow) more")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(CubbyTokens.cta)
+                            .frame(height: lanePitch, alignment: .leading)
+                    }
                 }
-            }
-            .padding(.horizontal, CubbyTokens.Space.xs)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(selected ? CubbyTokens.well : inActive ? CubbyTokens.canvas : CubbyTokens.tray)
-            .overlay {
-                if selected {
-                    Rectangle().strokeBorder(CubbyTokens.cta, lineWidth: 2)
+                .padding(.horizontal, CubbyTokens.Space.xs)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(selected ? CubbyTokens.well : inActive ? CubbyTokens.canvas : CubbyTokens.tray)
+                .overlay {
+                    if selected {
+                        Rectangle().strokeBorder(CubbyTokens.cta, lineWidth: 2)
+                    }
                 }
+                .overlay(alignment: .trailing) {
+                    Rectangle().fill(CubbyTokens.hairline).frame(width: CubbyTokens.hairlineWidth)
+                }
+                .contentShape(Rectangle())
             }
-            .overlay(alignment: .trailing) {
-                Rectangle().fill(CubbyTokens.hairline).frame(width: CubbyTokens.hairlineWidth)
-            }
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityLabel(
+                CalendarStyle.accessibilityLabel(
+                    day: day, summary: summary, visibleCount: count, today: model.today)
+            )
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityHint("Shows the day")
+        } else {
+            Color.clear
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(
-            CalendarStyle.accessibilityLabel(
-                day: day, summary: summary, visibleCount: count, today: model.today)
-        )
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityHint("Shows the day")
     }
 
     private func dayHeading(_ day: EpochDay, inActive: Bool, isToday: Bool, summary: CalendarDay) -> some View

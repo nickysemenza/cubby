@@ -21,7 +21,6 @@ import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/sto
 
 import { purchaseAssignmentDirtySql } from "./purchase-assignment-dirty";
 
-/** Bump when the rules or their declared scoring metadata change. */
 const EXPENSE_QUALITY_RULES_VERSION = 7;
 
 /**

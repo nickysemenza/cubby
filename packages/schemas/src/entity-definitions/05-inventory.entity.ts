@@ -1244,19 +1244,13 @@ const entity = defineEntity(
           {
             table: "Product",
             match: { id: "id" },
-            columns: ["deletedAt", "id"],
+            columns: ["deletedAt", "id", "brandId"],
             path: [{ table: "InventoryEntry", from: "productId", to: "id" }],
           },
           ...attachedImageInputs([
             { table: "Product", from: "id", to: "id" },
             { table: "InventoryEntry", from: "productId", to: "id" },
           ]),
-          {
-            table: "Product",
-            match: { id: "id" },
-            columns: ["deletedAt", "brandId"],
-            path: [{ table: "InventoryEntry", from: "productId", to: "id" }],
-          },
           {
             table: "Vendor",
             match: { id: "id" },

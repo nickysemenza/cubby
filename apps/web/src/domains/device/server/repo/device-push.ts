@@ -32,6 +32,51 @@ import {
 
 type Registration = z.infer<typeof devicePushRegistration>;
 
+async function requireDeviceInstallOwner(
+  db: Database,
+  actor: ActorContext,
+  sessionId: string | null,
+  messages: { missingLogin: string; missingMember: string },
+) {
+  if (!actor.deviceInstallId || !actor.deviceId || !sessionId)
+    throw new Error(messages.missingLogin);
+  const owner = await currentMemberLedgerParty(db, actor);
+  if (!owner) throw new Error(messages.missingMember);
+  return { deviceInstallId: actor.deviceInstallId, sessionId, owner };
+}
+
+async function lockOwnedDeviceInstall(
+  tx: Database,
+  deviceInstallId: NonNullable<ActorContext["deviceInstallId"]>,
+  ownerId: NonNullable<
+    Awaited<ReturnType<typeof currentMemberLedgerParty>>
+  >["id"],
+) {
+  const [existing] = await getDb(tx)
+    .select()
+    .from(deviceInstall)
+    .where(
+      and(eq(deviceInstall.id, deviceInstallId), notDeleted(deviceInstall)),
+    )
+    .for("update");
+  if (!existing)
+    throw new Error("This install must belong to the signed-in member.");
+  const [parent] = await getDb(tx)
+    .select({ id: device.id })
+    .from(device)
+    .where(
+      and(
+        eq(device.id, existing.deviceId),
+        eq(device.ledgerPartyId, ownerId),
+        notDeleted(device),
+      ),
+    )
+    .limit(1);
+  if (!parent)
+    throw new Error("This install must belong to the signed-in member.");
+  return existing;
+}
+
 export async function registerDevicePush(
   db: Database,
   actor: ActorContext,
@@ -40,42 +85,23 @@ export async function registerDevicePush(
     enabled: boolean;
   },
 ) {
-  if (!actor.deviceInstallId || !actor.deviceId || !sessionId)
-    throw new Error(
+  const {
+    deviceInstallId,
+    sessionId: activeSessionId,
+    owner,
+  } = await requireDeviceInstallOwner(db, actor, sessionId, {
+    missingLogin:
       "Notification registration requires this install and an active app login.",
-    );
-  const owner = await currentMemberLedgerParty(db, actor);
-  if (!owner)
-    throw new Error(
+    missingMember:
       "Link this login to a household member before enabling notifications.",
-    );
+  });
   return withTokensScrubbed([input.token], () =>
     withTransactionDatabase(db, async (tx) => {
-      const [existing] = await getDb(tx)
-        .select()
-        .from(deviceInstall)
-        .where(
-          and(
-            eq(deviceInstall.id, actor.deviceInstallId!),
-            notDeleted(deviceInstall),
-          ),
-        )
-        .for("update");
-      if (!existing)
-        throw new Error("This install must belong to the signed-in member.");
-      const [parent] = await getDb(tx)
-        .select({ id: device.id })
-        .from(device)
-        .where(
-          and(
-            eq(device.id, existing.deviceId),
-            eq(device.ledgerPartyId, owner.id),
-            notDeleted(device),
-          ),
-        )
-        .limit(1);
-      if (!parent)
-        throw new Error("This install must belong to the signed-in member.");
+      const existing = await lockOwnedDeviceInstall(
+        tx,
+        deviceInstallId,
+        owner.id,
+      );
       const previous = devicePushRegistration.safeParse(
         existing.pushRegistration,
       ).data;
@@ -83,13 +109,13 @@ export async function registerDevicePush(
         previous &&
         previous.token === input.token &&
         previous.userId === actor.userId &&
-        previous.sessionId === sessionId &&
+        previous.sessionId === activeSessionId &&
         previous.environment === input.environment &&
         previous.appIdentity === input.appIdentity;
       const registration = devicePushRegistration.parse({
         ...input,
         userId: actor.userId,
-        sessionId,
+        sessionId: activeSessionId,
         generation: same ? previous.generation : crypto.randomUUID(),
       });
       await getDb(tx)
@@ -289,15 +315,16 @@ export async function registerDeliveryLiveActivity(
   { now = new Date() }: { now?: Date } = {},
 ) {
   const input = deliveryLiveActivityRegisterInput.parse(rawInput);
-  if (!actor.deviceInstallId || !actor.deviceId || !sessionId)
-    throw new Error(
+  const {
+    deviceInstallId,
+    sessionId: activeSessionId,
+    owner,
+  } = await requireDeviceInstallOwner(db, actor, sessionId, {
+    missingLogin:
       "Delivery Live Activity registration requires this install and an active app login.",
-    );
-  const owner = await currentMemberLedgerParty(db, actor);
-  if (!owner)
-    throw new Error(
+    missingMember:
       "Link this login to a household member before enabling delivery Live Activities.",
-    );
+  });
   // Capture what the member is dismissing now. Deferring this to a later sync would
   // also dismiss deliveries that arrive in between, such as overnight.
   const currentStateKey = input.dismissedSessionId
@@ -308,31 +335,11 @@ export async function registerDeliveryLiveActivity(
   );
   return withTokensScrubbed(secrets, () =>
     withTransactionDatabase(db, async (tx) => {
-      const [install] = await getDb(tx)
-        .select({ id: deviceInstall.id, deviceId: deviceInstall.deviceId })
-        .from(deviceInstall)
-        .where(
-          and(
-            eq(deviceInstall.id, actor.deviceInstallId!),
-            notDeleted(deviceInstall),
-          ),
-        )
-        .for("update");
-      if (!install)
-        throw new Error("This install must belong to the signed-in member.");
-      const [parent] = await getDb(tx)
-        .select({ id: device.id })
-        .from(device)
-        .where(
-          and(
-            eq(device.id, install.deviceId),
-            eq(device.ledgerPartyId, owner.id),
-            notDeleted(device),
-          ),
-        )
-        .limit(1);
-      if (!parent)
-        throw new Error("This install must belong to the signed-in member.");
+      const install = await lockOwnedDeviceInstall(
+        tx,
+        deviceInstallId,
+        owner.id,
+      );
 
       const [existing] = await getDb(tx)
         .select()
@@ -376,7 +383,7 @@ export async function registerDeliveryLiveActivity(
 
       const sameGeneration =
         sameOwner &&
-        existing.sessionId === sessionId &&
+        existing.sessionId === activeSessionId &&
         existing.pushToStartToken === nextPushToStart &&
         existing.activityToken === next.activityToken &&
         existing.activitySessionId === next.activitySessionId &&
@@ -401,7 +408,7 @@ export async function registerDeliveryLiveActivity(
             .update(deliveryLiveActivityRegistration)
             .set({
               userId: actor.userId,
-              sessionId,
+              sessionId: activeSessionId,
               generation,
               apnsEnvironment: input.environment,
               appIdentity: input.appIdentity,
@@ -419,7 +426,7 @@ export async function registerDeliveryLiveActivity(
             .values({
               deviceId: install.id,
               userId: actor.userId,
-              sessionId,
+              sessionId: activeSessionId,
               generation,
               apnsEnvironment: input.environment,
               appIdentity: input.appIdentity,

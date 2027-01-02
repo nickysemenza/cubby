@@ -32,9 +32,7 @@ import {
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
-const pricedVendor = related(vendor, (v) => eq(v.id, outer(price.vendorId)), {
-  includeDeleted: true,
-});
+const pricedVendor = related(vendor, (v) => eq(v.id, outer(price.vendorId)));
 const priceTitleSql = sql<string>`CASE
   WHEN ${pricedVendor.value<string>((v) => v.name)} IS NOT NULL
     THEN ${pricedVendor.value<string>((v) => v.name)} || ' · ' || ${calendarDaySql(outer(price.seenOn))}

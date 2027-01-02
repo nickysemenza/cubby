@@ -145,6 +145,14 @@ const normKey = (value: string): string =>
 const stringSetKey = (values: readonly string[]) =>
   JSON.stringify([...new Set(values.map(normKey))].sort());
 
+function stringListCell(values: readonly string[]): CellSpec {
+  if (values.length === 0) return emptyCell();
+  return {
+    cell: { kind: "text", text: values.join(", ") },
+    canonical: stringSetKey(values),
+  };
+}
+
 function textCell(
   value: string | null | undefined,
   options?: { mono?: boolean },
@@ -839,27 +847,14 @@ export function buildVendorCompareRows(
     makeRow(
       "aliases",
       "Aliases",
-      map((record) => {
-        if (!record.aliases.length) return emptyCell();
-        const canonical = stringSetKey(record.aliases);
-        return {
-          cell: { kind: "text", text: record.aliases.join(", ") },
-          canonical,
-        };
-      }),
+      map((record) => stringListCell(record.aliases)),
     ),
     makeRow(
       "statementLabels",
       "Statement labels",
-      map((record) => {
-        const labels = fieldValueOf(record.fields.statementLabels) ?? [];
-        if (labels.length === 0) return emptyCell();
-        const canonical = stringSetKey(labels);
-        return {
-          cell: { kind: "text", text: labels.join(", ") },
-          canonical,
-        };
-      }),
+      map((record) =>
+        stringListCell(fieldValueOf(record.fields.statementLabels) ?? []),
+      ),
     ),
     makeRow(
       "purchases",

@@ -470,7 +470,11 @@ async function planRevision(db: Database, input: FinancialAmountRevisionInput) {
             ? null
             : moneyToMinor(candidate.printedGrandTotal),
         tipMinor: tips.length
-          ? tips.reduce((sum, line) => sum + moneyToMinor(line.amount ?? 0), 0n)
+          ? tips.reduce(
+              (sum, line) =>
+                line.amount === null ? sum : sum + moneyToMinor(line.amount),
+              0n,
+            )
           : null,
       },
     ];

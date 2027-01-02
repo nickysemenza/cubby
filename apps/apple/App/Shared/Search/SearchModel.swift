@@ -368,7 +368,7 @@ final class SearchModel {
         guard canRunExtraGroups else {
             do {
                 let response = try await client.searchGrouped(
-                    text, kinds: scope.map { [$0] }, limit: 30)
+                    query, kinds: scope.map { [$0] }, limit: 30)
                 try Task.checkCancellation()
                 guard generation == searchGeneration else { return }
                 let serverGroups = Self.group(response.groups)
@@ -404,7 +404,7 @@ final class SearchModel {
         await withDiscardingTaskGroup { group in
             group.addTask {
                 await self.runLexicalLane(
-                    text, scope: scope, localGroups: localGroups, generation: generation, state: state)
+                    query, scope: scope, localGroups: localGroups, generation: generation, state: state)
             }
             group.addTask {
                 await self.runExtraMediaLane(
@@ -417,12 +417,12 @@ final class SearchModel {
     }
 
     private func runLexicalLane(
-        _ text: String, scope: EntityKey?, localGroups: [ResultGroup], generation: Int,
+        _ query: String, scope: EntityKey?, localGroups: [ResultGroup], generation: Int,
         state: ConcurrentSearchState
     ) async {
         do {
             let response = try await client.searchGrouped(
-                text, kinds: scope.map { [$0] }, limit: 30)
+                query, kinds: scope.map { [$0] }, limit: 30)
             try Task.checkCancellation()
             guard generation == searchGeneration else { return }
             let groups = Self.group(response.groups)

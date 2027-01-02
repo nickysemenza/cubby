@@ -267,7 +267,8 @@ export async function applyUpcDataWithSideEffects(
   const lookup = lookups.get(input.upc) ?? null;
 
   const data: UpcProductUpdate = {};
-  const lookupManufacturer = lookup?.brand ?? lookup?.manufacturer ?? null;
+  const lookupManufacturer =
+    lookup?.brand?.trim() || lookup?.manufacturer?.trim() || null;
   if (
     lookupManufacturer != null &&
     current.brandId === null &&
@@ -345,6 +346,17 @@ export interface FindOrCreateByUPCResult {
 const matched = (product: RawProductOutput): FindOrCreateByUPCResult => ({
   product,
   created: false,
+  sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
+});
+
+const emitCreated = ({
+  output: product,
+}: {
+  output: RawProductOutput;
+  entityId: ProductId;
+}): FindOrCreateByUPCResult => ({
+  product,
+  created: true,
   sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
 });
 
@@ -440,17 +452,6 @@ export async function findOrCreateByUPC(
   const existing = await findProductByGtin(db, upc);
   if (existing) return matched(existing);
 
-  const emitCreated = async ({
-    output: product,
-  }: {
-    output: RawProductOutput;
-    entityId: ProductId;
-  }): Promise<FindOrCreateByUPCResult> => ({
-    product,
-    created: true,
-    sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
-  });
-
   // Cascade create with cross-request race recovery. Each quickCreateProduct is
   // a single product INSERT, so a concurrent creator of the same UPC makes the
   // loser's INSERT throw a (raw) unique violation with nothing committed.
@@ -465,7 +466,7 @@ export async function findOrCreateByUPC(
       });
 
       if (food) {
-        return await emitCreated(
+        return emitCreated(
           await quickCreateProductRecord(
             db,
             {
@@ -490,7 +491,7 @@ export async function findOrCreateByUPC(
           db,
           externalIdentity(upcLookup).brandName,
         );
-        return await emitCreated(
+        return emitCreated(
           await createWithCoverRequest(
             db,
             {
@@ -508,7 +509,7 @@ export async function findOrCreateByUPC(
       }
 
       // 4. Nothing found anywhere - create with defaults
-      return await emitCreated(
+      return emitCreated(
         await quickCreateProductRecord(
           db,
           {
@@ -555,17 +556,6 @@ async function findOrCreateByISBN(
   const existing = await findProductByGtin(db, canonicalGtin);
   if (existing) return matched(existing);
 
-  const emitCreated = async ({
-    output: product,
-  }: {
-    output: RawProductOutput;
-    entityId: ProductId;
-  }): Promise<FindOrCreateByUPCResult> => ({
-    product,
-    created: true,
-    sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
-  });
-
   return runWithConflictRecovery(
     async () => {
       const external = await upcLookupClient.lookup(normalized.isbn13);
@@ -607,7 +597,7 @@ async function findOrCreateByISBN(
         actor,
       );
 
-      return await emitCreated(product);
+      return emitCreated(product);
     },
     async (error) => {
       const winner = await findProductByGtin(db, canonicalGtin);

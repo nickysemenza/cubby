@@ -281,15 +281,6 @@ export {
   rowSetFilterKeys,
 } from "./predicate-compiler";
 
-/**
- * The three boilerplate calls every entity list where-builder repeats —
- * `buildSearchConditions` + `declaredFilterPredicates`, `buildOrderBy` off the
- * generated sort roster, and `buildTakeSkip` — composed once per entity.
- *
- * A repository (`defineRepository`) keeps its own joins, cross-entity
- * subqueries, `readIntent` branches and row mappers, and only swaps in these
- * three calls. Every filter predicate is declared; `where` takes none by hand.
- */
 /** Entities with a declared sort roster — the only ones `orderBy` can serve. */
 type SortableEntity = keyof typeof generatedEntitySort;
 
@@ -402,7 +393,7 @@ type ListSelection<Row> =
 
 const isSearchableEntity = entityMembership(searchableEntities).has;
 const isScoredEntity = entityMembership(scoredEntities).has;
-const listSearchSchema = z
+export const listSearchSchema = z
   .object({ searchQuery: z.string().trim().min(1).max(100).optional() })
   .passthrough();
 const listIdsSchema = z
@@ -667,11 +658,6 @@ type ListReadDeclaration<Row> = ListReadOptions<Row> & {
   orderBy?: (filters: ListFilterValues) => SQL[] | undefined;
 };
 
-/** `options` is required exactly when the entity declares SQL it reads. */
-type ListScaffoldArgs<E extends Entity, Row> = [
-  options: ListScaffoldOptions<E, Row>,
-];
-
 type CompiledDerivedSql = {
   -readonly [Key in keyof AnyDerivedSql]: AnyDerivedSql[Key];
 };
@@ -803,7 +789,7 @@ export function listScaffold<
     shortcode: AnyColumn;
   },
   Row = InferSelectModel<T> & ListReadRow,
->(entity: E, table: T, ...[options]: ListScaffoldArgs<E, Row>) {
+>(entity: E, table: T, options: ListScaffoldOptions<E, Row>) {
   // Declared rollups compile from the manifest; a repository supplies only
   // the remaining value and predicate SQL.
   const rollups = declaredRollups(entity, table);
@@ -3203,22 +3189,20 @@ export function listScaffold<
       };
       const loadRowsByIds = async (ids: readonly string[]): Promise<Row[]> => {
         if (ids.length === 0) return [];
-        const rows = await (loadIds
-          ? loadIds(ids, projection)
-          : selectRows(
-              {
-                ...page,
-                where:
-                  !spec.joins &&
-                  (!spec.select || spec.scaffoldPagination === true)
-                    ? and(notDeleted(table), inArray(table.id, [...ids]))
-                    : and(where, inArray(table.id, [...ids])),
-                orderBy: [],
-                limit: ids.length,
-                offset: 0,
-              },
-              projection,
-            ));
+        if (loadIds) return loadIds(ids, projection);
+        const rows = await selectRows(
+          {
+            ...page,
+            where:
+              !spec.joins && (!spec.select || spec.scaffoldPagination === true)
+                ? and(notDeleted(table), inArray(table.id, [...ids]))
+                : and(where, inArray(table.id, [...ids])),
+            orderBy: [],
+            limit: ids.length,
+            offset: 0,
+          },
+          projection,
+        );
         const keyed = new Map(
           rows.map((row) => [listRowIdSchema.parse(row).id, row]),
         );

@@ -384,4 +384,42 @@ struct RecordStoryTests {
         #expect(runHeader.score == nil)
         #expect(runHeader.label == "Updating")
     }
+
+    @Test
+    func purchaseSideProseCardsOnlyAppearOnOverviewTab() {
+        let page = EntityCatalog[.purchase].presentation.page
+        let plan = DetailPagePlanner.plan(
+            page: page, actions: [], loadOf: { _ in .ready() }, can: { _ in true })
+        for tab in RecordPageTabs.Purchase.allCases {
+            #expect(
+                RecordPageContent.showsSideProseCards(
+                    activeTab: tab.rawValue, purchaseTab: tab, in: plan, page: page)
+                    == (tab == .overview))
+        }
+        #expect(
+            RecordPageContent.showsSideProseCards(
+                activeTab: RecordPageTabs.overview, purchaseTab: nil, in: plan, page: page))
+        #expect(
+            !RecordPageContent.showsSideProseCards(
+                activeTab: RecordPageTabs.checklist, purchaseTab: nil, in: plan, page: page))
+    }
+
+    @Test
+    func purchaseStrongSettlementWarningsRaiseToPageLevelNotices() throws {
+        let payload: JSONValue = [
+            "blocks": [
+                [
+                    "kind": "note",
+                    "text": "Synthetic settlement mismatch",
+                    "tone": "warning",
+                    "strong": true,
+                ]
+            ]
+        ]
+        let presentation = ReportPresentation(try payload.decoded() as EntityReportOut)
+        let raised = RecordPageNotice.raisedReportWarnings(
+            slot: .purchaseFinancialSettlement, in: presentation)
+        #expect(raised.notices.map(\.title) == ["Synthetic settlement mismatch"])
+        #expect(raised.filtered.blocks.isEmpty)
+    }
 }

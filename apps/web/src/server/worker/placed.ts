@@ -227,6 +227,7 @@ export async function forwardToPlaced(env: Env, event: PlacedEvent) {
       response.headers.get("cf-placement") ??
       undefined;
     if (response.status === 404) {
+      await response.body?.cancel();
       annotateActiveSpan({
         "cubby.forward": "fallback",
         "cubby.forward.id": forwardId,
@@ -242,8 +243,10 @@ export async function forwardToPlaced(env: Env, event: PlacedEvent) {
       "cubby.forward.id": forwardId,
       "cloudflare.forwarded_placement": placement,
     });
-    if (!response.ok)
+    if (!response.ok) {
+      await response.body?.cancel();
       throw new Error(`Background forwarding failed: ${response.status}`);
+    }
     return { response, forwardId, startedAt };
   } catch (error) {
     captureForwardUnknownOutcome(error, {

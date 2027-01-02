@@ -201,42 +201,36 @@ export const purchaseImportHandlers = implementOperationDomain(
           "A household member must undo a sender attribution.",
         );
       }
-      if ("questionId" in input) {
-        const undone = await undoVendorSenderQuestionAnswer(
-          context.db,
-          context.actorContext,
-          { questionId: input.questionId, memberPartyId: party.id },
-        );
-        return {
-          operationId: undone.operationId,
-          sender: undone.sender,
-          restoredVendorIds: undone.restoredVendorShortcodes,
-          replayed: undone.replayed,
-        };
-      }
-      const undone = await withTransactionDatabase(context.db, async (db) => {
-        const result = await undoSenderAttribution(
-          db,
-          "operationId" in input
-            ? {
-                operationId: input.operationId,
-                sender: input.sender,
-                auditEntryKeys: input.auditEntryKeys,
+      const undone =
+        "questionId" in input
+          ? await undoVendorSenderQuestionAnswer(
+              context.db,
+              context.actorContext,
+              { questionId: input.questionId, memberPartyId: party.id },
+            )
+          : await withTransactionDatabase(context.db, async (db) => {
+              const result = await undoSenderAttribution(
+                db,
+                "operationId" in input
+                  ? {
+                      operationId: input.operationId,
+                      sender: input.sender,
+                      auditEntryKeys: input.auditEntryKeys,
+                    }
+                  : {
+                      sender: input.sender,
+                      auditEntryKeys: input.auditEntryKeys,
+                    },
+                context.actorContext,
+              );
+              if (!result.replayed) {
+                await recordTargetedRepairHints(db, {
+                  senders: [result.sender],
+                  vendorIds: result.restoredVendorIds,
+                });
               }
-            : {
-                sender: input.sender,
-                auditEntryKeys: input.auditEntryKeys,
-              },
-          context.actorContext,
-        );
-        if (!result.replayed) {
-          await recordTargetedRepairHints(db, {
-            senders: [result.sender],
-            vendorIds: result.restoredVendorIds,
-          });
-        }
-        return result;
-      });
+              return result;
+            });
       return {
         operationId: undone.operationId,
         sender: undone.sender,

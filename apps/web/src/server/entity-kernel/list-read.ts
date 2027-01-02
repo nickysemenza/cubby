@@ -19,7 +19,10 @@ import {
   publicFieldEnvelopeRows,
   selectedFieldEnvelopeSchema,
 } from "~/server/generic/derived/repo/public-read";
-import { withListGroupBy } from "~/server/generic/list/repo/list";
+import {
+  listSearchSchema,
+  withListGroupBy,
+} from "~/server/generic/list/repo/list";
 import type { ListReadPage } from "~/server/generic/list/repo/list-contracts";
 import { listTotalLabels } from "~/server/generic/list/repo/list-display-labels";
 import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
@@ -69,6 +72,7 @@ const viewCountsInputSchema = z.object({
     z.object({ id: z.string(), filters: z.record(z.string(), z.unknown()) }),
   ),
 });
+
 const inputSchema = z.object({
   filters: z.record(z.string(), z.unknown()),
   pagination: z
@@ -89,38 +93,29 @@ const inputSchema = z.object({
 
 const listReadRowsSchema = z.array(listReadRowSchema);
 type SelectedEnvelopeSchema = ReturnType<typeof selectedFieldEnvelopeSchema>;
-const extendChildCount = (schema: SelectedEnvelopeSchema) =>
-  schema.extend({ childCount: listChildCountSchema });
-const nestedSchemas = new WeakMap<
-  SelectedEnvelopeSchema,
-  ReturnType<typeof extendChildCount>
->();
-/** Tree pages add their structural child count to the memoized selection. */
-const withChildCount = (schema: SelectedEnvelopeSchema) => {
-  let nested = nestedSchemas.get(schema);
-  if (!nested) {
-    nested = extendChildCount(schema);
-    nestedSchemas.set(schema, nested);
-  }
-  return nested;
+const memoizeSchemaExtension = <T>(
+  extend: (schema: SelectedEnvelopeSchema) => T,
+) => {
+  const cache = new WeakMap<SelectedEnvelopeSchema, T>();
+  return (schema: SelectedEnvelopeSchema): T => {
+    let extended = cache.get(schema);
+    if (!extended) {
+      extended = extend(schema);
+      cache.set(schema, extended);
+    }
+    return extended;
+  };
 };
-const extendGroupFold = (schema: SelectedEnvelopeSchema) =>
+/** Tree pages add their structural child count to the memoized selection. */
+const withChildCount = memoizeSchemaExtension((schema) =>
+  schema.extend({ childCount: listChildCountSchema }),
+);
+const withGroupFoldSchema = memoizeSchemaExtension((schema) =>
   schema.extend({
     groupFold: listGroupFoldSchema,
     groupDiff: listGroupDiffSchema,
-  });
-const foldedSchemas = new WeakMap<
-  SelectedEnvelopeSchema,
-  ReturnType<typeof extendGroupFold>
->();
-const withGroupFoldSchema = (schema: SelectedEnvelopeSchema) => {
-  let folded = foldedSchemas.get(schema);
-  if (!folded) {
-    folded = extendGroupFold(schema);
-    foldedSchemas.set(schema, folded);
-  }
-  return folded;
-};
+  }),
+);
 export function defineListOperations<
   E extends ListEntity,
   S extends EntityBindingSchemas,
@@ -179,13 +174,14 @@ export function defineListOperations<
       const pagination = input.pagination ?? { pageIndex: 0, pageSize: 50 };
       const nesting = parseNesting(binding, input.nesting);
       const scoped = await scopedFilters(context, input, nesting);
+      const searchQuery = listSearchSchema.parse(scoped).searchQuery;
       const result = await withListReadTracing(
         { entity: binding.entity, fields: projection.length },
         () =>
           reader(
             context,
             scoped,
-            parseSorts(binding, input.sort, Boolean(input.filters.searchQuery)),
+            parseSorts(binding, input.sort, Boolean(searchQuery)),
             pagination,
             projection,
             {

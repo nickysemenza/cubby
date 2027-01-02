@@ -92,6 +92,25 @@ function parseExpenseFilters<TSearch extends object>(
   );
 }
 
+function exactBucketSubtreeOverrides(
+  filter: Record<string, string>,
+  fallback?: {
+    includeSubProjects?: string;
+    includeSubSpendingCategories?: string;
+    includeSubProductCategories?: string;
+  },
+) {
+  return {
+    includeSubProjects: filter.project ? "false" : fallback?.includeSubProjects,
+    includeSubSpendingCategories: filter.spendingCategory
+      ? "false"
+      : fallback?.includeSubSpendingCategories,
+    includeSubProductCategories: filter.productCategory
+      ? "false"
+      : fallback?.includeSubProductCategories,
+  };
+}
+
 /**
  * `view=analytics` — chart-first read over `expense.analytics`'s
  * server-side aggregates (see packages/schemas/src/project.ts's
@@ -169,15 +188,7 @@ export function ExpenseAnalyticsView() {
           ...prev,
           // A project bucket is one exact project; otherwise the Ledger
           // keeps the default sub-project subtree.
-          includeSubProjects: filter.project
-            ? "false"
-            : prev.includeSubProjects,
-          includeSubSpendingCategories: filter.spendingCategory
-            ? "false"
-            : prev.includeSubSpendingCategories,
-          includeSubProductCategories: filter.productCategory
-            ? "false"
-            : prev.includeSubProductCategories,
+          ...exactBucketSubtreeOverrides(filter, prev),
           // Exact month bounds supersede a relative date preset.
           date: filter.dateFrom || filter.dateTo ? undefined : prev.date,
           // These totals cover everyone; Mine must not narrow their rows.
@@ -261,13 +272,7 @@ export function ProjectExpenseAnalytics({ projectId }: { projectId: string }) {
         to: "/finance/expenses",
         search: {
           ...scope,
-          includeSubProjects: filter.project ? "false" : undefined,
-          includeSubSpendingCategories: filter.spendingCategory
-            ? "false"
-            : undefined,
-          includeSubProductCategories: filter.productCategory
-            ? "false"
-            : undefined,
+          ...exactBucketSubtreeOverrides(filter),
           ...filter,
           view: "table",
         },

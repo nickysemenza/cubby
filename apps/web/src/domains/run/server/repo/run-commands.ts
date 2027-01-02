@@ -11,7 +11,6 @@ import {
 import {
   isExecutedRunPurpose,
   isStepRunPurpose,
-  mailResearchRunInput,
   runPurpose,
 } from "@cubby/schemas/run-fields";
 import { runStepState } from "@cubby/schemas/run-step";
@@ -45,6 +44,7 @@ import {
 } from "../run-control-rules";
 import {
   agentRunControlledBy,
+  isReceiptRepairMailRun,
   runAgentStoppableBy,
   workflowRunControlledBy,
 } from "./control-scope";
@@ -295,9 +295,7 @@ export async function loadRunCommandStates(
         hasLiveSuccessor: row.liveSuccessorId !== null,
         unresolvedTargets: targets.unresolved,
         hasOwnedInputs: targets.owned > 0,
-        receiptRepair: Boolean(
-          mailResearchRunInput.safeParse(row.mailInput).data?.receiptRepair,
-        ),
+        receiptRepair: isReceiptRepairMailRun(purpose, row.mailInput),
         coordinatorStarted: row.coordinatorStartedAt !== null,
         retired: row.retiredAt !== null,
         inputErased: row.inputErased,

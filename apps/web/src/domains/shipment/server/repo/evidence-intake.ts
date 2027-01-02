@@ -26,6 +26,7 @@ import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, desc, eq, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { activeMemberLedgerPartyIds } from "~/domains/ledger-party/server/repo/member-party-ids";
 import {
   currentOrderKeys,
   readRetainedMail,
@@ -78,10 +79,10 @@ import {
   vendorPackageLink,
 } from "~/domains/shipment/server/repo/carrier-recognition";
 import {
+  loadShipmentIdentityWindow,
   shipmentCarrierKeySql,
   shipmentEventDaySql,
   shipmentIdentityCandidatesSql,
-  shipmentIdentityWindowSql,
   shipmentTrackingKeySql,
 } from "~/domains/shipment/server/repo/shipment-identity-sql";
 import {
@@ -106,7 +107,6 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { requested, requestedRows } from "~/server/db/helpers/requested";
 import {
   email,
-  ledgerParty,
   purchase,
   run,
   shipment,
@@ -281,7 +281,10 @@ export async function purchaseReference(
   return row.id;
 }
 
-async function shipmentSourceOwners(db: Database, shipmentId: string) {
+export async function shipmentObservationSourceOwners(
+  db: Database,
+  where: ReturnType<typeof eq>,
+) {
   const sources = await getDb(db)
     .select({
       ownerId: sql<
@@ -295,14 +298,19 @@ async function shipmentSourceOwners(db: Database, shipmentId: string) {
     )
     .leftJoin(email, eq(email.id, shipmentSourceCapture.emailId))
     .leftJoin(shopOrder, eq(shopOrder.id, shipmentSourceCapture.shopOrderId))
-    .where(
-      eq(shipmentObservation.shipmentId, parseEntityId("shipment", shipmentId)),
-    );
+    .where(where);
   return [
     ...new Set(
       sources.flatMap((source) => (source.ownerId ? [source.ownerId] : [])),
     ),
   ];
+}
+
+async function shipmentSourceOwners(db: Database, shipmentId: string) {
+  return shipmentObservationSourceOwners(
+    db,
+    eq(shipmentObservation.shipmentId, parseEntityId("shipment", shipmentId)),
+  );
 }
 
 export async function assertShipmentAssociation(
@@ -446,19 +454,10 @@ export async function prepareSourceCapture(
     .where(and(eq(email.id, emailId), notDeleted(email)))
     .limit(1);
   if (!message?.orderMailId) return;
-  const parties = await getDb(db)
-    .select({ id: ledgerParty.id })
-    .from(ledgerParty)
-    .where(
-      and(
-        eq(ledgerParty.userId, actor.userId),
-        eq(ledgerParty.kind, "member"),
-        notDeleted(ledgerParty),
-      ),
-    );
-  if (!parties.length) return;
+  const ledgerPartyIds = await activeMemberLedgerPartyIds(db, actor.userId);
+  if (!ledgerPartyIds.length) return;
   const [identity] = await readRetainedMailIdentity(db, {
-    ledgerPartyIds: parties.map((row) => row.id),
+    ledgerPartyIds,
     orderMailIds: [message.orderMailId],
   });
   if (
@@ -477,7 +476,7 @@ export async function prepareSourceCapture(
     (await captureExists(db, sourceKey, source.checksum));
   if (captured && message.keyed) return;
   const [original] = await readRetainedMail(db, {
-    ledgerPartyIds: parties.map((row) => row.id),
+    ledgerPartyIds,
     orderMailIds: [message.orderMailId],
   });
   if (
@@ -620,22 +619,13 @@ export async function retainSourceCapture(
       return constraintViolation(
         "Shipment Email requires a retained original.",
       );
-    const parties = await getDb(db)
-      .select({ id: ledgerParty.id })
-      .from(ledgerParty)
-      .where(
-        and(
-          eq(ledgerParty.userId, actor.userId),
-          eq(ledgerParty.kind, "member"),
-          notDeleted(ledgerParty),
-        ),
-      );
+    const ledgerPartyIds = await activeMemberLedgerPartyIds(db, actor.userId);
     // Identity only: the original's content is an R2 read, needed just to
     // create a capture that was not prepared before the lock.
     const [original] = await readRetainedMailIdentity(
       db,
       {
-        ledgerPartyIds: parties.map((row) => row.id),
+        ledgerPartyIds,
         orderMailIds: [message.orderMailId],
       },
       "share",
@@ -1046,14 +1036,7 @@ async function retainedPackageShipment(
       )
     )
       return false;
-    const period = identityWindowSchema.parse(
-      (
-        await getDb(db).execute(
-          sql`SELECT first_day::text AS first, last_day::text AS last FROM ${shipmentIdentityWindowSql(sql`${candidate.id}::uuid`)} w`,
-          "objects",
-        )
-      )[0],
-    );
+    const period = await loadShipmentIdentityWindow(db, candidate.id);
     return Boolean(
       period.first &&
       input.window.first &&
@@ -2013,7 +1996,6 @@ async function reviewPacketCarrierProjection(
   identity: ShipmentIdentityCandidates,
   notificationDate: PacketContext["notificationDate"],
 ) {
-  const database = getDb(tdb);
   const {
     suggestion,
     carrier,
@@ -2024,14 +2006,7 @@ async function reviewPacketCarrierProjection(
     effectiveObservations,
   } = prepared;
   const existingDates = row
-    ? identityWindowSchema.parse(
-        (
-          await database.execute(
-            sql`SELECT first_day::text AS first, last_day::text AS last FROM ${shipmentIdentityWindowSql(sql`${row.id}::uuid`)} w`,
-            "objects",
-          )
-        )[0],
-      )
+    ? await loadShipmentIdentityWindow(tdb, row.id)
     : null;
   const carrierHistory =
     row || references.length

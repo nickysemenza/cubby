@@ -158,8 +158,9 @@ package struct RunLiveWallTimeText: View {
     }
 
     package var body: some View {
-        let fallback = row.raw.recordValue("wallTime")?.stringValue ?? "In progress"
-        if RunFieldPresentation.isActive(in: row.raw),
+        let isActive = RunFieldPresentation.isActive(in: row.raw)
+        let fallback = row.raw.recordValue("wallTime")?.stringValue ?? (isActive ? "In progress" : "—")
+        if isActive,
             let startedAt = RunFieldPresentation.startedAtDate(in: row.raw)
         {
             TimelineView(.periodic(from: .now, by: 1)) { context in

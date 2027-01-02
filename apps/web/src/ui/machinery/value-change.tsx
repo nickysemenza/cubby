@@ -19,11 +19,10 @@ export function semanticChangeValue(
   if (value === null || value === undefined || typeof value !== "object")
     return typeof value === "string" ||
       typeof value === "number" ||
-      typeof value === "boolean"
+      typeof value === "boolean" ||
+      value === null
       ? value
-      : value == null
-        ? value
-        : undefined;
+      : undefined;
   let nodes = 0;
   const tooLarge = new Error("Value exceeds change-feedback budget");
   try {

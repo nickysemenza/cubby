@@ -134,9 +134,26 @@ it("filters inspected results in inventory and toggles search timings", async ()
     expect(
       screen.queryByRole("button", { name: "Inspect Sample soup" }),
     ).toBeNull();
+    expect(screen.getByText("1 direct match")).toBeVisible();
+    expect(screen.queryByText(/Showing 1 of 101/)).toBeNull();
     expect(
       screen.getByRole("complementary", { name: "Sample wrench preview" }),
     ).toBeVisible();
+    // Arrow keys inside an unrelated textarea must not hijack selection.
+    const textarea = document.createElement("textarea");
+    document.body.append(textarea);
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "In inventory (1)" }));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Inspect Sample soup" }),
+      );
+      fireEvent.keyDown(textarea, { key: "ArrowDown" });
+      expect(
+        screen.getByRole("complementary", { name: "Sample soup preview" }),
+      ).toBeVisible();
+    } finally {
+      textarea.remove();
+    }
     fireEvent.click(screen.getByRole("button", { name: "Timings" }));
     expect(screen.getByLabelText("Search timings")).toBeVisible();
   } finally {
@@ -347,6 +364,10 @@ it("keeps direct image filenames visible while visual suggestions are collapsed"
   );
   try {
     await screen.findByText("Sample wrench");
+    // Before opening Photos, truncated direct images present in media.photos must not be double-counted.
+    expect(screen.getByRole("button", { name: /Photos/ })).toHaveTextContent(
+      "Photos4",
+    );
     fireEvent.click(screen.getByRole("button", { name: /Photos/ }));
     expect(
       screen.getByText("Showing 1 of 2 direct photos · 3 similar suggestions"),
@@ -384,10 +405,13 @@ it("hides a previous command result immediately when the query changes", () => {
     countsByKind: { product: 1 },
     cappedKinds: [],
   });
-  client.setQueryData(search.relatedGrouped.queryKey({ query, limit: 6 }), {
-    status: "ready",
-    groups: [],
-  });
+  client.setQueryData(
+    search.relatedGrouped.queryKey({ query, limit: 6, rerank: false }),
+    {
+      status: "ready",
+      groups: [],
+    },
+  );
   for (const operation of [search.photos, search.documents]) {
     client.setQueryData(operation.queryKey({ query, limit: 5 }), {
       status: "ready",

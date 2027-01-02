@@ -31,12 +31,15 @@ export async function lookupUPCitemdb(
   runtime: UPCitemdbRuntime,
 ): Promise<ExternalLookupResult> {
   try {
-    const response = await runtime.fetch(`${UPCITEMDB_API_URL}?upc=${upc}`, {
-      headers: {
-        Accept: "application/json",
+    const response = await runtime.fetch(
+      `${UPCITEMDB_API_URL}?upc=${encodeURIComponent(upc)}`,
+      {
+        headers: {
+          Accept: "application/json",
+        },
+        signal: runtime.timeoutSignal(TIMEOUT_MS),
       },
-      signal: runtime.timeoutSignal(TIMEOUT_MS),
-    });
+    );
 
     if (!response.ok) {
       if (response.status === 404) return { status: "not_found" };

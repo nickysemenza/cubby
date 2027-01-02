@@ -109,7 +109,6 @@ const BARE_TIER_WORDS = new Set([
   "essential",
 ]);
 
-/** Whether a receipt title contains an unresolved template placeholder. */
 export const hasUnresolvedTitlePlaceholder = (title: string): boolean =>
   UNRESOLVED_TEMPLATE_TOKEN.test(title);
 

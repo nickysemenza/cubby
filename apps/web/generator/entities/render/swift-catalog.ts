@@ -67,7 +67,8 @@ import {
 import { SECTION_ACTION_IDS } from "@cubby/schemas/entity-section-actions";
 import { presenceFilter } from "@cubby/schemas/pagination";
 import { generatedHeader } from "../../artifacts.ts";
-import { recordFact } from "./metadata.ts";
+import { isRequiredOnCreate, recordFact } from "./metadata.ts";
+import { resolvedPrimarySearch } from "./shared.ts";
 import { parseRangeBounds } from "@cubby/schemas/values/filter";
 import { recordPageOf } from "../declaration-types.ts";
 import {
@@ -503,11 +504,7 @@ const fieldJSON = (
           }
         : null,
     inCreate: fieldModel.create.includes(field.key),
-    // Required when the create schema rejects `undefined` (the same rule as
-    // `requiredOnCreate` in `entity-field-model.gen.ts`).
-    requiredOnCreate:
-      field.validation.create !== null &&
-      !field.validation.create.safeParse(undefined).success,
+    requiredOnCreate: isRequiredOnCreate(field.validation.create),
     inUpdate: fieldModel.update.includes(field.key),
     ...fieldDisplayJSON(field.display),
     additiveForRecord: isAdditiveForRecord(field.provenance),
@@ -943,20 +940,16 @@ const entityJSON = (
       `${context}: primary search must resolve to a scalar filter parameter`,
     );
   // Native sends wire parameters, while the browser binds filter column ids.
-  const primarySearch = declaredSearch
+  const basePrimarySearch = resolvedPrimarySearch(entity);
+  const primarySearch = basePrimarySearch
     ? {
         key:
-          searchFilter?.wire.kind === "param"
+          declaredSearch && searchFilter?.wire.kind === "param"
             ? searchFilter.wire.name
-            : declaredSearch.key,
-        placeholder: declaredSearch.placeholder,
+            : basePrimarySearch.key,
+        placeholder: basePrimarySearch.placeholder,
       }
-    : entity.contract !== null && searchable
-      ? {
-          key: "searchQuery",
-          placeholder: `Search ${plural.toLowerCase()} or shortcode`,
-        }
-      : null;
+    : null;
   const presentation = entity.listFields.presentation;
   const fieldKeySet = new Set(entity.fieldModel.fields.map(({ key }) => key));
   const sortFields = [...(entity.fieldModel.sort?.fields ?? [])];
@@ -1115,10 +1108,6 @@ const checkCatalogKeys = (entities: readonly CompiledEntity[]) => {
     ];
     if (!entity.route?.basePath)
       throw new Error(`${entity.key} has an empty basePath.`);
-    if (entity.shortcode !== null && !/^[A-Z]{2,5}-$/u.test(entity.shortcode))
-      throw new Error(
-        `${entity.key} shortcode prefix ${entity.shortcode} is not 2-5 capitals and a dash.`,
-      );
     for (const claim of claims) {
       const owner = seen.get(claim);
       if (owner !== undefined)

@@ -7,7 +7,6 @@ const loadDeviceQualityRecords = qualityRecords("device", device, {
   ledgerPartyId: device.ledgerPartyId,
 });
 
-/** Bump when the rules or their declared scoring metadata change. */
 const DEVICE_QUALITY_RULES_VERSION = 1;
 
 export const deviceChecks = defineStoredEntityChecks({

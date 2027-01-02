@@ -420,10 +420,7 @@ export const createFinancialAccount = defineMutationWriter({
     data: FinancialAccountCreateInput,
     actor: ActorContext,
   ) => {
-    const identity =
-      data.identity.kind === "credit_card"
-        ? withCardIdentityFields(data.identity, data)
-        : data.identity;
+    const identity = withCardIdentityFields(data.identity, data);
     const id = await withTransaction(db, async (tx) => {
       await acquireMoneyLock(tx);
       await assertAliasesAvailable(tx, data.sourceAliases);

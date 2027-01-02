@@ -344,8 +344,7 @@ function MailCoverageWorkspace({
           return (
             memberScope.includes(owner) &&
             (!mailboxId || row.mailboxId === mailboxId) &&
-            (visibleMailboxIds.size === 0 ||
-              visibleMailboxIds.has(row.mailboxId))
+            visibleMailboxIds.has(row.mailboxId)
           );
         })
         .sort(
@@ -693,7 +692,7 @@ function MailCoverageWorkspace({
 
         <Description size="xs">{activeMeta.description}</Description>
 
-        <TabsContent value={activeView} keepMounted>
+        <TabsContent value={activeView}>
           {activeView === "charges" ? (
             <ChargesTable
               key={memberScope.isBoth ? "charges-both" : "charges-mine"}

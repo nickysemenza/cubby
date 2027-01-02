@@ -69,6 +69,7 @@ import type {
   KernelUnitRunner,
 } from "~/server/mcp/kernel-actions";
 import { assertPiWriteScope } from "~/server/mcp/pi-write-scope";
+import { isMcpPrincipal } from "~/server/mcp/principal-context";
 import {
   executePurchaseAgentMutation,
   purchaseAgentSelfGoverned,
@@ -166,18 +167,8 @@ function principalFromExtra(extra: ToolExtra): Principal {
 
 function principalInExtra(extra: ToolExtra): Principal | undefined {
   const candidate: unknown = extra.http?.authInfo?.extra?.principal;
-  return isPrincipal(candidate) ? candidate : undefined;
+  return isMcpPrincipal(candidate) ? candidate : undefined;
 }
-
-const principalFields = z.looseObject({
-  channel: z.string(),
-  context: z.looseObject({
-    db: z.custom((value) => value !== undefined),
-    actorContext: z.custom((value) => value !== undefined),
-  }),
-});
-const isPrincipal = (value: unknown): value is Principal =>
-  principalFields.safeParse(value).success;
 
 const toolEntityExtractors = new WeakMap<
   McpServer,
@@ -1191,7 +1182,7 @@ function boundSource(binding: McpToolBindings[string]): McpToolSource {
  * Bound registries (tests, the catalog snapshot) compile in place; the
  * Worker's generated sources load each tool's binding on use.
  */
-function compileTools(
+export function compiledMcpTools(
   bindings: McpToolBindings | McpToolSources,
   descriptions: ToolDescriptions,
 ): CompiledTool[] {
@@ -1359,7 +1350,7 @@ export function registerMcpTools(
   descriptions: Readonly<Record<string, { description: string }>>,
   runtime: McpToolRegistrationRuntime = {},
 ): void {
-  const tools = compileTools(bindings, descriptions);
+  const tools = compiledMcpTools(bindings, descriptions);
   for (const tool of tools) {
     const siblingName = tool.name.endsWith("_read")
       ? tool.name.slice(0, -"_read".length)
@@ -1601,20 +1592,23 @@ function toolHandler(
         // A self-governed writer that reads the envelope must name the
         // delegated Run; one without it (mail.*) is bound by the actor's
         // delegated runId instead.
+        const requireExecution = () => {
+          if (execution) return execution;
+          stage = "input";
+          execution = requiredRunExecutionSchema.parse(params, {
+            error: () =>
+              "Purchase-agent writes require the run execution envelope",
+          })._runExecution;
+          return execution;
+        };
         if (delegation && mutation && governed && action.keepsRunExecution) {
-          if (!execution) {
-            stage = "input";
-            execution = requiredRunExecutionSchema.parse(params, {
-              error: () =>
-                "Purchase-agent writes require the run execution envelope",
-            })._runExecution;
-          }
+          const required = requireExecution();
           const [delegatedRun] = await getDb(principal.context.db)
             .select({ id: runTable.id })
             .from(runTable)
             .where(eq(runTable.id, runEntityId.parse(delegation.runId)))
             .limit(1);
-          if (delegatedRun?.id !== execution.runId)
+          if (delegatedRun?.id !== required.runId)
             throw createAppError(
               "RUN_CONTROL_REFUSED",
               "_runExecution.runId must be the id of the Run this agent was delegated; name it as runId, never as run.",
@@ -1667,19 +1661,13 @@ function toolHandler(
             // The domain writer rechecks after replay and immediately before publication.
             return withPiWriteScope(checkScope, run);
           }
-          if (!execution) {
-            stage = "input";
-            execution = requiredRunExecutionSchema.parse(params, {
-              error: () =>
-                "Purchase-agent writes require the run execution envelope",
-            })._runExecution;
-          }
+          const required = requireExecution();
           return executePurchaseAgentMutation({
             principal: unit.principal,
             delegation,
             toolName: action.name,
             args: input,
-            execution,
+            execution: required,
             preloadEntities: action.telemetryEntities(input),
             authorizeBeforePrepare: async () => {
               await checkScope(unit.principal.context.db);
@@ -1770,14 +1758,6 @@ export function invokeReceiptImport(
   if (!caller.authorizeReceipt || !caller.principal.delegation)
     throw new Error("Expected a bound receipt claim");
   return toolHandler(tool, {})(registeredInput.parse(args), caller);
-}
-
-/** The registered household actions with their generated schemas. */
-export function compiledMcpTools(
-  bindings: McpToolBindings | McpToolSources,
-  descriptions: Readonly<Record<string, { description: string }>>,
-): readonly CompiledTool[] {
-  return compileTools(bindings, descriptions);
 }
 
 export type { CompiledTool };

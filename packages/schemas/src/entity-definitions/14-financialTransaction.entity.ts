@@ -65,6 +65,25 @@ const captureFields = [
   "notes",
 ] as const;
 
+const ALLOCATION_TO_TRANSACTION = {
+  table: "FinancialTransactionAllocation",
+  from: "purchaseId",
+  to: "transactionId",
+};
+const ALLOCATION_TO_TRANSACTION_SELF = [
+  ALLOCATION_TO_TRANSACTION,
+  { table: "FinancialTransaction", from: "id", to: "id" },
+];
+const EXPENSE_PRODUCT_TO_TRANSACTION = [
+  { table: "Expense", from: "productId", to: "purchaseId" },
+  ALLOCATION_TO_TRANSACTION,
+];
+const EXPENSE_PRODUCT_TO_TRANSACTION_SELF = [
+  { table: "Expense", from: "productId", to: "purchaseId" },
+  { table: "Purchase", from: "id", to: "id" },
+  ...ALLOCATION_TO_TRANSACTION_SELF,
+];
+
 const entity = defineEntity(
   {
     key: "financialTransaction",
@@ -617,12 +636,6 @@ const entity = defineEntity(
             kind: "relation",
             sources: [{ label: "Settlement references" }],
           },
-          // "Source" reproduces the list column's existing header text (its
-          // `display.columnId` alias below). One label serves both surfaces,
-          // so the detail page's overview heading for this field (which has
-          // no override `label` of its own in financial-transaction-detail.tsx)
-          // changes from "References" to "Source" as an accepted consequence
-          // — same as accountId's "Account ID" -> "Account" ripple.
           control: { kind: "specialized", renderer: "source-refs" },
           // Cells print the server-composed "source: id" text: a resolved
           // envelope carries the raw ref objects, which never read as text.
@@ -1077,159 +1090,32 @@ const entity = defineEntity(
             table: "FinancialEvidenceAlias",
             match: { historicalTransactionId: "id" },
           },
-          {
-            table: "FinancialTransactionAllocation",
-            match: { transactionId: "id" },
-            columns: ["deletedAt", "purchaseId"],
-            path: [{ table: "FinancialTransaction", from: "id", to: "id" }],
-          },
-          {
-            table: "Purchase",
-            match: { id: "id" },
-            columns: ["deletedAt", "id"],
-            path: [
-              {
-                table: "FinancialTransactionAllocation",
-                from: "purchaseId",
-                to: "transactionId",
-              },
-              { table: "FinancialTransaction", from: "id", to: "id" },
-            ],
-          },
           ...attachedImageInputs([
             { table: "Purchase", from: "id", to: "id" },
-            {
-              table: "FinancialTransactionAllocation",
-              from: "purchaseId",
-              to: "transactionId",
-            },
-            { table: "FinancialTransaction", from: "id", to: "id" },
+            ...ALLOCATION_TO_TRANSACTION_SELF,
           ]),
-          {
-            table: "Expense",
-            match: { purchaseId: "id" },
-            columns: [
-              "deletedAt",
-              "productId",
-              "purchaseId",
-              "projectId",
-              "lineKind",
-            ],
-            path: [
-              { table: "Purchase", from: "id", to: "id" },
-              {
-                table: "FinancialTransactionAllocation",
-                from: "purchaseId",
-                to: "transactionId",
-              },
-              { table: "FinancialTransaction", from: "id", to: "id" },
-            ],
-          },
-          {
-            table: "Product",
-            match: { id: "id" },
-            columns: ["deletedAt", "id"],
-            path: [
-              { table: "Expense", from: "productId", to: "purchaseId" },
-              { table: "Purchase", from: "id", to: "id" },
-              {
-                table: "FinancialTransactionAllocation",
-                from: "purchaseId",
-                to: "transactionId",
-              },
-              { table: "FinancialTransaction", from: "id", to: "id" },
-            ],
-          },
           ...attachedImageInputs([
             { table: "Product", from: "id", to: "id" },
-            { table: "Expense", from: "productId", to: "purchaseId" },
-            { table: "Purchase", from: "id", to: "id" },
-            {
-              table: "FinancialTransactionAllocation",
-              from: "purchaseId",
-              to: "transactionId",
-            },
-            { table: "FinancialTransaction", from: "id", to: "id" },
+            ...EXPENSE_PRODUCT_TO_TRANSACTION_SELF,
           ]),
-          {
-            table: "Purchase",
-            match: { id: "id" },
-            columns: ["deletedAt", "vendorId"],
-            path: [
-              {
-                table: "FinancialTransactionAllocation",
-                from: "purchaseId",
-                to: "transactionId",
-              },
-              { table: "FinancialTransaction", from: "id", to: "id" },
-            ],
-          },
-          {
-            table: "Vendor",
-            match: { id: "id" },
-            columns: ["deletedAt", "id"],
-            path: [
-              { table: "Purchase", from: "vendorId", to: "id" },
-              {
-                table: "FinancialTransactionAllocation",
-                from: "purchaseId",
-                to: "transactionId",
-              },
-              { table: "FinancialTransaction", from: "id", to: "id" },
-            ],
-          },
           ...attachedImageInputs([
             { table: "Vendor", from: "id", to: "id" },
             { table: "Purchase", from: "vendorId", to: "id" },
-            {
-              table: "FinancialTransactionAllocation",
-              from: "purchaseId",
-              to: "transactionId",
-            },
-            { table: "FinancialTransaction", from: "id", to: "id" },
+            ...ALLOCATION_TO_TRANSACTION_SELF,
           ]),
-          {
-            table: "Product",
-            match: { id: "id" },
-            columns: ["deletedAt", "brandId"],
-            path: [
-              { table: "Expense", from: "productId", to: "purchaseId" },
-              { table: "Purchase", from: "id", to: "id" },
-              {
-                table: "FinancialTransactionAllocation",
-                from: "purchaseId",
-                to: "transactionId",
-              },
-              { table: "FinancialTransaction", from: "id", to: "id" },
-            ],
-          },
           {
             table: "Vendor",
             match: { id: "id" },
             columns: ["deletedAt", "id"],
             path: [
               { table: "Product", from: "brandId", to: "id" },
-              { table: "Expense", from: "productId", to: "purchaseId" },
-              { table: "Purchase", from: "id", to: "id" },
-              {
-                table: "FinancialTransactionAllocation",
-                from: "purchaseId",
-                to: "transactionId",
-              },
-              { table: "FinancialTransaction", from: "id", to: "id" },
+              ...EXPENSE_PRODUCT_TO_TRANSACTION_SELF,
             ],
           },
           ...attachedImageInputs([
             { table: "Vendor", from: "id", to: "id" },
             { table: "Product", from: "brandId", to: "id" },
-            { table: "Expense", from: "productId", to: "purchaseId" },
-            { table: "Purchase", from: "id", to: "id" },
-            {
-              table: "FinancialTransactionAllocation",
-              from: "purchaseId",
-              to: "transactionId",
-            },
-            { table: "FinancialTransaction", from: "id", to: "id" },
+            ...EXPENSE_PRODUCT_TO_TRANSACTION_SELF,
           ]),
           {
             table: "FinancialTransactionAllocation",
@@ -1238,13 +1124,7 @@ const entity = defineEntity(
           {
             table: "Purchase",
             match: { id: "id" },
-            path: [
-              {
-                table: "FinancialTransactionAllocation",
-                from: "purchaseId",
-                to: "transactionId",
-              },
-            ],
+            path: [ALLOCATION_TO_TRANSACTION],
           },
           {
             table: "Vendor",
@@ -1252,34 +1132,18 @@ const entity = defineEntity(
             columns: ["name", "deletedAt", "itemizationExpectation"],
             path: [
               { table: "Purchase", from: "vendorId", to: "id" },
-              {
-                table: "FinancialTransactionAllocation",
-                from: "purchaseId",
-                to: "transactionId",
-              },
+              ALLOCATION_TO_TRANSACTION,
             ],
           },
           {
             table: "Expense",
             match: { purchaseId: "id" },
-            path: [
-              {
-                table: "FinancialTransactionAllocation",
-                from: "purchaseId",
-                to: "transactionId",
-              },
-            ],
+            path: [ALLOCATION_TO_TRANSACTION],
           },
           {
             table: "EntityLink",
             match: { fromEntityId: "id" },
-            path: [
-              {
-                table: "FinancialTransactionAllocation",
-                from: "purchaseId",
-                to: "transactionId",
-              },
-            ],
+            path: [ALLOCATION_TO_TRANSACTION],
           },
           {
             table: "SpendingCategory",
@@ -1287,11 +1151,7 @@ const entity = defineEntity(
             columns: ["deletedAt", "itemizationExpectation"],
             path: [
               { table: "Purchase", from: "spendingCategoryId", to: "id" },
-              {
-                table: "FinancialTransactionAllocation",
-                from: "purchaseId",
-                to: "transactionId",
-              },
+              ALLOCATION_TO_TRANSACTION,
             ],
           },
           {
@@ -1302,15 +1162,8 @@ const entity = defineEntity(
           {
             table: "Product",
             match: { id: "id" },
-            columns: ["categoryId", "deletedAt"],
-            path: [
-              { table: "Expense", from: "productId", to: "purchaseId" },
-              {
-                table: "FinancialTransactionAllocation",
-                from: "purchaseId",
-                to: "transactionId",
-              },
-            ],
+            columns: ["categoryId", "brandId", "deletedAt"],
+            path: EXPENSE_PRODUCT_TO_TRANSACTION,
           },
           {
             table: "ProductCategory",
@@ -1324,24 +1177,13 @@ const entity = defineEntity(
             ],
             path: [
               { table: "Product", from: "categoryId", to: "id" },
-              { table: "Expense", from: "productId", to: "purchaseId" },
-              {
-                table: "FinancialTransactionAllocation",
-                from: "purchaseId",
-                to: "transactionId",
-              },
+              ...EXPENSE_PRODUCT_TO_TRANSACTION,
             ],
           },
           {
             table: "ImportSourceOrder",
             match: { purchaseId: "id" },
-            path: [
-              {
-                table: "FinancialTransactionAllocation",
-                from: "purchaseId",
-                to: "transactionId",
-              },
-            ],
+            path: [ALLOCATION_TO_TRANSACTION],
           },
           {
             table: "ImportSourceProduct",

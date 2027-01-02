@@ -687,7 +687,12 @@ export function defineEntity<
   compose: (
     base: BaseReadSchema<NoInfer<T>>,
     facts: ReadSchemaFacts<NoInfer<T>>,
-  ) => S,
+  ) => S &
+    (InvalidComposedLabelPaths<NoInfer<T>, NoInfer<S>> extends never
+      ? unknown
+      : {
+          invalidLabelPath: InvalidComposedLabelPaths<NoInfer<T>, NoInfer<S>>;
+        }),
 ): DefinedEntity<T> & { readSchemas: S };
 export function defineEntity<const T extends EntityInput>(
   declaration: ValidDeclaration<T>,
@@ -794,11 +799,16 @@ type ReadFieldSchemas<D extends ReadableDeclaration> = {
 };
 
 /** Label paths end at readable scalars, including projections through arrays. */
-type LabelValuePaths<T> =
-  NonNullable<T> extends readonly (infer Item)[]
+type LabelValuePaths<
+  T,
+  Depth extends readonly unknown[] = [],
+> = Depth["length"] extends 4
+  ? never
+  : NonNullable<T> extends readonly (infer Item)[]
     ? NonNullable<Item> extends string
       ? "[]" | `[${number}]`
-      : `[].${LabelValuePaths<Item>}` | `[${number}].${LabelValuePaths<Item>}`
+      : | `[].${LabelValuePaths<Item, [...Depth, unknown]>}`
+        | `[${number}].${LabelValuePaths<Item, [...Depth, unknown]>}`
     : NonNullable<T> extends object
       ? {
           [K in keyof NonNullable<T> & string]: NonNullable<
@@ -806,8 +816,8 @@ type LabelValuePaths<T> =
           > extends string
             ? K
             : NonNullable<NonNullable<T>[K]> extends readonly unknown[]
-              ? `${K}${LabelValuePaths<NonNullable<T>[K]>}`
-              : `${K}.${LabelValuePaths<NonNullable<T>[K]>}`;
+              ? `${K}${LabelValuePaths<NonNullable<T>[K], [...Depth, unknown]>}`
+              : `${K}.${LabelValuePaths<NonNullable<T>[K], [...Depth, unknown]>}`;
         }[keyof NonNullable<T> & string]
       : never;
 
@@ -838,6 +848,28 @@ type InvalidFieldLabelPaths<F, D> = F extends { display: infer Display }
   : never;
 type InvalidLabelPaths<D> = D extends ReadableDeclaration
   ? InvalidFieldLabelPaths<D["model"]["fields"][number], D>
+  : never;
+type ComposedLabelPaths<D, S extends RawReadSchemas> =
+  | DeclarationLabelPaths<D>
+  | LabelValuePaths<z.output<S["output"]>>
+  | LabelValuePaths<z.output<S["list"]>>
+  | LabelValuePaths<z.output<S["detail"]>>;
+type InvalidComposedFieldLabelPaths<
+  F,
+  D,
+  S extends RawReadSchemas,
+> = F extends { display: infer Display }
+  ? {
+      [K in "labelPath" | "detailLabelPath"]: K extends keyof Display
+        ? Exclude<Display[K], ComposedLabelPaths<D, S> | null | undefined>
+        : never;
+    }["labelPath" | "detailLabelPath"]
+  : never;
+type InvalidComposedLabelPaths<
+  D,
+  S extends RawReadSchemas,
+> = D extends ReadableDeclaration
+  ? InvalidComposedFieldLabelPaths<D["model"]["fields"][number], D, S>
   : never;
 
 type MutableDeclaration = {

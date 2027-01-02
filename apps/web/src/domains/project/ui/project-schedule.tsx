@@ -334,13 +334,10 @@ export function ProjectScheduleListSlot({ search }: ListSlotProps) {
   );
 }
 
-export function ProjectScheduleDetail({
-  projectId,
-  name,
-}: {
-  projectId: string;
-  name: string;
-}) {
+export const ProjectSchedule: DetailSlotComponent<"project"> = ({
+  record: project,
+}) => {
+  const { id: projectId, name } = project;
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const query = useRecordReport("project.schedule", projectId);
   const block = query.blocks.find((entry) => entry.kind === "schedule");
@@ -377,8 +374,4 @@ export function ProjectScheduleDetail({
       />
     </>
   );
-}
-
-export const ProjectSchedule: DetailSlotComponent<"project"> = ({
-  record: project,
-}) => <ProjectScheduleDetail projectId={project.id} name={project.name} />;
+};

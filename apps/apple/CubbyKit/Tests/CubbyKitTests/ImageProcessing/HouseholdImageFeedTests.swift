@@ -12,7 +12,7 @@ struct HouseholdImageFeedTests {
 
     private func cursor(at revision: String) throws -> HouseholdImageCursor {
         var cursor = HouseholdImageCursor()
-        _ = cursor.receive(
+        _ = cursor.receiveHousehold(
             try frame(
                 #"""
                 {"type":"greeting","topic":"household.changed","revision":"\#(revision)"}
@@ -24,40 +24,43 @@ struct HouseholdImageFeedTests {
     func firstGreeting() throws {
         var cursor = HouseholdImageCursor()
         let greeting = try frame(#"{"type":"greeting","topic":"household.changed","revision":"r1"}"#)
-        #expect(cursor.receive(greeting) == .unknown)
+        #expect(cursor.receiveHousehold(greeting).images == .unknown)
         #expect(cursor.revision == "r1")
     }
 
     @Test("A ring names its images, and other writes are ignored")
     func namedRing() throws {
         var cursor = try cursor(at: "r1")
-        let images = cursor.receive(
+        let images = cursor.receiveHousehold(
             try frame(
                 #"""
                 {"type":"ring","revision":"r2","previous":"r1",
                 "changes":{"imageStatus":["IMG-A"],"imagePicture":["IMG-B"]}}
-                """#))
+                """#)
+        ).images
         #expect(images == ImageChanges(status: ["IMG-A"], pictures: ["IMG-B"]))
         #expect(images?.concerns("IMG-A") == true)
         #expect(images?.concerns("IMG-C") == false)
-        let other = cursor.receive(
+        let other = cursor.receiveHousehold(
             try frame(
                 #"""
                 {"type":"ring","revision":"r3","previous":"r2",
                 "changes":{"expense":["EXP-A"],"meal":null}}
-                """#))
+                """#)
+        ).images
         #expect(other == nil)
     }
 
     @Test("A category without names means any image of that kind")
     func unnamedCategory() throws {
         var cursor = try cursor(at: "r1")
-        let images = cursor.receive(
+        let images = cursor.receiveHousehold(
             try frame(
                 #"""
                 {"type":"ring","revision":"r2","previous":"r1",
                 "changes":{"imagePicture":null}}
-                """#))
+                """#)
+        ).images
         #expect(images == ImageChanges(status: [], pictures: nil))
     }
 
@@ -69,17 +72,21 @@ struct HouseholdImageFeedTests {
             {"type":"ring","revision":"r3","previous":"r2",
             "changes":{"expense":["EXP-A"]}}
             """#)
-        #expect(skipped.receive(ring) == .unknown)
+        #expect(skipped.receiveHousehold(ring).images == .unknown)
         #expect(skipped.revision == "r3")
 
         var reconnected = try cursor(at: "r1")
-        #expect(reconnected.receive(try frame(#"{"type":"greeting","revision":"r9"}"#)) == .unknown)
+        #expect(
+            reconnected.receiveHousehold(try frame(#"{"type":"greeting","revision":"r9"}"#)).images
+                == .unknown)
     }
 
     @Test("A reconnect that missed nothing changes nothing")
     func quietReconnect() throws {
         var cursor = try cursor(at: "r1")
-        #expect(cursor.receive(try frame(#"{"type":"greeting","revision":"r1","changes":{}}"#)) == nil)
+        #expect(
+            cursor.receiveHousehold(try frame(#"{"type":"greeting","revision":"r1","changes":{}}"#)).images
+                == nil)
     }
 
     @Test("Merging keeps every name, and any image wins over names")

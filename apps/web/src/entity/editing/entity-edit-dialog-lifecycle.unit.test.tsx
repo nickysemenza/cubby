@@ -13,7 +13,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { installFeatures } from "~/domains/registry";
 import { entityDetailFor } from "~/entity/entity-detail";
-import { entityMutation } from "~/integrations/tanstack-query/generated/domains/entityMutation.gen";
 import { mock } from "~/lib/test/mock-schema";
 import { entityBrowserMutationResultSchema } from "~/server/entity-kernel/contracts";
 
@@ -28,7 +27,7 @@ import {
   isResolvedEntityEdit,
   resolveEntityEdit,
 } from "./kernel";
-import { createEntityMutationPort } from "./use-entity-commands";
+import { createTestEntityMutationPort } from "./mutation-port.fixtures";
 
 const financialTransactionDetailOut =
   financialTransactionFieldEnvelopeSchemas.detail;
@@ -137,10 +136,7 @@ it("closes an accepted update even when its submission callback rejects", async 
       sideEffects: {},
     }),
   );
-  const mutation = entityMutation.mutate.withTransport(execute);
-  const mutationPort = createEntityMutationPort({
-    execute: (command) => mutation.forEntity(command.entity).call(command),
-  });
+  const mutationPort = createTestEntityMutationPort(execute);
   const followUp = Promise.withResolvers<void>();
   const onSubmitted = vi.fn(() => followUp.promise);
   const onSuccess = vi.fn();

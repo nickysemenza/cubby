@@ -116,7 +116,7 @@ describe("convertAmountToPrice", () => {
       name: "handles error when conversion fails",
       amount: { value: 1, unit: "InvalidUnit" } satisfies Amount,
       mappings: [] satisfies UnitMapping[],
-      errorContains: "Error converting to money:",
+      errorContains: "Failed to convert",
     },
     {
       name: "handles empty mappings array",

@@ -66,12 +66,7 @@ struct PhotoImportStagerTests {
         let file = try PhotoFile.materialize(
             try ImageEncoding.encode(TestImages.canvas(width: 32, height: 24, subject: false), as: .jpeg),
             filename: "\(clientID).jpg")
-        let analysis = PhotoLocalAnalysis(
-            id: clientID, analyzedAt: Date(timeIntervalSince1970: 0), sha256: try file.sha256(),
-            capturedAt: nil, contentType: "image/jpeg", width: 32, height: 24,
-            classifications: [], recognizedText: [],
-            featurePrint: PhotoFeaturePrint(revision: "1", data: Data()),
-            provenance: PhotoAnalysisProvenance(source: .files, filename: "\(clientID).jpg"))
+        let analysis = PhotoLocalAnalysisFixture.make(id: clientID, sha256: try file.sha256())
         return PhotoImportBatchItem(
             clientID: clientID, file: file, analysis: analysis, routeID: "product-self",
             sourceEntity: .product, sourceID: "PRD-0001", candidateID: "PRD-0001",
@@ -347,12 +342,7 @@ struct PhotoImportStagerTests {
         let file = try PhotoFile.materialize(
             try ImageEncoding.encode(TestImages.canvas(width: 32, height: 24, subject: false), as: .jpeg),
             filename: "c1.jpg")
-        let analysis = PhotoLocalAnalysis(
-            id: "c1", analyzedAt: Date(timeIntervalSince1970: 0), sha256: try file.sha256(),
-            capturedAt: nil, contentType: "image/jpeg", width: 32, height: 24,
-            classifications: [], recognizedText: [],
-            featurePrint: PhotoFeaturePrint(revision: "1", data: Data()),
-            provenance: PhotoAnalysisProvenance(source: .files, filename: "c1.jpg"))
+        let analysis = PhotoLocalAnalysisFixture.make(id: "c1", sha256: try file.sha256())
         let createSelfItem = PhotoImportBatchItem(
             clientID: "c1", file: file, analysis: analysis, routeID: "task-new",
             sourceEntity: nil, sourceID: nil,
@@ -424,12 +414,8 @@ struct PhotoImportStagerTests {
         let library = LibraryAssetMetadata(
             localIdentifier: "asset-1", cloudIdentifier: "cloud-1", sourceType: .userLibrary,
             pixelWidth: 3024, pixelHeight: 4032)
-        let analysis = PhotoLocalAnalysis(
-            id: "c1", analyzedAt: Date(timeIntervalSince1970: 0), sha256: try file.sha256(),
-            capturedAt: nil, contentType: "image/jpeg", width: 32, height: 24,
-            classifications: [], recognizedText: [],
-            featurePrint: PhotoFeaturePrint(revision: "1", data: Data()),
-            provenance: PhotoAnalysisProvenance(source: .files, filename: "c1.jpg"), library: library)
+        let analysis = PhotoLocalAnalysisFixture.make(
+            id: "c1", sha256: try file.sha256(), library: library)
         let libraryItem = PhotoImportBatchItem(
             clientID: "c1", file: file, analysis: analysis, routeID: "product-self",
             sourceEntity: .product, sourceID: "PRD-0001", candidateID: "PRD-0001")

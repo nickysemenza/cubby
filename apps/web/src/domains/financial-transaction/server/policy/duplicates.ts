@@ -3,6 +3,7 @@ import type { FinancialTransactionId } from "@cubby/schemas/identifiers";
 import {
   findTwinTransactionConvergenceActions,
   identityPairKey,
+  shareCoveredPurchase,
   twinSnapshotKey,
   type TwinTransactionCandidate,
 } from "~/domains/financial-transaction/server/policy/finance-duplicate-convergence";
@@ -41,19 +42,6 @@ export type FinancialTransactionDuplicateEvidence = KnownDuplicateEvidenceItem<
   | "bank_posting_lag_twin"
   | "bank_same_day_cross_snapshot_amount"
 >;
-
-const sharesCoveredPurchase = (
-  left: TwinTransactionCandidate,
-  right: TwinTransactionCandidate,
-): boolean =>
-  left.allocations.some((a) =>
-    right.allocations.some(
-      (b) =>
-        b.purchaseId === a.purchaseId &&
-        a.purchaseStatedTotalMinor !== null &&
-        a.purchaseAllocationSum <= a.purchaseStatedTotalMinor,
-    ),
-  );
 
 /**
  * Build candidate pairs for one `(accountId, amountMinor)` group by delegating
@@ -177,7 +165,7 @@ export function buildFinancialTransactionDuplicateCandidates(input: {
         amountMinor: left.amountMinor,
         daysApart,
         markedDistinct,
-        shareCoveredPurchase: sharesCoveredPurchase(left, right),
+        shareCoveredPurchase: shareCoveredPurchase(left, right),
         sameSnapshotExplainsBoth: conv === null && overlap,
         signal,
       });

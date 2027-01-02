@@ -143,7 +143,7 @@ nonisolated package struct PhotoMealRestaurantMatcher: Sendable {
                 let point = Point(latitude: home.lat, longitude: home.lng)
                 let radius =
                     home.radiusMeters > 0 ? home.radiusMeters : SharedConstants.mealHomeFallbackRadiusMeters
-                return points.allSatisfy { Self.distance($0, point) <= radius }
+                return points.allSatisfy { PhotoMealPlanner.distance($0, point) <= radius }
             } ?? false
         var pairs: [Pair] = []
         var needMaps: [Charge] = []
@@ -180,7 +180,7 @@ nonisolated package struct PhotoMealRestaurantMatcher: Sendable {
                     guard Self.supports(venue, points: points) else { continue }
                     let placeID = savedPlace.flatMap { place in
                         Self.agrees(venue.name, place.name)
-                            && Self.distance(venue.point, place.point) <= radius
+                            && PhotoMealPlanner.distance(venue.point, place.point) <= radius
                             ? place.id : nil
                     }
                     if savedPlaceID != nil && savedPlaceID != placeID { continue }
@@ -262,7 +262,9 @@ nonisolated package struct PhotoMealRestaurantMatcher: Sendable {
     static func supports(_ venue: Venue, points: [Point]) -> Bool {
         !points.isEmpty
             && points.allSatisfy {
-                isUsable($0) && distance($0, venue.point) <= SharedConstants.mealRestaurantMatchRadiusMeters
+                isUsable($0)
+                    && PhotoMealPlanner.distance($0, venue.point)
+                        <= SharedConstants.mealRestaurantMatchRadiusMeters
             }
     }
 
@@ -270,11 +272,6 @@ nonisolated package struct PhotoMealRestaurantMatcher: Sendable {
         let accuracy = point.horizontalAccuracy ?? 0
         return CLLocationCoordinate2DIsValid(.init(latitude: point.latitude, longitude: point.longitude))
             && accuracy >= 0 && accuracy <= SharedConstants.mealRestaurantMaxGpsAccuracyMeters
-    }
-
-    private static func distance(_ lhs: Point, _ rhs: Point) -> Double {
-        CLLocation(latitude: lhs.latitude, longitude: lhs.longitude)
-            .distance(from: CLLocation(latitude: rhs.latitude, longitude: rhs.longitude))
     }
 }
 

@@ -138,7 +138,7 @@ export const aiContract = defineContract(
     suggestFields: query({
       exposure: "capability",
       description:
-        "Model Answers for field questions about a record or draft (`targets`, `basis`); a spending field also returns financeReview, whose fingerprint ai.apply_finance_category_suggestion takes. Mint one runKey uuid per session and reuse it for entity.record_suggestion_miss. Optional decisionModel pins any declared selectable decision provider from the input schema (Workers AI decision or Clairic enum extraction, OpenAI Decisions, or Gemini Decisions) for review-only replay; omitted uses the default routing.",
+        "Model Answers for field questions about a record or draft (`targets`, `basis`); a spending field also returns financeReview, whose fingerprint ai.apply_finance_category_suggestion takes. Optional decisionModel pins any declared selectable decision provider from the input schema (Workers AI decision or Clairic enum extraction, OpenAI Decisions, or Gemini Decisions) for review-only replay; omitted uses the default routing.",
       modelBacked: true,
       input: fieldSuggestionsInput,
       output: fieldSuggestionsOut,

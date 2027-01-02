@@ -21,7 +21,13 @@ import {
 } from "./mutation-attempt";
 import { overrideOperationDispatch, operationCall } from "./operation-call";
 
-let restore = () => {};
+let restore: (() => void) | null = null;
+const setOperationDispatch = (
+  ...args: Parameters<typeof overrideOperationDispatch>
+) => {
+  restore?.();
+  restore = overrideOperationDispatch(...args);
+};
 beforeEach(() => {
   // The store records only for the perf overlay; these cases read it.
   setPaused(false);
@@ -29,8 +35,8 @@ beforeEach(() => {
   resetMutationAttemptStore();
 });
 afterEach(() => {
-  restore();
-  restore = () => {};
+  restore?.();
+  restore = null;
   resetMutationAttemptStore();
   vi.unstubAllGlobals();
 });
@@ -40,15 +46,20 @@ const ok = <T>(data: T): OperationResult<T> => ({ ok: true, data });
 describe("operation call", () => {
   it("dispatches through the shared seam and observes the bound entity", async () => {
     const dispatch = vi.fn(async () => ok({ items: ["one"] }));
-    restore = overrideOperationDispatch(dispatch);
+    setOperationDispatch(dispatch);
     const operation = operationCall<{ entity: string }, { items: string[] }>({
       operation: "entity.list",
       parse: (result) => z.object({ items: z.array(z.string()) }).parse(result),
     });
 
-    await expect(
-      operation.forEntity("product").call({ entity: "product" }),
-    ).resolves.toEqual({ items: ["one"] });
+    const bound = operation.forEntity("product");
+    await expect(bound.call({ entity: "product" })).resolves.toEqual({
+      items: ["one"],
+    });
+    expect(bound.meta).toMatchObject({
+      operation: "entity.list",
+      entity: "product",
+    });
     expect(dispatch).toHaveBeenCalledWith(
       "entity.list",
       { entity: "product" },
@@ -63,7 +74,7 @@ describe("operation call", () => {
 
   it("raises the bound error type for a refused operation", async () => {
     class DetailError extends OperationError {}
-    restore = overrideOperationDispatch(async () => ({
+    setOperationDispatch(async () => ({
       ok: false,
       error: {
         code: "NOT_FOUND",
@@ -78,7 +89,9 @@ describe("operation call", () => {
     });
 
     // oxlint-disable-next-line eslint/no-useless-call -- `call` is the operation's own method, not Function#call
-    await expect(operation.call(null)).rejects.toMatchObject({
+    const rejection = operation.call(null);
+    await expect(rejection).rejects.toBeInstanceOf(DetailError);
+    await expect(rejection).rejects.toMatchObject({
       name: "OperationError",
       requestId: "ray-operation-test",
     });
@@ -86,7 +99,7 @@ describe("operation call", () => {
 
   it("keeps request ids on their own out-of-order failures", async () => {
     const requestSchema = z.object({ id: z.string(), delay: z.number() });
-    restore = overrideOperationDispatch((_operation, input) => {
+    setOperationDispatch((_operation, input) => {
       const { id, delay } = requestSchema.parse(input);
       return new Promise((resolve) =>
         setTimeout(
@@ -132,7 +145,7 @@ describe("operation call", () => {
       data: { notes: "First save" },
     };
 
-    restore = overrideOperationDispatch(async (_op, input, transport) => {
+    setOperationDispatch(async (_op, input, transport) => {
       const key = new Headers(transport.headers).get("idempotency-key");
       seenKeys.push(key);
       seenPersistedDuringDispatch.push(
@@ -173,7 +186,7 @@ describe("operation call", () => {
       data: { notes: "Lost ack save" },
     };
 
-    restore = overrideOperationDispatch(async (_op, _input, transport) => {
+    setOperationDispatch(async (_op, _input, transport) => {
       calls += 1;
       seenKeys.push(new Headers(transport.headers).get("idempotency-key"));
       if (calls === 1) {
@@ -219,7 +232,7 @@ describe("operation call", () => {
       data: { notes: "Draft B" },
     };
 
-    restore = overrideOperationDispatch(async (_op, _input, transport) => {
+    setOperationDispatch(async (_op, _input, transport) => {
       seenKeys.push(new Headers(transport.headers).get("idempotency-key"));
       if (mode === "fail-uncertain") {
         return {
@@ -294,7 +307,7 @@ describe("operation call", () => {
       },
     ]) {
       const dispatch = vi.fn(async () => ({ ok: false as const, error }));
-      restore = overrideOperationDispatch(dispatch);
+      setOperationDispatch(dispatch);
 
       const mutation = operationCall<typeof payload, { saved: boolean }>({
         operation: "entity.mutate",
@@ -319,7 +332,7 @@ describe("operation call", () => {
     const dispatch = vi.fn(async () => {
       throw new DOMException("User aborted", "AbortError");
     });
-    restore = overrideOperationDispatch(dispatch);
+    setOperationDispatch(dispatch);
 
     const mutation = operationCall<{ id: string }, { ok: boolean }>({
       operation: "entity.mutate",
@@ -338,7 +351,7 @@ describe("operation call", () => {
     vi.stubGlobal("localStorage", storage);
 
     const seenHeaders: (string | null)[] = [];
-    restore = overrideOperationDispatch(async (_op, _input, transport) => {
+    setOperationDispatch(async (_op, _input, transport) => {
       seenHeaders.push(new Headers(transport.headers).get("idempotency-key"));
       return ok({ ok: true });
     });
@@ -370,7 +383,7 @@ describe("operation call", () => {
     const failDispatch = vi.fn(async () => {
       throw new TypeError("Failed to fetch");
     });
-    restore = overrideOperationDispatch(failDispatch);
+    setOperationDispatch(failDispatch);
     await expect(
       mutation.call(
         { id: "PRC-2" },
@@ -393,7 +406,7 @@ describe("operation call", () => {
       release = resolve;
     });
 
-    restore = overrideOperationDispatch(async (_op, _input, transport) => {
+    setOperationDispatch(async (_op, _input, transport) => {
       seenKeys.push(new Headers(transport.headers).get("idempotency-key"));
       await gate;
       return ok({ ok: true });
@@ -433,7 +446,7 @@ describe("operation call", () => {
           message: "Failed to fetch",
         });
       });
-      restore = overrideOperationDispatch(dispatch);
+      setOperationDispatch(dispatch);
 
       const mutation = operationCall<{ sample: string }, { ok: boolean }>({
         operation: op,
@@ -462,7 +475,7 @@ describe("operation call", () => {
     const seenKeys: (string | null)[] = [];
     let step = 0;
 
-    restore = overrideOperationDispatch(async (_op, _input, transport) => {
+    setOperationDispatch(async (_op, _input, transport) => {
       step += 1;
       seenKeys.push(new Headers(transport.headers).get("idempotency-key"));
       if (step === 1) {
@@ -539,7 +552,7 @@ describe("operation call", () => {
     const seenKeys: (string | null)[] = [];
     let calls = 0;
 
-    restore = overrideOperationDispatch(async (_op, input, transport) => {
+    setOperationDispatch(async (_op, input, transport) => {
       calls += 1;
       seenKeys.push(new Headers(transport.headers).get("idempotency-key"));
       seenBodies.push(JSON.stringify(input));
@@ -599,7 +612,7 @@ describe("operation call", () => {
     const dispatch403 = vi.fn(async () => {
       throw plainText403;
     });
-    restore = overrideOperationDispatch(dispatch403);
+    setOperationDispatch(dispatch403);
     await expect(
       mutation.call({ id: "PRC-403" }, { uncertainAckRetryDelayMs: 0 }),
     ).rejects.toBe(plainText403);
@@ -613,7 +626,7 @@ describe("operation call", () => {
     const dispatchAbort = vi.fn(async () => {
       throw wrappedAbort;
     });
-    restore = overrideOperationDispatch(dispatchAbort);
+    setOperationDispatch(dispatchAbort);
     await expect(
       mutation.call({ id: "PRC-ABORT" }, { uncertainAckRetryDelayMs: 0 }),
     ).rejects.toBe(wrappedAbort);
@@ -625,7 +638,7 @@ describe("operation call", () => {
     const dispatchTypeError = vi.fn(async () => {
       throw bugTypeError;
     });
-    restore = overrideOperationDispatch(dispatchTypeError);
+    setOperationDispatch(dispatchTypeError);
     await expect(
       mutation.call({ id: "PRC-TYPE" }, { uncertainAckRetryDelayMs: 0 }),
     ).rejects.toBe(bugTypeError);
@@ -657,7 +670,7 @@ describe("operation call", () => {
         message: "Failed to fetch",
       });
     });
-    restore = overrideOperationDispatch(dispatch);
+    setOperationDispatch(dispatch);
 
     const mutation = operationCall<typeof payload, { id: string }>({
       operation: "entity.mutate",
@@ -690,7 +703,7 @@ describe("operation call", () => {
       throw new TypeError("Invalid header name");
     });
     vi.stubGlobal("fetch", fetchMock);
-    restore = overrideOperationDispatch(dispatchBrowserOperation);
+    setOperationDispatch(dispatchBrowserOperation);
 
     const mutation = operationCall<{ id: string }, { ok: boolean }>({
       operation: "entity.mutate",
@@ -750,7 +763,7 @@ describe("operation call", () => {
     setMutationAttemptActorScope("user-alpha");
 
     const dispatch = vi.fn(async () => ok({ ok: true }));
-    restore = overrideOperationDispatch(dispatch);
+    setOperationDispatch(dispatch);
 
     const payload = {
       action: "create",
@@ -795,7 +808,7 @@ describe("operation call", () => {
     });
     let dispatchCount = 0;
 
-    restore = overrideOperationDispatch(async (_op, _input, transport) => {
+    setOperationDispatch(async (_op, _input, transport) => {
       dispatchCount += 1;
       const callIndex = dispatchCount;
       seenKeys.push(new Headers(transport.headers).get("idempotency-key"));
@@ -877,7 +890,7 @@ describe("operation call", () => {
     });
     let dispatchCount = 0;
 
-    restore = overrideOperationDispatch(async (_op, _input, transport) => {
+    setOperationDispatch(async (_op, _input, transport) => {
       dispatchCount += 1;
       const callIndex = dispatchCount;
       seenKeys.push(new Headers(transport.headers).get("idempotency-key"));
@@ -972,7 +985,7 @@ describe("operation call", () => {
         message: "Failed to fetch",
       });
     });
-    restore = overrideOperationDispatch(dispatch);
+    setOperationDispatch(dispatch);
 
     const payload = {
       action: "create",

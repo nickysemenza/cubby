@@ -24,7 +24,6 @@ import {
 } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
 import { user } from "~/server/db/auth.schema";
-import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 /**
@@ -503,29 +502,14 @@ async function currentPurchaserQuestion(
   db: Database,
   emailId: EmailId,
   checksum: string,
-) {
-  const question = (await currentPurchaserQuestions(db, [emailId])).get(
-    emailId,
-  );
-  return question?.checksum === checksum ? question : undefined;
-}
-
-async function currentPurchaserQuestions(
-  db: Database,
-  emailIds: readonly EmailId[],
 ): Promise<
-  Map<
-    string,
-    z.infer<typeof recordedPurchaserQuestion>["mailOutcome"] & {
+  | (z.infer<typeof recordedPurchaserQuestion>["mailOutcome"] & {
       completedAt: Date;
-    }
-  >
+    })
+  | undefined
 > {
-  if (!emailIds.length) return new Map();
-  const target = sql<string>`${runOperation.targetEntityId}::text`;
-  const rows = await getDb(db)
-    .selectDistinctOn([runOperation.targetEntityId], {
-      target,
+  const [row] = await getDb(db)
+    .select({
       result: runOperation.result,
       completedAt: runOperation.completedAt,
     })
@@ -533,21 +517,14 @@ async function currentPurchaserQuestions(
     .where(sql`${runOperation.kind} = ${"target_outcome"}
       AND ${runOperation.state} = ${"completed"}
       AND ${runOperation.hasMailOutcome} = true
-      AND ${runOperation.targetEntityId} = ANY(${textArrayParam(emailIds)}::uuid[])`)
-    .orderBy(
-      runOperation.targetEntityId,
-      desc(runOperation.completedAt),
-      desc(runOperation.id),
-    );
-  return new Map(
-    rows.flatMap((row) => {
-      const outcome = recordedPurchaserQuestion.safeParse(row.result).data
-        ?.mailOutcome;
-      return outcome && row.completedAt
-        ? [[row.target, { ...outcome, completedAt: row.completedAt }] as const]
-        : [];
-    }),
-  );
+      AND ${runOperation.targetEntityId} = ${emailId}::uuid`)
+    .orderBy(desc(runOperation.completedAt), desc(runOperation.id))
+    .limit(1);
+  const outcome = recordedPurchaserQuestion.safeParse(row?.result).data
+    ?.mailOutcome;
+  return outcome && row?.completedAt && outcome.checksum === checksum
+    ? { ...outcome, completedAt: row.completedAt }
+    : undefined;
 }
 
 async function checkedPurchaserGroup(

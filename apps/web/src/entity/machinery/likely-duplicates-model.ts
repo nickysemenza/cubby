@@ -205,13 +205,22 @@ function nestSectionGroups(
 
   const parentById = new Map<string, string>();
   const childrenByParent = new Map<string, DuplicateRow[]>();
+  const createsCycle = (childId: string, parentId: string): boolean => {
+    let cursor: string | undefined = parentId;
+    while (cursor !== undefined) {
+      if (cursor === childId) return true;
+      cursor = parentById.get(cursor);
+    }
+    return false;
+  };
   for (const row of allRows) {
     const { cause } = row;
     if (!cause) continue;
     const parent =
       (cause.questionId ? byId.get(cause.questionId) : undefined) ??
       byPair.get(`${cause.entity}::${cause.pairKey}`);
-    if (!parent || parent.id === row.id) continue;
+    if (!parent || parent.id === row.id || createsCycle(row.id, parent.id))
+      continue;
     parentById.set(row.id, parent.id);
     const siblings = childrenByParent.get(parent.id) ?? [];
     siblings.push(row);
@@ -321,11 +330,37 @@ export function toggleRowsSelection(
   return next;
 }
 
+async function runBatched<
+  TItem,
+  TSkipped,
+  TOutcome extends { readonly skipped: TSkipped[] },
+>(
+  items: readonly TItem[],
+  batchSize: number,
+  runBatch: (batch: readonly TItem[]) => Promise<TOutcome> | TOutcome,
+  createOutcome: () => {
+    outcome: TOutcome;
+    append: (result: TOutcome) => void;
+  },
+): Promise<{ readonly outcome: TOutcome; readonly error: unknown }> {
+  const { outcome, append } = createOutcome();
+  for (let offset = 0; offset < items.length; offset += batchSize) {
+    try {
+      const result = await runBatch(items.slice(offset, offset + batchSize));
+      append(result);
+      outcome.skipped.push(...result.skipped);
+    } catch (error) {
+      return { outcome, error };
+    }
+  }
+  return { outcome, error: null };
+}
+
 /**
  * Send keep-separate calls in chunks up to `batchSize` (derived from `DUPLICATES_BATCH_MAX_ROWS`).
  * A failure part-way preserves earlier applied and skipped results alongside the error.
  */
-export async function runKeepSeparateBatched(
+export function runKeepSeparateBatched(
   questionIds: readonly string[],
   runBatch: (
     ids: readonly string[],
@@ -336,27 +371,21 @@ export async function runKeepSeparateBatched(
   readonly error: unknown;
 }> {
   const uniqueIds = [...new Set(questionIds)];
-  const appliedIds: string[] = [];
-  const skipped: KeepSeparateDuplicatesOutput["skipped"] = [];
-  for (let offset = 0; offset < uniqueIds.length; offset += batchSize) {
-    try {
-      const result = await runBatch(
-        uniqueIds.slice(offset, offset + batchSize),
-      );
-      appliedIds.push(...result.appliedIds);
-      skipped.push(...result.skipped);
-    } catch (error) {
-      return { outcome: { appliedIds, skipped }, error };
-    }
-  }
-  return { outcome: { appliedIds, skipped }, error: null };
+  return runBatched(uniqueIds, batchSize, runBatch, () => {
+    const appliedIds: string[] = [];
+    const skipped: KeepSeparateDuplicatesOutput["skipped"] = [];
+    return {
+      outcome: { appliedIds, skipped },
+      append: (result) => appliedIds.push(...result.appliedIds),
+    };
+  });
 }
 
 /**
  * Send merge calls in chunks up to `batchSize` (derived from `DUPLICATES_BATCH_MAX_ROWS`).
  * A failure part-way preserves earlier merged and skipped results alongside the error.
  */
-export async function runMergeBatched(
+export function runMergeBatched(
   rows: readonly MergeDuplicateRowInput[],
   runBatch: (
     batch: readonly MergeDuplicateRowInput[],
@@ -366,18 +395,14 @@ export async function runMergeBatched(
   readonly outcome: MergeDuplicatesOutput;
   readonly error: unknown;
 }> {
-  const merged: MergeDuplicatesOutput["merged"] = [];
-  const skipped: MergeDuplicatesOutput["skipped"] = [];
-  for (let offset = 0; offset < rows.length; offset += batchSize) {
-    try {
-      const result = await runBatch(rows.slice(offset, offset + batchSize));
-      merged.push(...result.merged);
-      skipped.push(...result.skipped);
-    } catch (error) {
-      return { outcome: { merged, skipped }, error };
-    }
-  }
-  return { outcome: { merged, skipped }, error: null };
+  return runBatched(rows, batchSize, runBatch, () => {
+    const merged: MergeDuplicatesOutput["merged"] = [];
+    const skipped: MergeDuplicatesOutput["skipped"] = [];
+    return {
+      outcome: { merged, skipped },
+      append: (result) => merged.push(...result.merged),
+    };
+  });
 }
 
 export function applyKeepSeparateOutcome(

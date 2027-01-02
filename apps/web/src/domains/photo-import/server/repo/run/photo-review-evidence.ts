@@ -1,3 +1,4 @@
+import { GTIN_KIND, normalizeGtin } from "@cubby/schemas/external-id";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type {
   PhotoGroupProposal,
@@ -18,6 +19,21 @@ import { vendor } from "~/server/db/schema";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { canonicalJson } from "~/server/lib/canonical-json";
 import { textArraySomeSql } from "~/server/lib/name-alias-match";
+
+/** Canonical GTIN-14s from verified `gtin_14` identifiers. */
+export function verifiedGtinsOf(
+  externalIds: readonly { kind: string; externalId: string }[] | undefined,
+): string[] {
+  return [
+    ...new Set(
+      (externalIds ?? []).flatMap((id) =>
+        id.kind === GTIN_KIND
+          ? (normalizeGtin(id.externalId.trim()) ?? [])
+          : [],
+      ),
+    ),
+  ];
+}
 
 async function photoReviewEvidence(db: Database, imageIds: string[]) {
   const imageEvidence = await loadImageAnalysisEvidence(db, imageIds);
@@ -73,7 +89,7 @@ async function photoFieldKey(
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
 }
 
-function eligibleProductChanges(
+export function eligibleProductChanges(
   changes: PhotoGroupReview["productChanges"],
 ): Array<[string, z.JSONType]> {
   const result: Array<[string, z.JSONType]> = [];

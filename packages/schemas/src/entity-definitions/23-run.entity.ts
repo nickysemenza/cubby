@@ -1425,7 +1425,6 @@ export default defineEntity(
       lifecycle: "readOnly",
       dataQuality: {
         listHidden: true,
-        // A run is a work receipt, not a thing to picture.
         // Rows the stored evaluator reads beyond its own row (ADR 0021).
         inputs: [
           {

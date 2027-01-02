@@ -72,7 +72,7 @@ const DEFAULT_ENTITY_COLOR: EntityColor = {
   border: "border-l-slate",
 };
 
-function entityColorFor(entityKind: Entity | undefined): EntityColor {
+export function entityColorFor(entityKind: Entity | undefined): EntityColor {
   if (!entityKind || !isBrowserRoutedEntity(entityKind)) {
     return DEFAULT_ENTITY_COLOR;
   }
@@ -552,9 +552,7 @@ const GraphRecordNode = memo(function GraphRecordNode({
           !isPathOrigin &&
           !isHealthCritical &&
           !isHealthWarning &&
-          (isHovered
-            ? "border-primary/60 shadow-sm"
-            : "border-border hover:border-border"),
+          (isHovered ? "border-primary/60 shadow-sm" : "border-border"),
         isPathTargetCandidate &&
           "cursor-crosshair hover:border-primary hover:ring-2 hover:ring-primary/35",
         isDimmed && "opacity-25",

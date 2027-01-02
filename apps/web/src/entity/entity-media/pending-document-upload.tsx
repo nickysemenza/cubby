@@ -109,6 +109,9 @@ export function PendingDocumentUpload({
   const [removedExistingDocumentIds, setRemovedExistingDocumentIds] = useState<
     string[]
   >([]);
+  const removedExistingDocumentIdsRef = useRef<string[]>([]);
+  const onExistingDocumentsRemoveRef = useRef(onExistingDocumentsRemove);
+  onExistingDocumentsRemoveRef.current = onExistingDocumentsRemove;
   const currentExistingDocuments = existingDocuments.filter(
     (document) => !removedExistingDocumentIds.includes(document.id),
   );
@@ -198,14 +201,16 @@ export function PendingDocumentUpload({
     [replacePendingDocuments],
   );
 
-  const removeExistingDocument = useCallback(
-    (documentId: string) => {
-      const updatedRemovedIds = [...removedExistingDocumentIds, documentId];
-      setRemovedExistingDocumentIds(updatedRemovedIds);
-      onExistingDocumentsRemove?.(updatedRemovedIds);
-    },
-    [removedExistingDocumentIds, onExistingDocumentsRemove],
-  );
+  const removeExistingDocument = useCallback((documentId: string) => {
+    if (removedExistingDocumentIdsRef.current.includes(documentId)) return;
+    const updatedRemovedIds = [
+      ...removedExistingDocumentIdsRef.current,
+      documentId,
+    ];
+    removedExistingDocumentIdsRef.current = updatedRemovedIds;
+    setRemovedExistingDocumentIds(updatedRemovedIds);
+    onExistingDocumentsRemoveRef.current?.(updatedRemovedIds);
+  }, []);
 
   return (
     <Stack gap="sm">

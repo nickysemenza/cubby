@@ -62,6 +62,7 @@ import { getCategoryFeature } from "~/domains/product-category/server/repo/produ
 import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/repo/crud";
 import { loadProductOwnershipTimelines } from "~/domains/product/server/repo/ownership";
 import { householdLocalDate } from "~/lib/household-date";
+import { formatCurrency } from "~/lib/number-format";
 import {
   describeToolTimelineConflict,
   type ToolTimelineProjectWindow,
@@ -104,6 +105,7 @@ import {
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
+import { detachLiveLinksFrom } from "~/server/generic/entity-links/repo/detach-live-links";
 import {
   assertLiveLinkEndpoints,
   linkValues,
@@ -234,16 +236,16 @@ async function loadResourceMetrics(
     result.set(productId, { ...EMPTY_METRICS });
   for (const row of usageRows) {
     const productId = parseEntityId("product", row.productId);
-    const current = result.get(productId) ?? { ...EMPTY_METRICS };
+    const current = result.get(productId);
+    if (!current) continue;
     current.projectUseCount = Number(row.projectUseCount);
-    result.set(productId, current);
   }
   for (const row of costRows) {
     if (!row.productId) continue;
-    const current = result.get(row.productId) ?? { ...EMPTY_METRICS };
+    const current = result.get(row.productId);
+    if (!current) continue;
     current.netLifetimeCost = row.netLifetimeCost;
     current.grossLifetimeAcquisitionCost = row.grossLifetimeAcquisitionCost;
-    result.set(row.productId, current);
   }
   for (const metrics of result.values()) {
     metrics.costPerProjectUse =
@@ -272,7 +274,7 @@ function buildResourceWindowContexts(
   projectIds: ProjectId[],
   today: string,
 ): Map<ProjectId, ResourceWindowContext | null> {
-  const projectById = new Map(loaded.tree.allRows.map((row) => [row.id, row]));
+  const projectById = loaded.tree.rowsById;
   const result = new Map<ProjectId, ResourceWindowContext | null>();
 
   for (const projectId of projectIds) {
@@ -311,7 +313,7 @@ export function buildTimelineGates(
   loaded: LoadedProjectDateWindows,
   projectIds: ProjectId[],
 ): Map<ProjectId, ProjectTimelineGate> {
-  const projectById = new Map(loaded.tree.allRows.map((row) => [row.id, row]));
+  const projectById = loaded.tree.rowsById;
   const result = new Map<ProjectId, ProjectTimelineGate>();
   for (const projectId of projectIds) {
     const row = projectById.get(projectId);
@@ -540,17 +542,15 @@ type UsagePair = { projectId: ProjectId; productId: ProductId };
  * Three deliberate exemptions, and all of them matter:
  *
  *  - **Pairs that already have a live edge pass.** This blocks NEW conflicts;
- *    it never blocks preserving an old one. Without it the four live bad rows
- *    this rule exists to surface would make the "Edit projects" panel
- *    permanently unsavable, and detaching them impossible.
+ *    it never blocks preserving an old one. Without it existing conflicted rows
+ *    would make the "Edit projects" panel permanently unsavable, and detaching
+ *    them impossible.
  *  - **Pairs with tool spend charged to that project pass** — the
  *    `purchased_here` exemption the two read lanes already apply. A purchase
  *    Expense on the project is direct evidence we owned the tool for it, and it
  *    outranks a window an explicit override may have narrowed. Without this the
  *    grid offers a `purchased_here` / `purchase_evidence` cell as its primary
- *    confirm action and the server refuses every click (live example: Fiskars
- *    Hedge Shears, $19.98 charged to "Spring 26 Garden Refresh", acquired
- *    2026-05-16 against an explicit 2026-04-14 end).
+ *    confirm action and the server refuses every click.
  *  - **Detach is never checked.** `used: false` and `detachProjectResources`
  *    don't call this at all.
  *
@@ -937,20 +937,8 @@ async function detachProjectResources(
     projectId,
     uniqueProductIds,
     actor,
-    async (tx) => {
-      const removed = await tx
-        .update(entityLink)
-        .set({ deletedAt: new Date() })
-        .where(
-          and(
-            eq(entityLink.fromEntityId, projectId),
-            inArray(entityLink.toEntityId, uniqueProductIds),
-            liveLinks("projectTool"),
-          ),
-        )
-        .returning({ id: entityLink.id });
-      return removed.length;
-    },
+    async (tx) =>
+      detachLiveLinksFrom(tx, "projectTool", projectId, uniqueProductIds),
   );
 }
 
@@ -1304,10 +1292,7 @@ export async function suggestProjectTools(
       coverImageUrl: coverImageUrls.get(row.productId) ?? null,
       lane: "purchased_here" as const,
       matchedTrade: null,
-      // Not `formatCurrency`: that helper lives in `~/lib/number-format`, a
-      // client-side module with no existing server import (grep confirms
-      // zero) — see the same note in repo/project/attention.ts.
-      reasons: [`Bought here · $${Math.round(row.projectPurchaseCost)}`],
+      reasons: [`Bought here · ${formatCurrency(row.projectPurchaseCost, 0)}`],
       isInventoried: inventoried.has(row.productId),
       projectPurchaseCost: row.projectPurchaseCost,
       matchingExpenseCount: 0,
@@ -1481,11 +1466,11 @@ async function loadSoftwareExpenseRows(
       ),
     );
 
-  return rows.flatMap((row) =>
-    row.cost === null || row.date === null
-      ? []
-      : [{ ...row, date: row.date, cost: row.cost }],
-  );
+  return rows.map((row) => ({
+    ...row,
+    date: row.date!,
+    cost: row.cost!,
+  }));
 }
 
 function softwareSharedWindow(
@@ -1590,7 +1575,7 @@ export async function listProductProjectUses(
     productName: productRow.name,
     brandName: productRow.brandName,
     category,
-    canEdit: category !== null,
+    canEdit: isProjectResourceFeature(category),
     ...publicResourceMetrics(reusableCategory, metrics),
     projects: rows.map((row) => ({
       projectId: parseShortcodeFor("project", row.projectCode),

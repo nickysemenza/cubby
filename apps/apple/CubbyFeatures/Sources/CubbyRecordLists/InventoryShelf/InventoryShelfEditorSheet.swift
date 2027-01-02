@@ -226,13 +226,6 @@ nonisolated struct InventoryShelfEditorRequest: Identifiable {
         if destination != item.id && updated.location.id != item.location.id { return nil }
         return updated
     }
-
-    func confirmedEditorItem(_ updated: InventoryShelfItem?) -> InventoryShelfItem? {
-        guard let updated = confirmedOwnershipItem(updated, destination: item.id),
-            matchesCareContext(updated)
-        else { return nil }
-        return updated
-    }
 }
 
 #if os(iOS)

@@ -1,5 +1,5 @@
 import type { Confidence } from "@cubby/schemas/ai";
-import { type ReactNode, useCallback, useState } from "react";
+import { type ReactNode, useCallback, useRef, useState } from "react";
 
 import { CheckIcon } from "~/ui/icons/check.gen";
 import { CloseIcon } from "~/ui/icons/close.gen";
@@ -24,13 +24,6 @@ export interface AiProposalRow {
 /**
  * Many proposals at once: one row each, accept or reject per row, accept or
  * reject the lot.
- *
- * The flow this is for is a phone in a garage, a photo of a shelf, and eight
- * things the model saw. Before this, inventory detection offered only per-item
- * Approve — eight taps and eight round trips to say "yes, all of that" — and
- * the USDA tray offered only the opposite, a bulk create with no way to accept
- * one row. Each list also spelled its own reasoning differently; the tray put
- * it in a `title` tooltip, which is invisible on the device the flow is for.
  *
  * ## Optimistic removal
  *
@@ -74,6 +67,7 @@ export function AiProposalList({
   pending?: boolean;
 }) {
   const [removed, setRemoved] = useState<ReadonlySet<string>>(new Set());
+  const settlingRef = useRef(new Set<string>());
   const rosterKey = rows.map((row) => row.id).join("\u0000");
   const [seenRoster, setSeenRoster] = useState(rosterKey);
 
@@ -91,36 +85,64 @@ export function AiProposalList({
 
   const visible = rows.filter((row) => !removed.has(row.id));
 
-  const settle = useCallback(
-    async (id: string, run: (id: string) => void | Promise<void>) => {
-      setRemoved((prev) => new Set(prev).add(id));
-      try {
-        await run(id);
-      } catch {
-        // SILENT: `run` (the caller's onAccept/onReject) is a mutation that
-        // already surfaces its own failure (global MutationCache toast, or
-        // the caller's own onError); this catch only puts the row back since
-        // the write failed and the row is still real, rather than leaving
-        // the person believing it was handled.
-        setRemoved((prev) => {
-          const next = new Set(prev);
-          next.delete(id);
-          return next;
-        });
+  const settleIds = useCallback(
+    async (
+      rawIds: readonly string[],
+      run: (id: string) => void | Promise<void>,
+    ) => {
+      const ids = rawIds.filter((id) => !settlingRef.current.has(id));
+      if (ids.length === 0) return;
+      for (const id of ids) settlingRef.current.add(id);
+      setRemoved((prev) => {
+        const next = new Set(prev);
+        for (const id of ids) next.add(id);
+        return next;
+      });
+      for (const id of ids) {
+        try {
+          await run(id);
+        } catch {
+          // SILENT: `run` (the caller's onAccept/onReject) is a mutation that
+          // already surfaces its own failure (global MutationCache toast, or
+          // the caller's own onError); this catch only puts the row back since
+          // the write failed and the row is still real, rather than leaving
+          // the person believing it was handled.
+          setRemoved((prev) => {
+            const next = new Set(prev);
+            next.delete(id);
+            return next;
+          });
+        } finally {
+          settlingRef.current.delete(id);
+        }
       }
     },
     [],
   );
 
+  const settle = useCallback(
+    (id: string, run: (id: string) => void | Promise<void>) =>
+      settleIds([id], run),
+    [settleIds],
+  );
+
+  const settleMany = useCallback(
+    (
+      targets: readonly AiProposalRow[],
+      run: (id: string) => void | Promise<void>,
+    ) =>
+      settleIds(
+        targets.map((row) => row.id),
+        run,
+      ),
+    [settleIds],
+  );
+
   if (visible.length === 0) return null;
 
-  const acceptAll = async () => {
-    for (const row of visible) await settle(row.id, onAccept);
-  };
+  const acceptAll = () => settleMany(visible, onAccept);
 
-  const rejectAll = async () => {
-    for (const row of visible) await settle(row.id, onReject);
-  };
+  const rejectAll = () => settleMany(visible, onReject);
 
   return (
     <Stack gap="sm" className="border border-border bg-muted/30 p-2">
@@ -186,19 +208,17 @@ export function AiProposalList({
               )}
             </Stack>
             <Row gap="sm" wrap className="shrink-0">
-              {onAccept && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="min-h-11 max-sm:min-h-12"
-                  disabled={pending}
-                  onClick={() => void settle(row.id, onAccept)}
-                >
-                  <CheckIcon className="size-4" />
-                  {acceptLabel}
-                </Button>
-              )}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11 max-sm:min-h-12"
+                disabled={pending}
+                onClick={() => void settle(row.id, onAccept)}
+              >
+                <CheckIcon className="size-4" />
+                {acceptLabel}
+              </Button>
               <Button
                 type="button"
                 variant="ghost"

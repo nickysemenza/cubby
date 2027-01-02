@@ -353,14 +353,15 @@ export class ChatGptSession {
         throw new Error("Reconnect ChatGPT in Settings to renew plan access");
       if (saved.expiresAt > Date.now() + 60_000)
         return activeConnection.parse(saved);
+      const { clientId, refreshToken } = saved;
       const response = await this.oauth.refresh(
         () =>
           this.upstream(TOKEN, {
             method: "POST",
             body: new URLSearchParams({
               grant_type: "refresh_token",
-              client_id: saved.clientId ?? "",
-              refresh_token: saved.refreshToken ?? "",
+              client_id: clientId,
+              refresh_token: refreshToken,
               resource: API,
             }),
             signal: AbortSignal.timeout(30_000),
@@ -461,6 +462,7 @@ export class ChatGptSession {
       }
       let issue: string | null = null;
       if (saved.refreshToken && saved.clientId) {
+        const { refreshToken, clientId } = saved;
         const deadlineAt = Date.now() + 90_000;
         const signal = AbortSignal.timeout(90_000);
         const fetchRevocation: typeof fetch = async (input, init) => {
@@ -489,9 +491,9 @@ export class ChatGptSession {
               return fetchRevocation(discovery.revocation_endpoint, {
                 method: "POST",
                 body: new URLSearchParams({
-                  token: saved.refreshToken ?? "",
+                  token: refreshToken,
                   token_type_hint: "refresh_token",
-                  client_id: saved.clientId ?? "",
+                  client_id: clientId,
                 }),
                 signal,
               });

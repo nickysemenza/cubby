@@ -263,6 +263,71 @@ export function shopOrderBridgeCandidatesChanged(
  * order keeps only its own Shipments and is checked against its own party.
  * Orders without a candidate are absent from the map.
  */
+/**
+ * Joins `"ShipmentObservation"` (`ob`) with `"ShipmentSourceCapture"` (`ssc`)
+ * across both the join table (`"ShipmentObservationCapture"`) and the legacy
+ * direct `ob."sourceCaptureId"` column in a `UNION`.
+ */
+function shipmentObservationSourceCaptureUnionSql(input: {
+  select: SQL;
+  where: SQL;
+  from: "capture" | "observation" | SQL;
+}): SQL {
+  if (input.from === "capture") {
+    return sql`
+      SELECT ${input.select}
+      FROM "ShipmentSourceCapture" ssc
+      JOIN "ShipmentObservationCapture" soc ON soc."captureId" = ssc.id
+      JOIN "ShipmentObservation" ob ON ob.id = soc."observationId"
+      WHERE ${input.where}
+      UNION
+      SELECT ${input.select}
+      FROM "ShipmentSourceCapture" ssc
+      JOIN "ShipmentObservation" ob ON ob."sourceCaptureId" = ssc.id
+      WHERE ${input.where}
+    `;
+  }
+  const observationFrom =
+    input.from === "observation"
+      ? sql`FROM "ShipmentObservation" ob`
+      : input.from;
+  return sql`
+    SELECT ${input.select}
+    ${observationFrom}
+    JOIN "ShipmentObservationCapture" soc ON soc."observationId" = ob.id
+    JOIN "ShipmentSourceCapture" ssc ON ssc.id = soc."captureId"
+    WHERE ${input.where}
+    UNION
+    SELECT ${input.select}
+    ${observationFrom}
+    JOIN "ShipmentSourceCapture" ssc ON ssc.id = ob."sourceCaptureId"
+    WHERE ${input.where}
+  `;
+}
+
+function emailTrackingRefUnionSql(
+  exactPredicate: SQL,
+  uspsPredicate: SQL | null,
+): SQL {
+  const exactBranch = sql`
+    SELECT tr."emailId" AS id
+    FROM "EmailTrackingRef" tr
+    WHERE ${exactPredicate}
+  `;
+  if (!uspsPredicate) {
+    return exactBranch;
+  }
+  return sql`
+    ${exactBranch}
+    UNION
+    SELECT tr."emailId" AS id
+    FROM "EmailTrackingRef" tr
+    WHERE tr."normalizedNumber" >= '420'
+      AND tr."normalizedNumber" < '421'
+      AND ${uspsPredicate}
+  `;
+}
+
 export async function readShopOrderBridgeCandidates(
   db: RepositoryQueryInput,
   orders: readonly ShopOrderBridgeScope[],
@@ -283,16 +348,11 @@ export async function readShopOrderBridgeCandidates(
         orders.map(({ id, ledgerPartyId }) => ({ id, ledgerPartyId })),
       )}::jsonb) AS r(id uuid, "ledgerPartyId" uuid)
     ), order_shipments AS (
-      SELECT ssc."shopOrderId", ob."shipmentId"
-      FROM "ShipmentSourceCapture" ssc
-      JOIN "ShipmentObservationCapture" soc ON soc."captureId" = ssc.id
-      JOIN "ShipmentObservation" ob ON ob.id = soc."observationId"
-      WHERE ssc."shopOrderId" = ANY(${uuidArrayParam(orders.map(({ id }) => id))})
-      UNION
-      SELECT ssc."shopOrderId", ob."shipmentId"
-      FROM "ShipmentSourceCapture" ssc
-      JOIN "ShipmentObservation" ob ON ob."sourceCaptureId" = ssc.id
-      WHERE ssc."shopOrderId" = ANY(${uuidArrayParam(orders.map(({ id }) => id))})
+      ${shipmentObservationSourceCaptureUnionSql({
+        select: sql`ssc."shopOrderId", ob."shipmentId"`,
+        from: "capture",
+        where: sql`ssc."shopOrderId" = ANY(${uuidArrayParam(orders.map(({ id }) => id))})`,
+      })}
     )
     SELECT
       requested.id AS "shopOrderId",
@@ -398,18 +458,12 @@ export async function findPurchaseForShopOrderViaShipment(
     purchaseId: string;
   }>(sql`
     WITH ship_emails AS (
-      SELECT DISTINCT ob."shipmentId", ssc."emailId"
-      FROM "ShipmentObservation" ob
-      JOIN "ShipmentObservationCapture" soc ON soc."observationId" = ob.id
-      JOIN "ShipmentSourceCapture" ssc ON ssc.id = soc."captureId"
-      WHERE ob."shipmentId" = ANY(${uuidArrayParam(shipmentIds)})
-        AND ssc."emailId" IS NOT NULL
-      UNION
-      SELECT DISTINCT ob."shipmentId", ssc."emailId"
-      FROM "ShipmentObservation" ob
-      JOIN "ShipmentSourceCapture" ssc ON ssc.id = ob."sourceCaptureId"
-      WHERE ob."shipmentId" = ANY(${uuidArrayParam(shipmentIds)})
-        AND ssc."emailId" IS NOT NULL
+      ${shipmentObservationSourceCaptureUnionSql({
+        select: sql`DISTINCT ob."shipmentId", ssc."emailId"`,
+        from: "observation",
+        where: sql`ob."shipmentId" = ANY(${uuidArrayParam(shipmentIds)})
+          AND ssc."emailId" IS NOT NULL`,
+      })}
     )
     SELECT DISTINCT
       se."shipmentId",
@@ -689,25 +743,14 @@ export function emailTrackingRefCandidatesSql(
     ),
   ];
   if (keys.length === 0) return null;
-  const exactBranch = sql`
-    SELECT tr."emailId" AS id
-    FROM "EmailTrackingRef" tr
-    WHERE tr."normalizedNumber" = ANY(${textArrayParam(keys)})
-  `;
   const uspsKeys = keys.filter((key) => USPS_TRACKING_NUMBER_PATTERN.test(key));
-  if (uspsKeys.length === 0) {
-    return exactBranch;
-  }
-  return sql`
-    ${exactBranch}
-    UNION
-    SELECT tr."emailId" AS id
-    FROM "EmailTrackingRef" tr
-    WHERE tr."normalizedNumber" >= '420'
-      AND tr."normalizedNumber" < '421'
-      AND ${shipmentTrackingComparisonKeySql(sql`tr."normalizedNumber"`)}
-        = ANY(${textArrayParam(uspsKeys)})
-  `;
+  return emailTrackingRefUnionSql(
+    sql`tr."normalizedNumber" = ANY(${textArrayParam(keys)})`,
+    uspsKeys.length > 0
+      ? sql`${shipmentTrackingComparisonKeySql(sql`tr."normalizedNumber"`)}
+          = ANY(${textArrayParam(uspsKeys)})`
+      : null,
+  );
 }
 
 interface TrackingLinkedPurchaseLookup {
@@ -780,7 +823,9 @@ async function findTrackingLinkedPurchasesBatch(
         account."ledgerPartyId" AS "accountPartyId"
       FROM candidate_emails c
       JOIN "Email" ON "Email".id = c.id
-      CROSS JOIN LATERAL jsonb_array_elements("Email"."trackingKeys") tk(entry)
+      CROSS JOIN LATERAL jsonb_array_elements(
+        CASE WHEN jsonb_typeof("Email"."trackingKeys") = 'array' THEN "Email"."trackingKeys" ELSE '[]'::jsonb END
+      ) tk(entry)
       CROSS JOIN LATERAL (${directEmailPurchaseAssociationsSql()}) linked
       JOIN "Purchase" p ON p.id = linked."purchaseId" AND ${notDeleted("p")}
       LEFT JOIN "VendorAccount" account
@@ -854,23 +899,12 @@ function carrierOnlyEmailTrackingRefBranchSql(
 ): SQL | null {
   const refNumber = shipmentTrackingComparisonKey(trackingIdentityNumber);
   if (refNumber.length < 8) return null;
-  const exactBranch = sql`
-    SELECT tr."emailId" AS id
-    FROM "EmailTrackingRef" tr
-    WHERE tr."normalizedNumber" = ${refNumber}::text
-  `;
-  if (!USPS_TRACKING_NUMBER_PATTERN.test(refNumber)) {
-    return exactBranch;
-  }
-  return sql`
-    ${exactBranch}
-    UNION
-    SELECT tr."emailId" AS id
-    FROM "EmailTrackingRef" tr
-    WHERE tr."normalizedNumber" >= '420'
-      AND tr."normalizedNumber" < '421'
-      AND ${shipmentTrackingComparisonKeySql(sql`tr."normalizedNumber"`)} = ${refNumber}::text
-  `;
+  return emailTrackingRefUnionSql(
+    sql`tr."normalizedNumber" = ${refNumber}::text`,
+    USPS_TRACKING_NUMBER_PATTERN.test(refNumber)
+      ? sql`${shipmentTrackingComparisonKeySql(sql`tr."normalizedNumber"`)} = ${refNumber}::text`
+      : null,
+  );
 }
 
 export function carrierOnlyCandidatesCtes(
@@ -1142,13 +1176,10 @@ async function filterCarrierOnlyCandidates(
 
   if (!toPrefilter.length) return candidates;
 
+  // Every pushed item has refKey.length >= 8, so emailTrackingRefCandidatesSql is non-null.
   const refBranch = emailTrackingRefCandidatesSql(
     toPrefilter.map((row) => row.refKey),
-  );
-  if (!refBranch) {
-    for (const row of toPrefilter) candidates.add(row.shipmentId);
-    return candidates;
-  }
+  )!;
 
   const req = requestedRows(
     toPrefilter.map((row) => ({
@@ -1422,13 +1453,13 @@ async function resolveCarrierOnlyShipmentsBatch(
   carrierOnlyItems: readonly CarrierOnlyCandidateInput[],
   resolved: Map<ShipmentId, ResolvedShipmentPurchase>,
 ): Promise<void> {
+  if (carrierOnlyItems.length === 0) return;
   if (carrierOnlyItems.length === 1) {
     const item = carrierOnlyItems[0]!;
     const match = await resolveCarrierOnlyPurchase(db, item);
     if (match) resolved.set(item.shipmentId, match);
     return;
   }
-  if (carrierOnlyItems.length <= 1) return;
   const candidateIds = await filterCarrierOnlyCandidates(db, carrierOnlyItems);
   for (const item of carrierOnlyItems) {
     if (!candidateIds.has(item.shipmentId)) continue;
@@ -1976,18 +2007,12 @@ export async function propagateShipmentPurchaseToShopOrders(
     vendorId: string | null;
   }>(sql`
     WITH ship_orders AS (
-      SELECT ssc."shopOrderId"
-      FROM "ShipmentObservation" ob
-      JOIN "ShipmentObservationCapture" soc ON soc."observationId" = ob.id
-      JOIN "ShipmentSourceCapture" ssc ON ssc.id = soc."captureId"
-      WHERE ob."shipmentId" = ${shipmentId}::uuid
-        AND ssc."shopOrderId" IS NOT NULL
-      UNION
-      SELECT ssc."shopOrderId"
-      FROM "ShipmentObservation" ob
-      JOIN "ShipmentSourceCapture" ssc ON ssc.id = ob."sourceCaptureId"
-      WHERE ob."shipmentId" = ${shipmentId}::uuid
-        AND ssc."shopOrderId" IS NOT NULL
+      ${shipmentObservationSourceCaptureUnionSql({
+        select: sql`ssc."shopOrderId"`,
+        from: "observation",
+        where: sql`ob."shipmentId" = ${shipmentId}::uuid
+          AND ssc."shopOrderId" IS NOT NULL`,
+      })}
     )
     SELECT DISTINCT
       so.id,
@@ -2039,20 +2064,11 @@ export async function findPurchasesForEmailViaShipment(
 ): Promise<PurchaseId[]> {
   const rows = await repositoryQueries(db).execute<{ purchaseId: string }>(sql`
     WITH email_shipments AS (
-      SELECT DISTINCT
-        ssc."emailId",
-        ob."shipmentId"
-      FROM "ShipmentSourceCapture" ssc
-      JOIN "ShipmentObservationCapture" soc ON soc."captureId" = ssc.id
-      JOIN "ShipmentObservation" ob ON ob.id = soc."observationId"
-      WHERE ssc."emailId" = ${emailId}::uuid
-      UNION
-      SELECT DISTINCT
-        ssc."emailId",
-        ob."shipmentId"
-      FROM "ShipmentSourceCapture" ssc
-      JOIN "ShipmentObservation" ob ON ob."sourceCaptureId" = ssc.id
-      WHERE ssc."emailId" = ${emailId}::uuid
+      ${shipmentObservationSourceCaptureUnionSql({
+        select: sql`DISTINCT ssc."emailId", ob."shipmentId"`,
+        from: "capture",
+        where: sql`ssc."emailId" = ${emailId}::uuid`,
+      })}
       UNION
       SELECT DISTINCT
         e_tk.id AS "emailId",
@@ -2076,18 +2092,12 @@ export async function findPurchasesForEmailViaShipment(
         AND NULLIF(${shipmentTrackingKeySql(sql`s_tk."trackingNumber"`)}, '') IS NOT NULL
     ),
     shipment_shop_orders AS (
-      SELECT DISTINCT ob2."shipmentId", ssc2."shopOrderId"
-      FROM "ShipmentObservation" ob2
-      JOIN "ShipmentObservationCapture" soc2 ON soc2."observationId" = ob2.id
-      JOIN "ShipmentSourceCapture" ssc2 ON ssc2.id = soc2."captureId"
-      WHERE ob2."shipmentId" IN (SELECT "shipmentId" FROM email_shipments)
-        AND ssc2."shopOrderId" IS NOT NULL
-      UNION
-      SELECT DISTINCT ob2."shipmentId", ssc2."shopOrderId"
-      FROM "ShipmentObservation" ob2
-      JOIN "ShipmentSourceCapture" ssc2 ON ssc2.id = ob2."sourceCaptureId"
-      WHERE ob2."shipmentId" IN (SELECT "shipmentId" FROM email_shipments)
-        AND ssc2."shopOrderId" IS NOT NULL
+      ${shipmentObservationSourceCaptureUnionSql({
+        select: sql`DISTINCT ob."shipmentId", ssc."shopOrderId"`,
+        from: "observation",
+        where: sql`ob."shipmentId" IN (SELECT "shipmentId" FROM email_shipments)
+          AND ssc."shopOrderId" IS NOT NULL`,
+      })}
     ),
     shipment_purchases AS (
       SELECT
@@ -2205,20 +2215,11 @@ export async function dirtyUnsettledEmailsForLinkedShipmentsPage(
       WHERE NULLIF(l."trackingKey", '') IS NOT NULL
         ${afterFilter(sql`tr."emailId"`)}
       UNION
-      SELECT ssc."emailId", NULL, l."purchaserOverrideId", l."accountPartyId"
-      FROM linked l
-      JOIN "ShipmentObservation" ob ON ob."shipmentId" = l.id
-      JOIN "ShipmentObservationCapture" soc ON soc."observationId" = ob.id
-      JOIN "ShipmentSourceCapture" ssc ON ssc.id = soc."captureId"
-      WHERE ssc."emailId" IS NOT NULL
-        ${afterFilter(sql`ssc."emailId"`)}
-      UNION
-      SELECT ssc."emailId", NULL, l."purchaserOverrideId", l."accountPartyId"
-      FROM linked l
-      JOIN "ShipmentObservation" ob ON ob."shipmentId" = l.id
-      JOIN "ShipmentSourceCapture" ssc ON ssc.id = ob."sourceCaptureId"
-      WHERE ssc."emailId" IS NOT NULL
-        ${afterFilter(sql`ssc."emailId"`)}
+      ${shipmentObservationSourceCaptureUnionSql({
+        select: sql`ssc."emailId", NULL, l."purchaserOverrideId", l."accountPartyId"`,
+        from: sql`FROM linked l JOIN "ShipmentObservation" ob ON ob."shipmentId" = l.id`,
+        where: sql`ssc."emailId" IS NOT NULL ${afterFilter(sql`ssc."emailId"`)}`,
+      })}
     ),
     unlinked AS MATERIALIZED (
       SELECT r.*

@@ -1299,7 +1299,7 @@ export class PurchaseImportRunAgent
                 .parse(memo).generation;
               this.writeState(
                 `request-generation:${api.taskId}`,
-                z.object({ generation: z.string() }).parse(memo).generation,
+                this.requestGeneration,
               );
               const mailTimings = {};
               const initial =

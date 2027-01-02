@@ -44,6 +44,7 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { latestObservationRequest } from "./agent-observation";
+import { parseUrlHost } from "./agent-tool-renderers";
 import { RepairOrderReview } from "./repair-order-review";
 import { useRunAnchorPrefix } from "./run-anchor";
 
@@ -94,15 +95,44 @@ function compareSemver(a: string, b: string): number {
   return 0;
 }
 
+function StagedImageThumb({
+  runPublicId,
+  mediaKey,
+  alt,
+  size,
+  className,
+}: {
+  runPublicId: string;
+  mediaKey: string;
+  alt: string;
+  size: number;
+  className?: string;
+}) {
+  return (
+    <Image
+      src={`/api/import/runs/${encodeURIComponent(runPublicId)}/staged-image/${encodeURIComponent(mediaKey)}`}
+      alt={alt}
+      unoptimized
+      preview={false}
+      size={size}
+      fit="contain"
+      className={className}
+      fallback={
+        <span
+          title="Preview no longer available"
+          className="text-2xs text-muted-foreground"
+        >
+          —
+        </span>
+      }
+    />
+  );
+}
+
 function formatLinkLabel(url: string, title?: string | null): string {
   const cleanTitle = title?.trim();
   if (cleanTitle) return cleanTitle;
-  try {
-    const parsed = new URL(url);
-    return parsed.hostname.replace(/^www\./u, "");
-  } catch {
-    return url;
-  }
+  return parseUrlHost(url) ?? url;
 }
 
 function derivedRunBadge(
@@ -628,6 +658,8 @@ export function useBrowserRepairController({
         rippleFor(["purchase", "product", "expense", "image"]),
       );
       onRefresh?.();
+    } catch (error) {
+      showErrorToast(error, "Could not undo repair.");
     } finally {
       setUndoingKey(null);
     }
@@ -1266,22 +1298,12 @@ function RepairActionRow({
           className="outline-none"
         >
           {mediaKey && browserState.stagedImages?.[mediaKey] ? (
-            <Image
-              src={`/api/import/runs/${encodeURIComponent(run.publicId)}/staged-image/${encodeURIComponent(mediaKey)}`}
+            <StagedImageThumb
+              runPublicId={run.publicId}
+              mediaKey={mediaKey}
               alt={browserState.stagedImages[mediaKey]?.alt || "Staged cover"}
-              unoptimized
-              preview={false}
               size={32}
-              fit="contain"
               className="rounded border border-border bg-muted/30"
-              fallback={
-                <span
-                  title="Preview no longer available"
-                  className="text-2xs text-muted-foreground"
-                >
-                  —
-                </span>
-              }
             />
           ) : null}
           <span className="font-medium text-foreground">{action.label}</span>
@@ -1558,22 +1580,12 @@ export function RepairEvidenceBody({
               key={key}
               className="flex items-center gap-2 rounded-well border border-border bg-well/40 p-1.5 text-xs"
             >
-              <Image
-                src={`/api/import/runs/${encodeURIComponent(runPublicId)}/staged-image/${encodeURIComponent(key)}`}
+              <StagedImageThumb
+                runPublicId={runPublicId}
+                mediaKey={key}
                 alt={meta.alt || "Staged photo"}
-                unoptimized
-                preview={false}
                 size={40}
-                fit="contain"
                 className="rounded"
-                fallback={
-                  <span
-                    title="Preview no longer available"
-                    className="text-2xs text-muted-foreground"
-                  >
-                    —
-                  </span>
-                }
               />
               <EntityRefLink entity="image" id={key} />
             </div>

@@ -10,7 +10,7 @@ import {
 } from "@cubby/schemas/purchase-import";
 import { normalizeOrderKey } from "@cubby/schemas/purchase-order-identity";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
-import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
+import { and, eq, inArray, or, sql, type SQL } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 import { z } from "zod";
 
@@ -48,7 +48,6 @@ import { loadRunQualityCheckHooks } from "~/server/entity-kernel/plugins";
 import { filled, not, present } from "~/server/generic/data-quality/repo/rules";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
-/** Bump when the rules or their declared scoring metadata change. */
 const RUN_QUALITY_RULES_VERSION = 3;
 
 /** Run purposes whose saved results Cubby verifies against live records. */
@@ -281,10 +280,9 @@ const identifierFactValueSchema = z.object({
 const SETTLED_COMMIT_OUTCOMES = new Set(["created", "updated", "replayed"]);
 const ACTIVE_EMAIL_LINK_KINDS = ["accepted", "linked"] as const;
 const SETTLED_MAIL_JUDGMENTS = new Set(["imported", "linked", "unrelated"]);
-const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+const guidSchema = z.guid();
 const isUuid = (value: string | null | undefined): value is string =>
-  typeof value === "string" && UUID_RE.test(value);
+  guidSchema.safeParse(value).success;
 const isNonEmptyText = (value: string | null | undefined): value is string =>
   hasText(value);
 
@@ -619,12 +617,14 @@ async function selectIdentities(
   ids: readonly string[],
   shortcodes: readonly string[],
 ): Promise<EntityIdentityRow[]> {
-  const where =
-    ids.length && shortcodes.length
-      ? sql`${entityIdentity.id} = ANY(${uuidArrayParam(ids)}) OR ${entityIdentity.shortcode} = ANY(${textArrayParam(shortcodes)})`
-      : ids.length
-        ? sql`${entityIdentity.id} = ANY(${uuidArrayParam(ids)})`
-        : sql`${entityIdentity.shortcode} = ANY(${textArrayParam(shortcodes)})`;
+  const where = or(
+    ids.length
+      ? sql`${entityIdentity.id} = ANY(${uuidArrayParam(ids)})`
+      : undefined,
+    shortcodes.length
+      ? sql`${entityIdentity.shortcode} = ANY(${textArrayParam(shortcodes)})`
+      : undefined,
+  );
   return database
     .select({
       id: entityIdentity.id,
@@ -655,30 +655,34 @@ async function loadCanonicalEntities(
       if (row.shortcode) byShortcode.set(row.shortcode, row);
     }
   };
+  const requestedIds = new Set(cleanIds);
   addRows(await selectIdentities(database, cleanIds, cleanCodes));
-  for (let hop = 0; hop < 4; hop++) {
+  while (true) {
     const missingTargets = [
       ...new Set(
         [...byId.values()]
           .map((row) => row.mergedIntoId)
           .filter(
             (targetId): targetId is string =>
-              targetId !== null && !byId.has(targetId),
+              targetId !== null &&
+              !byId.has(targetId) &&
+              !requestedIds.has(targetId),
           ),
       ),
     ];
     if (!missingTargets.length) break;
+    for (const targetId of missingTargets) requestedIds.add(targetId);
     addRows(await selectIdentities(database, missingTargets, []));
   }
   return { byId, byShortcode };
 }
 
-type LoadedRunRow = {
+type LoadedRunRow<TPurpose extends string = string> = {
   id: string;
   shortcode: string;
   actorName: string;
   status: string;
-  purpose: string;
+  purpose: TPurpose;
   startedAt: Date;
   endedAt: Date | null;
   retiredAt: Date | null;
@@ -1190,12 +1194,14 @@ async function loadEmailsForVerification(
   orderMailIds: readonly string[],
 ): Promise<LiveEmailRow[]> {
   if (!emailIds.length && !orderMailIds.length) return [];
-  const predicate =
-    emailIds.length && orderMailIds.length
-      ? sql`${email.id} = ANY(${uuidArrayParam(emailIds)}) OR ${email.orderMailId} = ANY(${uuidArrayParam(orderMailIds)})`
-      : emailIds.length
-        ? sql`${email.id} = ANY(${uuidArrayParam(emailIds)})`
-        : sql`${email.orderMailId} = ANY(${uuidArrayParam(orderMailIds)})`;
+  const predicate = or(
+    emailIds.length
+      ? sql`${email.id} = ANY(${uuidArrayParam(emailIds)})`
+      : undefined,
+    orderMailIds.length
+      ? sql`${email.orderMailId} = ANY(${uuidArrayParam(orderMailIds)})`
+      : undefined,
+  );
   return database
     .select({
       id: email.id,
@@ -1344,11 +1350,14 @@ async function loadMailLinksAndObservations(
           })
           .from(sourceOrderObservation)
           .where(
-            allEmailIds.length && checkedRunIds.length
-              ? sql`${sourceOrderObservation.emailId} = ANY(${uuidArrayParam(allEmailIds)}) OR ${sourceOrderObservation.runId} = ANY(${uuidArrayParam(checkedRunIds)})`
-              : allEmailIds.length
+            or(
+              allEmailIds.length
                 ? sql`${sourceOrderObservation.emailId} = ANY(${uuidArrayParam(allEmailIds)})`
-                : sql`${sourceOrderObservation.runId} = ANY(${uuidArrayParam(checkedRunIds)})`,
+                : undefined,
+              checkedRunIds.length
+                ? sql`${sourceOrderObservation.runId} = ANY(${uuidArrayParam(checkedRunIds)})`
+                : undefined,
+            ),
           )
       : Promise.resolve([]),
   ]);
@@ -2774,7 +2783,7 @@ function verifyPurchaseRepairRun(
 }
 
 function verifyRunOutcomes(
-  row: LoadedRunRow,
+  row: LoadedRunRow<CheckedRunPurpose>,
   ctx: RunVerificationContext,
 ): RunVerificationTarget[] {
   switch (row.purpose) {
@@ -2801,8 +2810,6 @@ function verifyRunOutcomes(
       return (ctx.targetOutcomesByRun[row.id] ?? []).map((receipt) =>
         verifyGenericOutcome(receipt, ctx),
       );
-    default:
-      return [];
   }
 }
 
@@ -2829,7 +2836,7 @@ async function loadRunQualityRecords(
     .where(liveRunsByIdsWhere(ids));
 
   const checkedRuns = runs.filter(
-    (row) =>
+    (row): row is (typeof runs)[number] & { purpose: CheckedRunPurpose } =>
       row.status === "completed" &&
       row.retiredAt === null &&
       isCheckedRunPurpose(row.purpose),
@@ -2849,9 +2856,12 @@ async function loadRunQualityRecords(
     receipts,
     refs,
   );
-  const checkedSet = new Set(checkedRuns.map((row) => row.id));
-  return runs.map((row) => ({
-    ...row,
-    outcomes: checkedSet.has(row.id) ? verifyRunOutcomes(row, ctx) : [],
-  }));
+  const checkedById = new Map(checkedRuns.map((row) => [row.id, row]));
+  return runs.map((row) => {
+    const checked = checkedById.get(row.id);
+    return {
+      ...row,
+      outcomes: checked ? verifyRunOutcomes(checked, ctx) : [],
+    };
+  });
 }

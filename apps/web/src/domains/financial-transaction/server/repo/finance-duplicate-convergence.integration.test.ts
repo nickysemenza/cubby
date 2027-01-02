@@ -124,7 +124,6 @@ describe("dismissStaleDuplicatePurchaseQuestions", () => {
       metadata: { duplicate: "purchase" },
     });
 
-    // 2. Open compatible-override (one null) question -> must stay open.
     await upsertNeedsYouQuestion(ctx.db, {
       dedupeKey: `duplicate:purchase:${identityPairKey("purchase", settledA.id, unpaidUnpinned.id)}`,
       kind: "duplicate_or_conflict",

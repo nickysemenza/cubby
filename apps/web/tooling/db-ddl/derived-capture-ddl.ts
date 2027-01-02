@@ -33,6 +33,16 @@ const OWNER_STABLE_COLUMNS = ["reason", "updatedAt"];
  * Derived publishers turn capture off (`cubby.derived_capture = 'off'`);
  * every value they change is reached through `dependsOn` instead.
  */
+const DIRTY_TARGET_UPSERT_CONFLICT = `ON CONFLICT (compute, "entityId") DO UPDATE SET
+      op = CASE WHEN "DerivedDirtyTarget".op = 'insert' OR EXCLUDED.op = 'insert' THEN 'insert' ELSE EXCLUDED.op END,
+      columns = CASE
+        WHEN "DerivedDirtyTarget".columns IS NULL OR EXCLUDED.columns IS NULL THEN NULL
+        ELSE ARRAY(SELECT DISTINCT unnest("DerivedDirtyTarget".columns || EXCLUDED.columns))
+      END,
+      previous = derived_merge_previous("DerivedDirtyTarget".previous, EXCLUDED.previous),
+      version = DEFAULT,
+      "dirtyAt" = LEAST("DerivedDirtyTarget"."dirtyAt", EXCLUDED."dirtyAt");`;
+
 const captureFunctionDdl =
   () => `CREATE OR REPLACE FUNCTION derived_merge_previous(a jsonb, b jsonb) RETURNS jsonb
 LANGUAGE sql IMMUTABLE AS $$
@@ -145,15 +155,7 @@ BEGIN
       prior,
       clock_timestamp()
     )
-    ON CONFLICT (compute, "entityId") DO UPDATE SET
-      op = CASE WHEN "DerivedDirtyTarget".op = 'insert' OR EXCLUDED.op = 'insert' THEN 'insert' ELSE EXCLUDED.op END,
-      columns = CASE
-        WHEN "DerivedDirtyTarget".columns IS NULL OR EXCLUDED.columns IS NULL THEN NULL
-        ELSE ARRAY(SELECT DISTINCT unnest("DerivedDirtyTarget".columns || EXCLUDED.columns))
-      END,
-      previous = derived_merge_previous("DerivedDirtyTarget".previous, EXCLUDED.previous),
-      version = DEFAULT,
-      "dirtyAt" = LEAST("DerivedDirtyTarget"."dirtyAt", EXCLUDED."dirtyAt");
+    ${DIRTY_TARGET_UPSERT_CONFLICT}
   ELSE
     INSERT INTO "DerivedDirtyTarget" (compute, "entityId", op, columns, previous, "dirtyAt")
     SELECT
@@ -164,15 +166,7 @@ BEGIN
       prior,
       clock_timestamp()
     FROM unnest(written) AS id
-    ON CONFLICT (compute, "entityId") DO UPDATE SET
-      op = CASE WHEN "DerivedDirtyTarget".op = 'insert' OR EXCLUDED.op = 'insert' THEN 'insert' ELSE EXCLUDED.op END,
-      columns = CASE
-        WHEN "DerivedDirtyTarget".columns IS NULL OR EXCLUDED.columns IS NULL THEN NULL
-        ELSE ARRAY(SELECT DISTINCT unnest("DerivedDirtyTarget".columns || EXCLUDED.columns))
-      END,
-      previous = derived_merge_previous("DerivedDirtyTarget".previous, EXCLUDED.previous),
-      version = DEFAULT,
-      "dirtyAt" = LEAST("DerivedDirtyTarget"."dirtyAt", EXCLUDED."dirtyAt");
+    ${DIRTY_TARGET_UPSERT_CONFLICT}
   END IF;
   RAISE NOTICE 'cubby.derived_write';
   RETURN NULL;

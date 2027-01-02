@@ -290,7 +290,7 @@ describe("Quick Log food entry", () => {
         {
           "amount": {
             "unit": "serving",
-            "value": 1,
+            "value": 0.5,
           },
           "isEstimate": false,
           "ledgerPartyId": "LPY-3NYG",

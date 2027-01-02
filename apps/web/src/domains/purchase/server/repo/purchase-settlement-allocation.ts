@@ -12,11 +12,10 @@ import { cents, dollars, moneyToMinor } from "@cubby/schemas/values/money";
 
 import { formatCurrency } from "~/lib/number-format";
 
-/**
- * The allocation form's rules, kept on the server so web and native share one
- * answer. All arithmetic is in integer cents: `0.1 + 0.2` is not `0.3`, and a
- * settlement that is off by a cent must never read as complete.
- */
+// The allocation form's rules, kept on the server so web and native share one
+// answer. All arithmetic is in integer cents: `0.1 + 0.2` is not `0.3`, and a
+// settlement that is off by a cent must never read as complete.
+
 /** `4250` -> `"42.50"`, the form the amount input takes; no float formatting involved. */
 const centsToInput = (value: number) => {
   const magnitude = Math.abs(value);
@@ -125,7 +124,11 @@ export function checkSettlementAllocationDraft(
     }
     const purchaseId = code.data;
     const amount = row.amount.trim();
-    if (amount && !/^[+-]?(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/u.test(amount)) {
+    if (!amount) {
+      refuse(`${rowLabel(index)}: enter an amount.`);
+      return;
+    }
+    if (!/^[+-]?(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/u.test(amount)) {
       refuse(`${rowLabel(index)}: enter a decimal amount in whole cents.`);
       return;
     }

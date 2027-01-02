@@ -4,6 +4,7 @@ import {
   render,
   renderHook,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
@@ -110,7 +111,21 @@ it("creates a first API key from the empty Access section", async () => {
   });
   fireEvent.click(within(result).getByRole("button", { name: "Done" }));
   expect(await apiKeys.findByText(key.name)).toBeVisible();
-  expect(apiKeys.getByRole("button", { name: "New API key" })).toBe(trigger);
+  await waitFor(() =>
+    expect(apiKeys.getByRole("button", { name: "New API key" })).toHaveFocus(),
+  );
+});
+
+it("does not submit a whitespace-only API key name on Enter/form submit", async () => {
+  const apiKeys = await renderAccess([]);
+  fireEvent.click(apiKeys.getByRole("button", { name: "New API key" }));
+
+  const dialog = await screen.findByRole("dialog", { name: "New API key" });
+  const input = within(dialog).getByRole("textbox", { name: "Name" });
+  fireEvent.change(input, { target: { value: "   " } });
+  fireEvent.submit(input.closest("form")!);
+
+  expect(createKey).not.toHaveBeenCalled();
 });
 
 function renderAgent(authorized: boolean) {

@@ -1,4 +1,3 @@
-import type { ExpenseMonthlyAggregate } from "@cubby/schemas/project";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -21,35 +20,6 @@ import { Panel } from "~/ui/surfaces/panel";
 import type { HomeAsOfWindow } from "./home-as-of-window";
 import { HomeRowsLoading, TodaySection } from "./home-list";
 import { spendPace } from "./spend-pace";
-
-function fillRecordedSpendMonths(
-  monthly: ExpenseMonthlyAggregate[],
-  months: string[],
-): ExpenseMonthlyAggregate[] {
-  const byMonth = new Map(monthly.map((row) => [row.month, row]));
-  return months.map(
-    (month) =>
-      byMonth.get(month) ?? {
-        month,
-        actual: 0,
-        committed: 0,
-        credits: 0,
-        net: 0,
-        count: 0,
-      },
-  );
-}
-
-function useRecordedSpend(asOf: HomeAsOfWindow) {
-  const query = useSuspenseQuery(
-    expense.monthlySummary.queryOptions(asOf.spend.filters),
-  );
-  const monthly = useMemo(
-    () => fillRecordedSpendMonths(query.data, asOf.spend.months),
-    [asOf.spend.months, query.data],
-  );
-  return { query, monthly };
-}
 
 /** Today's Monthly spend: this month's net, its pace, and recent months. */
 export function HomeMoney({ asOf }: { asOf: HomeAsOfWindow }) {
@@ -78,8 +48,21 @@ export function HomeMoney({ asOf }: { asOf: HomeAsOfWindow }) {
 }
 
 function RecordedSpend({ asOf }: { asOf: HomeAsOfWindow }) {
-  const { query, monthly } = useRecordedSpend(asOf);
-  const current = monthly.at(-1);
+  const query = useSuspenseQuery(
+    expense.monthlySummary.queryOptions(asOf.spend.filters),
+  );
+  const currentMonth = asOf.spend.months.at(-1);
+  const current =
+    currentMonth === undefined
+      ? undefined
+      : (query.data.find((row) => row.month === currentMonth) ?? {
+          month: currentMonth,
+          actual: 0,
+          committed: 0,
+          credits: 0,
+          net: 0,
+          count: 0,
+        });
   const pace = useMemo(
     () => spendPace(query.data, asOf.spend),
     [asOf.spend, query.data],

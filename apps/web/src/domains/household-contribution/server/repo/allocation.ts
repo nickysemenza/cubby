@@ -6,24 +6,21 @@ import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import {
-  DELETED_PARTY_ALLOCATION_PREFIX,
   expenseAllocationSeedsSql,
-  explicitAttributionAllocationKey,
   type ExpenseAllocationRow,
   type ExpenseAllocationScope,
 } from "~/domains/household-contribution/server/repo/allocation-seeds";
-import { loadStoredOrLiveExpenseAllocations } from "~/domains/household-contribution/server/repo/expense-contribution-store";
+import {
+  largestRemainderRoundingCtesSql,
+  largestRemainderSignedCentsSql,
+  loadStoredOrLiveExpenseAllocations,
+} from "~/domains/household-contribution/server/repo/expense-contribution-store";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty, purchase } from "~/server/db/schema";
 
-export {
-  DELETED_PARTY_ALLOCATION_PREFIX,
-  explicitAttributionAllocationKey,
-  type ExpenseAllocationRow,
-  type ExpenseAllocationScope,
-};
+export { type ExpenseAllocationRow, type ExpenseAllocationScope };
 
 type RawAllocationRow = Omit<ExpenseAllocationRow, "cents"> & {
   cents: string | number;
@@ -37,33 +34,7 @@ export async function loadExpenseAllocationsLive(
   if (scope.projectIds?.length === 0 || scope.expenseIds?.length === 0)
     return [];
   const result = await unwrapDb(db).execute<RawAllocationRow>(sql`
-    ${expenseAllocationSeedsSql(scope)}, weighted AS (
-      SELECT
-        seeded.*,
-        sum(weight) OVER (PARTITION BY "expenseId", role) AS total_weight
-      FROM seeded
-    ), based AS (
-      SELECT
-        weighted.*,
-        floor(abs(cost_cents)::numeric * weight / total_weight)::bigint AS base_cents,
-        /* Keep this numerator numeric: multiplying a near-bigint cost by an
-           int32-max accepted weight can overflow before mod reduces it. */
-        mod(
-          abs(cost_cents)::numeric * weight::numeric,
-          total_weight::numeric
-        ) AS fractional_remainder
-      FROM weighted
-    ), ranked AS (
-      SELECT
-        based.*,
-        sum(base_cents) OVER (PARTITION BY "expenseId", role) AS assigned_cents,
-        row_number() OVER (
-          PARTITION BY "expenseId", role
-          ORDER BY fractional_remainder DESC,
-            "allocationKey" ASC
-        ) AS remainder_rank
-      FROM based
-    )
+    ${expenseAllocationSeedsSql(scope)}, ${largestRemainderRoundingCtesSql("seeded")}
     SELECT
       "expenseId",
       "expenseShortcode",
@@ -73,13 +44,7 @@ export async function loadExpenseAllocationsLive(
       "allocationKey",
       "partyDeleted",
       basis,
-      (
-        CASE WHEN cost_cents < 0 THEN -1 ELSE 1 END
-        * (base_cents + CASE
-            WHEN remainder_rank <= abs(cost_cents) - assigned_cents THEN 1
-            ELSE 0
-          END)
-      )::text AS cents
+      ${largestRemainderSignedCentsSql()}::text AS cents
     FROM ranked
     ORDER BY "expenseId", role, "allocationKey"
   `);

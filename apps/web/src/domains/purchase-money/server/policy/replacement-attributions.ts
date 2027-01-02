@@ -1,3 +1,34 @@
+const absMinor = (value: bigint) => (value < 0n ? -value : value);
+
+function apportionLargestRemainder<T extends { allocationKey: string }>(
+  items: readonly T[],
+  total: bigint,
+  weightOf: (item: T) => bigint,
+  denominator: bigint,
+): Array<{ item: T; share: bigint }> {
+  const shares = items
+    .map((item) => {
+      const weight = weightOf(item);
+      return {
+        item,
+        base: (total * weight) / denominator,
+        remainder: (total * weight) % denominator,
+      };
+    })
+    .sort((a, b) =>
+      a.remainder === b.remainder
+        ? a.item.allocationKey.localeCompare(b.item.allocationKey)
+        : a.remainder > b.remainder
+          ? -1
+          : 1,
+    );
+  const residual = total - shares.reduce((sum, row) => sum + row.base, 0n);
+  return shares.map((row, index) => ({
+    item: row.item,
+    share: row.base + (BigInt(index) < residual ? 1n : 0n),
+  }));
+}
+
 /** Recorded integer weights become exact party margins before itemization. */
 export function recordedAttributionMargins(input: {
   expenses: readonly { id: string; cost: bigint | null }[];
@@ -18,33 +49,26 @@ export function recordedAttributionMargins(input: {
       );
       const total = rows.reduce((sum, row) => sum + BigInt(row.weight), 0n);
       if (expense.cost === null || !total) return [];
-      const abs = expense.cost < 0n ? -expense.cost : expense.cost;
-      const shares = rows
-        .map((row) => ({
-          ...row,
-          allocationKey:
-            input.parties.find((party) => party.id === row.ledgerPartyId)
-              ?.shortcode ?? "~unattributed",
-          base: (abs * BigInt(row.weight)) / total,
-          remainder: (abs * BigInt(row.weight)) % total,
-        }))
-        .sort((a, b) =>
-          a.remainder === b.remainder
-            ? a.allocationKey.localeCompare(b.allocationKey)
-            : a.remainder > b.remainder
-              ? -1
-              : 1,
-        );
-      const rest = abs - shares.reduce((sum, row) => sum + row.base, 0n);
-      return shares.map((row, index) => ({
-        expenseId: expense.id,
+      const abs = absMinor(expense.cost);
+      const keyed = rows.map((row) => ({
+        ...row,
+        allocationKey:
+          input.parties.find((party) => party.id === row.ledgerPartyId)
+            ?.shortcode ?? "~unattributed",
+      }));
+      const sign = expense.cost < 0n ? -1n : 1n;
+      return apportionLargestRemainder(
+        keyed,
+        abs,
+        (row) => BigInt(row.weight),
+        total,
+      ).map(({ item: row, share }) => ({
+        expenseId: row.expenseId,
         role,
         ledgerPartyId: row.ledgerPartyId,
         allocationKey: row.allocationKey,
         basis: "recorded" as const,
-        cents:
-          (expense.cost! < 0n ? -1n : 1n) *
-          (row.base + (BigInt(index) < rest ? 1n : 0n)),
+        cents: sign * share,
       }));
     }),
   );
@@ -60,7 +84,6 @@ export function replacementAttributions(input: {
   }[];
   lines: readonly { amountMinor: bigint | null }[];
 }) {
-  const abs = (value: bigint) => (value < 0n ? -value : value);
   const sign = (value: bigint) => (value < 0n ? -1n : value > 0n ? 1n : 0n);
   const result: {
     lineIndex: number;
@@ -74,40 +97,27 @@ export function replacementAttributions(input: {
     const targets = input.allocations.filter((row) => row.role === role);
     const direction =
       targets.reduce((sum, row) => sum + row.cents, 0n) < 0n ? -1n : 1n;
-    const totalWeight = targets.reduce((sum, row) => sum + abs(row.cents), 0n);
+    const totalWeight = targets.reduce(
+      (sum, row) => sum + absMinor(row.cents),
+      0n,
+    );
     const opposite = input.lines.reduce(
       (sum, row) =>
         sum +
         (row.amountMinor !== null && sign(row.amountMinor) === -direction
-          ? abs(row.amountMinor)
+          ? absMinor(row.amountMinor)
           : 0n),
       0n,
     );
     const denominator =
       totalWeight === 0n ? BigInt(targets.length) : totalWeight;
-    const shares = targets
-      .map((row) => {
-        const weight = totalWeight === 0n ? 1n : abs(row.cents);
-        return {
-          row,
-          base: (opposite * weight) / denominator,
-          remainder: (opposite * weight) % denominator,
-        };
-      })
-      .sort((a, b) =>
-        a.remainder !== b.remainder
-          ? a.remainder > b.remainder
-            ? -1
-            : 1
-          : a.row.allocationKey.localeCompare(b.row.allocationKey),
-      );
-    const remaining =
-      opposite - shares.reduce((sum, row) => sum + row.base, 0n);
-    const margins = shares
-      .map((share, index) => ({
-        ...share.row,
-        share: share.base + (BigInt(index) < remaining ? 1n : 0n),
-      }))
+    const margins = apportionLargestRemainder(
+      targets,
+      opposite,
+      (row) => (totalWeight === 0n ? 1n : absMinor(row.cents)),
+      denominator,
+    )
+      .map(({ item, share }) => ({ ...item, share }))
       .sort((a, b) => a.allocationKey.localeCompare(b.allocationKey));
     for (const side of [direction, -direction]) {
       let partyStart = 0n;
@@ -115,13 +125,13 @@ export function replacementAttributions(input: {
         const partyFinish =
           partyStart +
           (side === direction
-            ? abs(target.cents) + target.share
+            ? absMinor(target.cents) + target.share
             : target.share);
         let lineStart = 0n;
         for (const [lineIndex, line] of input.lines.entries()) {
           if (line.amountMinor === null || sign(line.amountMinor) !== side)
             continue;
-          const lineFinish = lineStart + abs(line.amountMinor);
+          const lineFinish = lineStart + absMinor(line.amountMinor);
           const start = lineStart > partyStart ? lineStart : partyStart;
           const finish = lineFinish < partyFinish ? lineFinish : partyFinish;
           if (finish > start)
@@ -167,19 +177,18 @@ export function ambiguousCorrespondence(
   allocations: readonly ExpenseAllocation[],
   lines: readonly { amountMinor: bigint | null }[],
 ) {
-  const abs = (value: bigint) => (value < 0n ? -value : value);
   const totals = new Map<string, bigint>();
   for (const row of allocations) {
     const key = `${row.expenseId}:${row.role}`;
-    totals.set(key, (totals.get(key) ?? 0n) + abs(row.cents));
+    totals.set(key, (totals.get(key) ?? 0n) + absMinor(row.cents));
   }
   const splits = new Map<string, string[]>();
   for (const row of allocations.filter((item) => item.cents !== 0n)) {
     const total = totals.get(`${row.expenseId}:${row.role}`)!;
-    const divisor = gcd(abs(row.cents), total);
+    const divisor = gcd(absMinor(row.cents), total);
     const shares = splits.get(row.expenseId) ?? [];
     shares.push(
-      `${row.role}:${row.allocationKey}:${abs(row.cents) / divisor}/${total / divisor}`,
+      `${row.role}:${row.allocationKey}:${absMinor(row.cents) / divisor}/${total / divisor}`,
     );
     splits.set(row.expenseId, shares);
   }

@@ -70,13 +70,19 @@ extension PhotoPickerMode {
         return referenceDate(parsing: raw, calendar: calendar)
     }
 
+    package nonisolated static func parseISO8601(_ raw: String) -> Date? {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = formatter.date(from: raw) { return date }
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.date(from: raw)
+    }
+
     /// A timestamp is that instant. A date-only `YYYY-MM-DD` is a day on the member's own calendar,
     /// so it is local midnight in `calendar`'s time zone, never midnight UTC (which is the previous
     /// evening in the Americas and pushed evening photos out of the capture window).
     package static func referenceDate(parsing raw: String, calendar: Calendar = .current) -> Date? {
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = fractional.date(from: raw) ?? ISO8601DateFormatter().date(from: raw) { return date }
+        if let date = parseISO8601(raw) { return date }
         let parts = raw.split(separator: "-", omittingEmptySubsequences: false)
         guard parts.count == 3, parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
             let year = Int(parts[0]), let month = Int(parts[1]), let day = Int(parts[2])

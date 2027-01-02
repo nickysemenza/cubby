@@ -22,24 +22,23 @@ import {
   memo,
   useCallback,
   useContext,
-  useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 
 import {
-  entities,
   EntityIcon,
   entityLabel,
   isBrowserRoutedEntity,
 } from "~/entity/entities";
+import { entityColorFor } from "~/entity/relationships/flow/graph-node-cards";
+import { useLayoutAnimationTimer } from "~/entity/relationships/graph-map-canvas";
 import {
   type GraphMapLayoutMode,
   type GraphMapRect,
   placeGraphMap,
 } from "~/entity/relationships/graph-map-layout";
-import type { EntityColor } from "~/entity/types";
 import { useColorScheme } from "~/lib/hooks/use-appearance";
 import {
   edgeHandlesBetween,
@@ -75,13 +74,6 @@ const SCHEMA_NODE_HEIGHT = 86;
 const PARALLEL_OFFSET_PX = 24;
 const MIN_ZOOM = 0.2;
 const MAX_ZOOM = 2;
-
-const DEFAULT_ENTITY_COLOR: EntityColor = {
-  accent: "var(--slate)",
-  bg: "bg-slate/15",
-  text: "text-slate",
-  border: "border-l-slate",
-};
 
 const LAYOUT_OPTIONS: ReadonlyArray<{
   value: GraphMapLayoutMode;
@@ -170,12 +162,6 @@ const SchemaFlowInteractionContext =
 const SchemaFlowActionsContext =
   createContext<SchemaFlowActions>(DEFAULT_ACTIONS);
 
-function entityColorFor(entity: Entity): EntityColor {
-  return isBrowserRoutedEntity(entity)
-    ? entities[entity].color
-    : DEFAULT_ENTITY_COLOR;
-}
-
 const SchemaEntityNode = memo(function SchemaEntityNode({
   id,
   data,
@@ -214,9 +200,7 @@ const SchemaEntityNode = memo(function SchemaEntityNode({
           "border-primary shadow-sm ring-2 ring-primary/35",
         !isUnhealthy &&
           !isSelected &&
-          (isHovered
-            ? "border-primary/60 shadow-sm"
-            : "border-border hover:border-border"),
+          (isHovered ? "border-primary/60 shadow-sm" : "border-border"),
         isSpotlightDimmed
           ? "opacity-25"
           : isHealthDimmed
@@ -612,21 +596,12 @@ export function EntityReferenceFlowCanvas({
     Record<string, { x: number; y: number }>
   >({});
   const [ready, setReady] = useState(false);
-  const [animating, setAnimating] = useState(false);
+  const { animating, triggerAnimation } = useLayoutAnimationTimer();
 
   const flowRef = useRef<ReactFlowInstance<
     SchemaEntityFlowNode,
     SchemaRelationFlowEdge
   > | null>(null);
-  const animationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(
-    () => () => {
-      if (animationTimerRef.current !== null)
-        clearTimeout(animationTimerRef.current);
-    },
-    [],
-  );
 
   const topology = useMemo(() => {
     const validEntities = new Set<Entity>(graph.map((entry) => entry.entity));
@@ -887,18 +862,12 @@ export function EntityReferenceFlowCanvas({
     (nextMode: GraphMapLayoutMode) => {
       setDragOverrides({});
       setLayoutMode(nextMode);
-      setAnimating(true);
-      if (animationTimerRef.current !== null)
-        clearTimeout(animationTimerRef.current);
-      animationTimerRef.current = setTimeout(() => {
-        setAnimating(false);
-        animationTimerRef.current = null;
-      }, 280);
+      triggerAnimation();
       requestAnimationFrame(() => {
         fitAll(260);
       });
     },
-    [fitAll],
+    [fitAll, triggerAnimation],
   );
 
   const handleFilterSubmit = useCallback(() => {
@@ -1003,7 +972,6 @@ export function EntityReferenceFlowCanvas({
           </ReactFlow>
         </SchemaFlowInteractionContext.Provider>
       </SchemaFlowActionsContext.Provider>
-      <p className="sr-only">{summary}</p>
     </section>
   );
 }

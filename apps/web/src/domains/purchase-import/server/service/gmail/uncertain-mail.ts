@@ -36,7 +36,11 @@ import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { withDirectAnswer } from "~/server/ai/direct-answer";
 import { readGatewayRefusals } from "~/server/ai/funding-sources";
 import { refusedBeforeSending } from "~/server/ai/produce-ledger";
-import type { DirectAnswerProduceSpec } from "~/server/ai/repo/model-answer";
+import {
+  answerInputHashOf,
+  buildAnswerEnvelope,
+  type DirectAnswerProduceSpec,
+} from "~/server/ai/repo/model-answer";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import type { Database } from "~/server/db";
 import {
@@ -186,16 +190,22 @@ function classificationEvidence(
     oversizedHtml ||
     Buffer.byteLength(text) > textBudget ||
     filenames.length > 0 ||
-    Boolean(
-      html &&
-      (html.truncated ||
-        unreadableMailImages(html, plain) ||
-        html.cue_links_omitted ||
-        html.cue_images_omitted ||
-        html.cues_omitted ||
-        html.structured_data_omitted),
-    );
+    Boolean(html && htmlEvidenceIncomplete(html, plain));
   return { text: body, unavailableEvidence };
+}
+
+export function htmlEvidenceIncomplete(
+  html: Parameters<typeof unreadableMailImages>[0],
+  plain: string,
+): boolean {
+  return Boolean(
+    html.truncated ||
+    unreadableMailImages(html, plain) ||
+    html.cue_links_omitted ||
+    html.cue_images_omitted ||
+    html.cues_omitted ||
+    html.structured_data_omitted,
+  );
 }
 
 export const uncertainMailAsk = {
@@ -308,18 +318,22 @@ function makeUncertainMailProduceSpec(
         throw refusedBeforeSending(
           new WorkEvidenceObsoleteError("Classification lost its owning Run."),
         );
-      if (
-        retainedRoster &&
-        (!current ||
-          current.checksum !== message.checksum ||
-          !(await readRetainedClassificationQuestion(db, current, ""))
-            ?.mayRequest)
-      )
-        throw refusedBeforeSending(
-          new WorkEvidenceObsoleteError(
-            "The original is no longer eligible for a classifier request.",
-          ),
+      if (retainedRoster) {
+        const inputHash = await answerInputHashOf(
+          buildAnswerEnvelope(uncertainMailAsk, { owner, message }),
         );
+        if (
+          !current ||
+          current.checksum !== message.checksum ||
+          !(await readRetainedClassificationQuestion(db, current, inputHash))
+            ?.mayRequest
+        )
+          throw refusedBeforeSending(
+            new WorkEvidenceObsoleteError(
+              "The original is no longer eligible for a classifier request.",
+            ),
+          );
+      }
       const includedRoute = (await readGatewayRefusals()).openaiCredit
         ? null
         : ("openai_credit" as const);

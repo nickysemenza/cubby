@@ -1766,21 +1766,9 @@ const entity = defineEntity(
           },
 
           {
-            table: "Expense",
-            match: { purchaseId: "id" },
-            columns: [
-              "deletedAt",
-              "productId",
-              "purchaseId",
-              "projectId",
-              "lineKind",
-            ],
-            path: [{ table: "Purchase", from: "id", to: "id" }],
-          },
-          {
             table: "Product",
             match: { id: "id" },
-            columns: ["deletedAt", "id"],
+            columns: ["deletedAt", "id", "brandId"],
             path: [
               { table: "Expense", from: "productId", to: "purchaseId" },
               { table: "Purchase", from: "id", to: "id" },
@@ -1791,25 +1779,10 @@ const entity = defineEntity(
             { table: "Expense", from: "productId", to: "purchaseId" },
             { table: "Purchase", from: "id", to: "id" },
           ]),
-          {
-            table: "Vendor",
-            match: { id: "id" },
-            columns: ["deletedAt", "id"],
-            path: [{ table: "Purchase", from: "vendorId", to: "id" }],
-          },
           ...attachedImageInputs([
             { table: "Vendor", from: "id", to: "id" },
             { table: "Purchase", from: "vendorId", to: "id" },
           ]),
-          {
-            table: "Product",
-            match: { id: "id" },
-            columns: ["deletedAt", "brandId"],
-            path: [
-              { table: "Expense", from: "productId", to: "purchaseId" },
-              { table: "Purchase", from: "id", to: "id" },
-            ],
-          },
           {
             table: "Vendor",
             match: { id: "id" },

@@ -1,3 +1,4 @@
+import { IMAGE_FIELD_KEYS } from "@cubby/schemas/compiler/image-field-keys";
 import {
   generatedHeader,
   rawSource,
@@ -34,11 +35,7 @@ const bulkFieldSpecsFor = (entity: CompiledEntity) => {
   });
 };
 
-const GALLERY_WRITE_KEYS = new Set([
-  "pendingImageIds",
-  "removeImageIds",
-  "imageOrder",
-]);
+const GALLERY_WRITE_KEYS = new Set<string>(IMAGE_FIELD_KEYS);
 
 /** Whether an operation's ordinary writer syncs the entity's gallery. */
 const ordinaryGalleryWrite = (
@@ -268,11 +265,6 @@ export const renderEntitySchemaArtifacts = (
   const entitySchemaArtifacts: EntityArtifacts[] = schemaEntitySpecs.map(
     (entity) => {
       const { key, contract, filterSchema, inspector } = entity;
-      if (entity.bulkUpdateFields !== null && contract.update === null) {
-        throw new EntityDeclarationError(
-          `${entity.key}.bulkUpdate requires an update contract.`,
-        );
-      }
       const bulkUpdateFields = bulkFieldSpecsFor(entity);
       const schemaImports = [
         contract.create,
@@ -356,7 +348,7 @@ export const renderEntitySchemaArtifacts = (
   const writeImports: { from: string; names: string[] }[] = [];
   const writeSpecs = Object.fromEntries(
     schemaEntitySpecs.map((entity) => {
-      if (!entity.table || !entity.shortcode || !entity.contract) {
+      if (!entity.table || !entity.shortcode) {
         return [entity.key, {}];
       }
       const create = ordinaryWriteFields(entity, "create");
@@ -414,8 +406,7 @@ export const renderEntitySchemaArtifacts = (
       (entity) =>
         entity.bulkUpdateFields !== null &&
         entity.contract?.update !== null &&
-        Array.isArray(entity.descriptor.mcp) &&
-        entity.descriptor.mcp.includes("bulkUpdate"),
+        entity.mcpActions.includes("bulkUpdate"),
     )
     .map(({ key }) => key);
   const mergeActionEntities = (mcp = false) =>

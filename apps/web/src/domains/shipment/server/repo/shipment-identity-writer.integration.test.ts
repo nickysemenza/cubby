@@ -276,7 +276,7 @@ function makeObservationInsert(args: {
   };
 }
 
-describe("Wave C2g-2 inline shipment identity SQL helpers (retired triggers & functions)", () => {
+describe("inline shipment identity SQL helpers", () => {
   const ctx = withTestDb();
 
   it("evaluates all 6 inline shipment identity SQL helpers accurately, preserves error codes (22009/22023)", async () => {
@@ -786,7 +786,7 @@ describe("Wave C2g-2 inline shipment identity SQL helpers (retired triggers & fu
   });
 });
 
-describe("App-owned Shipment identity writer — Wave C2g-2 (0 triggers & 0 functions)", () => {
+describe("App-owned Shipment identity writer", () => {
   const ctx = withTestDb();
 
   async function setupMode() {
@@ -1427,22 +1427,14 @@ describe("App-owned Shipment identity writer — Wave C2g-2 (0 triggers & 0 func
     });
 
     await withRawPg(ctx.databaseUrl, async (observer) => {
-      let resolveTx1Pid!: (pid: number) => void;
-      let resolveTx2Pid!: (pid: number) => void;
-      let markTx1Locked!: () => void;
-      let releaseTx1!: () => void;
-      const tx1PidP = new Promise<number>((resolve) => {
-        resolveTx1Pid = resolve;
-      });
-      const tx2PidP = new Promise<number>((resolve) => {
-        resolveTx2Pid = resolve;
-      });
-      const tx1LockedP = new Promise<void>((resolve) => {
-        markTx1Locked = resolve;
-      });
-      const tx1GateP = new Promise<void>((resolve) => {
-        releaseTx1 = resolve;
-      });
+      const { promise: tx1PidP, resolve: resolveTx1Pid } =
+        Promise.withResolvers<number>();
+      const { promise: tx2PidP, resolve: resolveTx2Pid } =
+        Promise.withResolvers<number>();
+      const { promise: tx1LockedP, resolve: markTx1Locked } =
+        Promise.withResolvers<void>();
+      const { promise: tx1GateP, resolve: releaseTx1 } =
+        Promise.withResolvers<void>();
 
       const tx1P = withTransaction(ctx.db, async (tx) => {
         const pidRes = await tx.execute<{ pid: number }>(
@@ -1501,7 +1493,7 @@ describe("App-owned Shipment identity writer — Wave C2g-2 (0 triggers & 0 func
     });
   });
 
-  it("enrolls live trackingless restores in deferred validation so malformed extraTrackingNumbers ({} or null) raise 22023 identically to legacy DDL", async () => {
+  it("enrolls live trackingless restores in deferred validation so malformed extraTrackingNumbers ({} or null) raise 22023", async () => {
     await setupMode();
     const q = getDb(ctx.db);
 

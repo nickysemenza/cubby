@@ -6,6 +6,7 @@
  * Corrections win over the model; a disagreement leaves a Product ungrouped.
  */
 import type { ProductId } from "@cubby/schemas/identifiers";
+import { escapeRegExp } from "es-toolkit";
 
 /** The most Products one model question compares. */
 export const MAX_CANDIDATES = 24;
@@ -250,7 +251,7 @@ function nameBesideColor({ name, color, model }: Colored): string | null {
   const text = code
     ? plain(plain(name).replace(`(${code})`, "")).replaceAll(" ,", ",")
     : plain(name);
-  const escaped = own.replace(/[.*+?^${}()|[\]\\]/gu, String.raw`\$&`);
+  const escaped = escapeRegExp(own);
   const parts = text.split(
     new RegExp(String.raw`(?<![\p{L}\p{N}])${escaped}(?![\p{L}\p{N}])`, "u"),
   );

@@ -21,6 +21,7 @@ final class PhotoDiagnosticsModel {
     }
 
     private(set) var state: State = .idle
+    private(set) var readyJSON: String?
     private var generation = 0
     private var task: Task<Void, Never>?
 
@@ -28,6 +29,7 @@ final class PhotoDiagnosticsModel {
         task?.cancel()
         generation += 1
         let generation = self.generation
+        readyJSON = nil
         state = .running("Analyzing photo…")
         task = Task { [weak self] in
             guard let self else { return }
@@ -44,6 +46,7 @@ final class PhotoDiagnosticsModel {
                     analyzeMs: analyzeMs)
                 try Task.checkCancellation()
                 guard generation == self.generation else { return }
+                self.readyJSON = DiagnosticJSON.encode(report)
                 self.state = .ready(report)
             } catch is CancellationError {
                 // A newer run (or the view disappearing) owns the visible state.
@@ -60,6 +63,7 @@ final class PhotoDiagnosticsModel {
         generation += 1
         task?.cancel()
         task = nil
+        readyJSON = nil
         state = .idle
     }
 }
@@ -87,13 +91,14 @@ struct PhotoDiagnosticsView: View {
                     DiagnosticPhotoPreview(photo: photo, caption: "Preview of the image analyzed below.")
                 }
             }
-            PhotoDiagnosticsReportSections(report: report)
+            PhotoDiagnosticsReportSections(report: report, json: model.readyJSON)
         }
     }
 }
 
 private struct PhotoDiagnosticsReportSections: View {
     let report: PhotoDiagnosticsReport
+    let json: String?
 
     var body: some View {
         IdentitySection(report: report)
@@ -104,7 +109,7 @@ private struct PhotoDiagnosticsReportSections: View {
         RoutingSection(report: report)
         FoundationModelsSection(report: report)
         TimingsSection(timings: report.timings)
-        ExportSection(report: report)
+        ExportSection(json: json)
     }
 }
 
@@ -277,10 +282,9 @@ private struct TimingsSection: View {
 }
 
 private struct ExportSection: View {
-    let report: PhotoDiagnosticsReport
+    let json: String?
 
     var body: some View {
-        let json = DiagnosticJSON.encode(report)
         Section {
             Button("Copy JSON") {
                 if let json { Clipboard.copy(json) }

@@ -168,10 +168,7 @@ function conservedExtractionOutcome(
       detail: "Retailer capture contains unpriced item lines.",
     });
   }
-  if (
-    pricedLinesMinor !== null &&
-    pricedLinesMinor !== moneyToMinor(printedGrandTotal)
-  ) {
+  if (pricedLinesMinor !== moneyToMinor(printedGrandTotal)) {
     return importExtractionOutcome.parse({
       status: "needs_review",
       candidate,

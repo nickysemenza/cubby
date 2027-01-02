@@ -501,6 +501,47 @@ export const policyDelete =
     deleteByPolicy(db, { entity, shortcodes, actor, ...hooks });
 
 /**
+ * Repoint one foreign-key column onto `targetId` under row identity guards,
+ * deferring Purchase vendor/order identity validation when Purchase identity
+ * columns move. Returns the repointed row IDs.
+ */
+export async function repointGuardedColumn(
+  tx: Tx,
+  args: {
+    table: PgTable;
+    property: string;
+    targetId: string;
+    where: SQL | undefined;
+  },
+): Promise<string[]> {
+  const repointPatch = { [args.property]: args.targetId };
+  const rows = await writeRowsWithIdentityGuard(tx, {
+    table: args.table,
+    change: { op: "update", where: args.where, patch: repointPatch },
+    loadGuards: loadShipmentIdentityGuard,
+    write: (target) =>
+      tx.update(args.table).set(repointPatch).where(target).returning(),
+  });
+  const movedIds = rows.map((row) => String((row as { id: unknown }).id));
+  if (
+    getTableName(args.table) === "Purchase" &&
+    movedIds.length > 0 &&
+    (args.property === "vendorId" || args.property === "orderId")
+  ) {
+    const { deferPurchaseVendorOrderIdentity } =
+      await loadPurchaseOrderIdentityGuard();
+    await deferPurchaseVendorOrderIdentity(
+      tx,
+      movedIds.map((purchaseId) => ({
+        purchaseId,
+        baseline: { kind: "update", before: null },
+      })),
+    );
+  }
+  return movedIds;
+}
+
+/**
  * A merge's declared policy over its losers: refuse on a live `block` edge,
  * re-point every `repoint` edge onto the survivor, and run the named override
  * for any other effect (`move-dedupe` and the like are entity-specific).
@@ -576,32 +617,13 @@ export const applyMergePolicy = async <E extends RemovableEntity>(
       inArray(edge.column, [...args.loserIds]),
       args.liveOnly ? liveWhere(edge) : undefined,
     );
-    const repointPatch = { [edge.property]: args.keepId };
-    const rows = await writeRowsWithIdentityGuard(tx, {
+    const movedIds = await repointGuardedColumn(tx, {
       table: edge.table,
-      change: { op: "update", where, patch: repointPatch },
-      loadGuards: loadShipmentIdentityGuard,
-      write: (target) =>
-        tx.update(edge.table).set(repointPatch).where(target).returning(),
+      property: edge.property,
+      targetId: args.keepId,
+      where,
     });
-    if (
-      getTableName(edge.table) === "Purchase" &&
-      rows.length > 0 &&
-      (edge.property === "vendorId" ||
-        edge.property === "orderId" ||
-        edge.property === "deletedAt")
-    ) {
-      const { deferPurchaseVendorOrderIdentity } =
-        await loadPurchaseOrderIdentityGuard();
-      await deferPurchaseVendorOrderIdentity(
-        tx,
-        rows.map((row) => ({
-          purchaseId: String((row as { id: unknown }).id),
-          baseline: { kind: "update", before: null },
-        })),
-      );
-    }
-    repointed[edge.key] = rows.length;
+    repointed[edge.key] = movedIds.length;
   }
   return repointed;
 };

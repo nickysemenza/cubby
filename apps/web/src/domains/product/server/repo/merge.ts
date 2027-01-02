@@ -1458,10 +1458,10 @@ const productMergeSurvivorChanges = (
 /**
  * Merge `mergeIds` into `keepId`.
  *
- * Re-points or folds all sixteen incoming edges (see the file doc for the two
- * collision rules), folds the losers' names/aliases/tags into the survivor,
- * fills the survivor's null columns from them, then soft-deletes them through
- * {@link finalizeMerge} — which is also what cascades their embeddings.
+ * Re-points or folds incoming edges, folds the losers' names/aliases/tags into
+ * the survivor, fills the survivor's null columns from them, then soft-deletes
+ * them through {@link finalizeMerge} — which is also what cascades their
+ * embeddings.
  */
 async function loadKeeperHeldFields(
   db: Database,
@@ -1729,10 +1729,7 @@ export const previewMergeProducts = async (
   sideEffects: ImpactItem[];
 }> => {
   const { keepId } = input;
-  // Refuses exactly where the mutation refuses. This used to silently filter
-  // the keeper out of the loser set, mirroring the same silent filter
-  // `resolveMergeTargets` used to make — so preview and mutation agreed on a
-  // merge neither of them was actually going to perform.
+  // Refuses where `resolveMergeTargets` refuses.
   assertDistinctMergeTargets("product", keepId, input.mergeIds);
   const losers = input.mergeIds;
   if (losers.length === 0) {
@@ -1822,9 +1819,7 @@ const previewMergeProductsFromPlan = async (
     customImpact(
       "block",
       "block-distinct-models",
-      evaluated.distinctModels.length > 0
-        ? `different recorded models (${evaluated.distinctModels.join(", ")})`
-        : "different recorded models",
+      `different recorded models (${evaluated.distinctModels.join(", ")})`,
       "Different recorded models name different variants of one line. Correct a model before merging these Products.",
       evaluated.distinctModels.length > 0
         ? byProduct(modelRows.map((row) => ({ productId: row.id })))
@@ -1853,9 +1848,7 @@ const previewMergeProductsFromPlan = async (
     customImpact(
       "block",
       "block-distinct-isbn-editions",
-      evaluated.distinctIsbns.length > 0
-        ? `distinct ISBN editions (${evaluated.distinctIsbns.join(", ")})`
-        : "distinct ISBN editions",
+      `distinct ISBN editions (${evaluated.distinctIsbns.join(", ")})`,
       "Different ISBNs identify different physical editions or formats. Correct or remove an ISBN before merging these Products.",
       evaluated.distinctIsbns.length > 0
         ? byProduct(
@@ -1871,7 +1864,7 @@ const previewMergeProductsFromPlan = async (
     customImpact(
       "block",
       "block-component-cycle",
-      cycleLabel ?? "kit graph cycles",
+      cycleLabel ?? "",
       "A product cannot be its own component, at any depth. Merging these would close a loop in the kit graph; detach the kit link first.",
       cycleLabel ? Object.fromEntries(losers.map((id) => [id, 1])) : {},
       "EntityLink[productComponent].from",
@@ -2482,7 +2475,10 @@ export const productMergeEdgeHandlers = (context: ProductMergeEdgeContext) => {
         softDeleteValues: (deletedAt) => ({ deletedAt }),
         rows: plan.images.rows,
         keepId,
-        slotKey: (row) => row.imageId,
+        slotKey: (row) =>
+          row.sha256
+            ? `sha256\u0000${row.sha256}`
+            : `image\u0000${row.imageId}`,
         now,
         plan: plan.images.collision,
       });
@@ -2541,7 +2537,6 @@ export const productMergeEdgeHandlers = (context: ProductMergeEdgeContext) => {
       summary.purchaseLinksMoved = result.moved;
     },
     moveProductArtists: async () => {
-      if (plan.loserIds.length === 0) return;
       await repointLinkEnd(tx, {
         kind: "productArtist",
         end: "from",
@@ -2551,7 +2546,6 @@ export const productMergeEdgeHandlers = (context: ProductMergeEdgeContext) => {
       });
     },
     repointExperiences: async () => {
-      if (plan.loserIds.length === 0) return;
       // Removed experiences can be restored, so they follow too.
       await tx
         .update(productExperience)
@@ -2559,14 +2553,12 @@ export const productMergeEdgeHandlers = (context: ProductMergeEdgeContext) => {
         .where(inArray(productExperience.productId, plan.loserIds));
     },
     repointCorrectionSources: async () => {
-      if (plan.loserIds.length === 0) return;
       await tx
         .update(productExperience)
         .set({ previousProductId: keepId, updatedAt: now })
         .where(inArray(productExperience.previousProductId, plan.loserIds));
     },
     moveWishlistItems: async () => {
-      if (plan.loserIds.length === 0) return;
       const survivorRows = await tx
         .select({
           id: wishlistItem.id,

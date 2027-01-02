@@ -165,8 +165,8 @@ function PhotoRunProgress({
         ) : null}
         {deviceFailed > 0 ? (
           <StatusText tone="destructive">
-            {deviceFailed} {deviceFailed === 1 ? "photo" : "photos"} failed
-            on-device processing. Retry from the Cubby app.
+            {countLabel(deviceFailed, "photo")} failed on-device processing.
+            Retry from the Cubby app.
           </StatusText>
         ) : null}
         {children}
@@ -256,16 +256,25 @@ function ContinuedPhotoGroups({ run }: { run: RunDetail }) {
   );
 }
 
+function photoGroupingCounts(
+  run: RunDetail,
+  reviewData: ReturnType<typeof usePhotoRunReview>["data"],
+) {
+  return {
+    pending: run.targets.filter(
+      (target) => target.targetType === "image" && target.state === "pending",
+    ).length,
+    hasProposals: Boolean(
+      reviewData?.review.proposals.some(
+        (proposal) => proposal.state === "proposed",
+      ),
+    ),
+  };
+}
+
 function CurrentPhotoImportRunView({ run }: { run: RunDetail }) {
   const review = usePhotoRunReview(run.publicId, run.status, runHasAgent(run));
-  const pending = run.targets.filter(
-    (target) => target.targetType === "image" && target.state === "pending",
-  ).length;
-  const hasProposals = Boolean(
-    review.data?.review.proposals.some(
-      (proposal) => proposal.state === "proposed",
-    ),
-  );
+  const { pending, hasProposals } = photoGroupingCounts(run, review.data);
   const analyzing = descriptionsInFlight(review.data);
   const exclude = useWorkflowCommand();
   const finishUploads = useWorkflowCommand();
@@ -448,14 +457,7 @@ function PhotoRunGroupingControl({
       if (!copied) throw new Error("Copy failed");
     },
   });
-  const pending = run.targets.filter(
-    (target) => target.targetType === "image" && target.state === "pending",
-  ).length;
-  const hasProposals = Boolean(
-    review.data?.review.proposals.some(
-      (proposal) => proposal.state === "proposed",
-    ),
-  );
+  const { pending, hasProposals } = photoGroupingCounts(run, review.data);
   const analyzing = descriptionsInFlight(review.data);
   useEffect(() => {
     if (

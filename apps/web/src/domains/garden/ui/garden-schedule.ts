@@ -264,15 +264,16 @@ export function plantingScheduleRows(
         )
         .map(({ planting, segments }) => {
           const effectivePlantingStatus = fieldValueOf(planting.fields.status);
+          const statusLabel = (effectivePlantingStatus ?? "Unknown").replaceAll(
+            "_",
+            " ",
+          );
           return {
             id: `planting:${planting.id}`,
             name: planting.displayName,
             depth: 1,
-            meta: `${effectivePlantingStatus}${planting.plannedWindow ? ` · Planned window: ${planting.plannedWindow}` : ""}`,
-            metaShort: (effectivePlantingStatus ?? "Unknown").replaceAll(
-              "_",
-              " ",
-            ),
+            meta: `${statusLabel}${planting.plannedWindow ? ` · Planned window: ${planting.plannedWindow}` : ""}`,
+            metaShort: statusLabel,
             segments,
             noDateLabel:
               segments.length === 0

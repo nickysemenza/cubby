@@ -213,10 +213,6 @@ const originalReviewReceipt = z.object({
 
 class ItemCorrespondenceMismatch extends Error {}
 
-// ---------------------------------------------------------------------------
-// Shared reconciliation helpers
-// ---------------------------------------------------------------------------
-
 type ReconciliationDecisionInput =
   | {
       channel: "assignment";
@@ -478,10 +474,6 @@ function partyShortcode(
   return party.shortcode;
 }
 
-// ---------------------------------------------------------------------------
-// Finding-backed source order reconciliation
-// ---------------------------------------------------------------------------
-
 function matchesRecordedPayments(
   state: ReconciliationState,
   payments: ExtractedOrderCandidate["payments"],
@@ -507,6 +499,23 @@ function matchesRecordedPayments(
   return matched?.length === state.allocations.length;
 }
 
+function totalWithUnpricedForeignExpenses(
+  rows: readonly {
+    cost: bigint | null;
+    lineBasis: string;
+    unpricedForeign: boolean;
+  }[],
+): bigint | null {
+  const hasPricedAllocation = rows.some(
+    (row) => row.lineBasis === "allocation" && row.cost !== null,
+  );
+  return rows.some(
+    (row) => row.cost === null && !(row.unpricedForeign && hasPricedAllocation),
+  )
+    ? null
+    : rows.reduce((sum, row) => sum + (row.cost ?? 0n), 0n);
+}
+
 function computeRecordedBeforeCents(
   state: Pick<
     Awaited<ReturnType<typeof loadSourceReconciliationState>>,
@@ -516,16 +525,14 @@ function computeRecordedBeforeCents(
   const unpricedIds = new Set(
     state.unpricedForeignExpenses.map((row) => row.id),
   );
-  return state.expenses.every(
-    (row) =>
-      row.cost !== null ||
-      (unpricedIds.has(row.id) &&
-        state.expenses.some(
-          (item) => item.lineBasis === "allocation" && item.cost !== null,
-        )),
-  )
-    ? state.expenses.reduce((sum, row) => sum + cents(row.cost ?? 0), 0)
-    : null;
+  const total = totalWithUnpricedForeignExpenses(
+    state.expenses.map((row) => ({
+      cost: row.cost === null ? null : BigInt(cents(row.cost)),
+      lineBasis: row.lineBasis,
+      unpricedForeign: unpricedIds.has(row.id),
+    })),
+  );
+  return total === null ? null : Number(total);
 }
 
 // The review policy keeps money, settlement and Product admission gates together.
@@ -1386,14 +1393,7 @@ async function assertAppliedSourceReconciliation(
         notDeleted(expense),
       ),
     );
-  const hasPricedAllocation = after.some(
-    (row) => row.lineBasis === "allocation" && row.cost !== null,
-  );
-  const afterTotal = after.some(
-    (row) => row.cost === null && !(row.unpricedForeign && hasPricedAllocation),
-  )
-    ? null
-    : after.reduce((sum, row) => sum + (row.cost ?? 0n), 0n);
+  const afterTotal = totalWithUnpricedForeignExpenses(after);
   if (afterTotal !== nullableWholeCentToMinor(current.spend.after))
     throw new Error(
       "The reviewed source correction did not preserve its exact spending result",
@@ -1550,18 +1550,6 @@ async function applySourceOrderReconciliation(
     });
   const lineExpenses = new Map<number, string>();
   const reused = new Set<typeof expense.$inferSelect.id>();
-  const valuesFor = (
-    fields: NonNullable<ReturnType<typeof planReconciliationLine>["fields"]>,
-  ) => {
-    if (!("cost" in fields)) return fields;
-    const cost = fields.cost;
-    if (cost !== null && typeof cost !== "number")
-      throw new Error("The reviewed Expense cost is invalid");
-    return {
-      ...fields,
-      cost: nullableWholeCentToMinor(cost)?.toString() ?? null,
-    };
-  };
   const preferredReuseLine = new Map<string, number>();
   for (const entry of plan.lines) {
     if (!entry.existing) continue;
@@ -1613,16 +1601,22 @@ async function applySourceOrderReconciliation(
   }> = [];
   const toExpenseColumns = (
     fields: NonNullable<ReturnType<typeof planReconciliationLine>["fields"]>,
-  ): Partial<typeof expense.$inferInsert> => {
+  ): {
+    typedFields: Partial<typeof expense.$inferInsert>;
+    decisionFields: Record<string, unknown>;
+  } => {
     const out: Record<string, unknown> = { ...fields };
+    const decisionFields: Record<string, unknown> = { ...fields };
     if ("cost" in fields) {
       const cost = fields.cost;
       if (cost !== null && typeof cost !== "number")
         throw new Error("The reviewed Expense cost is invalid");
-      out.cost = nullableWholeCentToMinor(cost);
+      const costMinor = nullableWholeCentToMinor(cost);
+      out.cost = costMinor;
+      decisionFields.cost = costMinor?.toString() ?? null;
     }
     // SAFETY: `fields` comes from `planReconciliationLine` with Expense column names and `cost` converted to `bigint | null`.
-    return out;
+    return { typedFields: out, decisionFields };
   };
   for (const entry of orderedLines) {
     const action = planReconciliationLine(
@@ -1652,8 +1646,9 @@ async function applySourceOrderReconciliation(
       productId ? { kind: "existing", productId } : { kind: "expense_only" },
     );
     if (action.fields) {
-      const fields = valuesFor(action.fields);
-      const typedFields = toExpenseColumns(action.fields);
+      const { typedFields, decisionFields: fields } = toExpenseColumns(
+        action.fields,
+      );
       if (existing) {
         for (const [field, value] of Object.entries(fields))
           assign(`expense:${existing.id}`, field, value);
@@ -1934,10 +1929,6 @@ export async function readHistoricalReconciliation(
     { accessMode: "read only", isolationLevel: "repeatable read" },
   );
 }
-
-// ---------------------------------------------------------------------------
-// Accepted source order Product reconciliation (money-preserving)
-// ---------------------------------------------------------------------------
 
 /** Resolve current facts and retained aliases under their actual member and canonical family. */
 async function acceptedObservation(
@@ -2911,29 +2902,35 @@ async function prepareAcceptedSourceOrderReconciliation(
       state,
       completed.resolution,
     );
-    const carried = state.expenses.some((row) => row.cost === null)
-      ? await repositoryQueries(database)
-          .select({ id: expense.id })
-          .from(expense)
-          .where(
-            and(
-              eq(expense.purchaseId, state.target.id),
-              notDeleted(expense),
-              unpricedForeignExpenseSql({
-                id: outer(expense.id),
-                purchaseId: outer(expense.purchaseId),
-                lineKind: outer(expense.lineKind),
-                cost: outer(expense.cost),
-              }),
-            ),
-          )
-      : [];
+    const carried =
+      state.expenses.some((row) => row.cost === null) &&
+      state.expenses.some(
+        (row) => row.lineBasis === "allocation" && row.cost !== null,
+      )
+        ? await repositoryQueries(database)
+            .select({ id: expense.id })
+            .from(expense)
+            .where(
+              and(
+                eq(expense.purchaseId, state.target.id),
+                notDeleted(expense),
+                unpricedForeignExpenseSql({
+                  id: outer(expense.id),
+                  purchaseId: outer(expense.purchaseId),
+                  lineKind: outer(expense.lineKind),
+                  cost: outer(expense.cost),
+                }),
+              ),
+            )
+        : [];
     const carriedIds = new Set(carried.map((row) => row.id));
-    const total = state.expenses.some(
-      (row) => row.cost === null && !carriedIds.has(row.id),
-    )
-      ? null
-      : state.expenses.reduce((sum, row) => sum + (row.cost ?? 0n), 0n);
+    const total = totalWithUnpricedForeignExpenses(
+      state.expenses.map((row) => ({
+        cost: row.cost,
+        lineBasis: row.lineBasis,
+        unpricedForeign: carriedIds.has(row.id),
+      })),
+    );
     return prepareSourceOrderReconciliationOut.options[1].parse({
       sourceOrderId: input.sourceOrderId,
       reviewedFingerprint: await acceptedFingerprint(state),

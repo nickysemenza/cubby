@@ -36,7 +36,7 @@ export function InfraPage() {
         search: (previous) => ({ ...previous, view: next }),
       }),
   );
-  const activeView = viewTab.value === "models" ? "usage" : viewTab.value;
+  const activeView = viewTab.value;
 
   return (
     <Page

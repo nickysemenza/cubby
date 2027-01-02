@@ -259,8 +259,6 @@ export async function startEmailImport(
       "An Email was selected more than once.",
     );
   const reviewed = await readImportSources(db, input.items, actor);
-  if (!reviewed.length)
-    throw createAppError("MAIL_REQUEST_REFUSED", "Select at least one Email.");
   const launch = ports.launch ?? startMailImport;
   // One transaction: a refusal for one owner's Emails starts no other owner's Run.
   const runIds = await withTransactionDatabase(db, async (tx) => {

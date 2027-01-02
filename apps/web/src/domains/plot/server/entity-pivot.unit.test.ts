@@ -472,21 +472,67 @@ describe("entity-pivot", () => {
     ).toHaveLength(0);
   });
 
-  it("resolves keyed margins even when time is placed before categorical dimensions", () => {
+  it("resolves keyed margins and categorical nodes even when time is placed before categorical dimensions", () => {
     const ctx = makeCtx("2026-04-01", "2026-05-31", 7);
     const dims = [SHIPMENT_DIMS.carrier!, SHIPMENT_DIMS.shipmentStatus!];
-    const built = buildGroupedResult(currentRecords, dims, "activityDate", {
+    const timeFirst = buildGroupedResult(currentRecords, dims, "activityDate", {
       timeFirst: true,
     });
+    const timeLast = buildGroupedResult(currentRecords, dims, "activityDate");
+
     const snapshot = indexGroupedQueryPeriod({
-      result: built.result,
+      result: timeFirst.result,
       spine: ctx.spine,
       granularity: "month",
       dimensions: dims,
       dateField: "activityDate",
-      queryDimensionKeys: built.queryDimensionKeys,
+      queryDimensionKeys: timeFirst.queryDimensionKeys,
     });
+    const baselineSnapshot = indexGroupedQueryPeriod({
+      result: timeLast.result,
+      spine: ctx.spine,
+      granularity: "month",
+      dimensions: dims,
+      dateField: "activityDate",
+      queryDimensionKeys: timeLast.queryDimensionKeys,
+    });
+
     expect(snapshot.bucketTotals).toEqual([3, 2]);
+    expect(snapshot.nodes.size).toBe(baselineSnapshot.nodes.size);
+    expect(snapshot.nodes.get(JSON.stringify(["C1"]))).toMatchObject({
+      label: "Carrier Alpha",
+      count: 3,
+      total: 3,
+      values: [2, 1],
+    });
+    expect(
+      snapshot.nodes.get(JSON.stringify(["C1", "delivered"])),
+    ).toMatchObject({
+      label: "Delivered",
+      count: 2,
+      total: 2,
+      values: [2, 0],
+    });
+    expect(snapshot.childrenByParent.get("[]")?.length).toBe(3);
+    expect(snapshot.childrenByParent.get(JSON.stringify(["C1"]))?.length).toBe(
+      2,
+    );
+
+    const foldedTimeFirst = foldEntityPivot({
+      ctx,
+      dimensions: dims,
+      current: snapshot,
+      previous: null,
+      buildDrill,
+    });
+    const foldedTimeLast = foldEntityPivot({
+      ctx,
+      dimensions: dims,
+      current: baselineSnapshot,
+      previous: null,
+      buildDrill,
+    });
+    expect(foldedTimeFirst).toEqual(foldedTimeLast);
   });
 
   it("preserves server distinct subtotals and marks overlapping dimensions non-additive", () => {

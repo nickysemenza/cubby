@@ -137,6 +137,32 @@ async function writePostgresSnapshot(
 /** Starts, or queues, a refresh that runs after the response. */
 export type ScheduleRefresh = (run: () => Promise<void>) => Promise<void>;
 
+function parseStoredSnapshot<T>(
+  snapshot: StoredSnapshot,
+  schema: z.ZodType<T>,
+  key: string,
+  nowMs: number,
+  acceptsStale: boolean,
+): { data: T; computedAt: string; stale: boolean } | null {
+  const stale =
+    snapshot.dirty ||
+    !(nowMs - parseComputedAtMs(snapshot.computedAt) < 300_000);
+  if (snapshot.version !== SNAPSHOT_VERSION || (stale && !acceptsStale))
+    return null;
+  try {
+    const raw =
+      typeof snapshot.payload === "string"
+        ? JSON.parse(snapshot.payload)
+        : snapshot.payload;
+    const data = schema.parse(raw);
+    if (data === null) return null;
+    return { data, computedAt: snapshot.computedAt, stale };
+  } catch (error) {
+    log.warn("Observability snapshot failed schema parse", { key, error });
+    return null;
+  }
+}
+
 export async function readWithNightSnapshot<T>(
   key: string,
   schema: z.ZodType<T>,
@@ -161,35 +187,26 @@ export async function readWithNightSnapshot<T>(
     nightMode &&
     !(preferSnapshot && forceRefresh && (options?.nightForceRefresh ?? false));
   const port = getDatabaseFreshnessPort();
-  const snapshotDb = db;
 
   // Read durable Postgres and DatabaseFreshnessDO copies in parallel during
   // daytime and keep the fresher computedAt so a stale Postgres row never masks
   // a newer DO copy. Quiet-hours reads never wake Postgres.
   const [pgSnap, doSnap] = await Promise.all([
-    snapshotDb && !serveNightSnapshot
-      ? readPostgresSnapshot(snapshotDb, key)
+    db && !serveNightSnapshot
+      ? readPostgresSnapshot(db, key)
       : Promise.resolve(null),
     port ? readDoSnapshot(port, key, options?.readOnly) : Promise.resolve(null),
   ]);
-  const version = 1;
   const readCached = (acceptsStale: boolean) => {
     for (const snapshot of snapshotsByFreshness(pgSnap, doSnap)) {
-      const stale =
-        snapshot.dirty ||
-        !(now.getTime() - parseComputedAtMs(snapshot.computedAt) < 300_000);
-      if (snapshot.version !== version || (stale && !acceptsStale)) continue;
-      try {
-        const raw =
-          typeof snapshot.payload === "string"
-            ? JSON.parse(snapshot.payload)
-            : snapshot.payload;
-        const data = schema.parse(raw);
-        if (data === null) continue;
-        return { data, computedAt: snapshot.computedAt, stale };
-      } catch (error) {
-        log.warn("Observability snapshot failed schema parse", { key, error });
-      }
+      const parsed = parseStoredSnapshot(
+        snapshot,
+        schema,
+        key,
+        now.getTime(),
+        acceptsStale,
+      );
+      if (parsed) return parsed;
     }
     return null;
   };
@@ -207,16 +224,16 @@ export async function readWithNightSnapshot<T>(
   const persistSnapshot = async (data: T, computedDate: Date) => {
     const computedAt = computedDate.toISOString();
     const writes: Promise<void>[] = [];
-    if (snapshotDb)
+    if (db)
       writes.push(
-        writePostgresSnapshot(snapshotDb, key, version, data, computedDate),
+        writePostgresSnapshot(db, key, SNAPSHOT_VERSION, data, computedDate),
       );
     if (port) {
       writes.push(
         port
           .writeObservabilitySnapshot(
             key,
-            version,
+            SNAPSHOT_VERSION,
             JSON.stringify(data),
             computedAt,
           )
@@ -235,7 +252,7 @@ export async function readWithNightSnapshot<T>(
       preferSnapshot &&
       !nightMode &&
       cached?.stale &&
-      (snapshotDb || port) &&
+      (db || port) &&
       !isRefreshing(key) &&
       now.getTime() >= backoffUntil
     ) {
@@ -301,7 +318,7 @@ export async function readWithNightSnapshot<T>(
   if (options?.readOnly) return { data, meta };
   failedUntil.delete(key);
   // The response does not wait on the snapshot write.
-  if (snapshotDb || port)
+  if (db || port)
     await afterResponse(async () => {
       try {
         await persistSnapshot(data, computedDate);
@@ -341,24 +358,9 @@ export async function readLiveWithNightSnapshot<T>(
     const doSnap = port
       ? await readDoSnapshot(port, key, options?.readOnly)
       : null;
-    let cached: { data: T; computedAt: string; stale: boolean } | null = null;
-    if (doSnap && doSnap.version === SNAPSHOT_VERSION) {
-      const stale =
-        doSnap.dirty ||
-        !(now.getTime() - parseComputedAtMs(doSnap.computedAt) < 300_000);
-      try {
-        const raw =
-          typeof doSnap.payload === "string"
-            ? JSON.parse(doSnap.payload)
-            : doSnap.payload;
-        const data = schema.parse(raw);
-        if (data !== null) {
-          cached = { data, computedAt: doSnap.computedAt, stale };
-        }
-      } catch (error) {
-        log.warn("Observability snapshot failed schema parse", { key, error });
-      }
-    }
+    const cached = doSnap
+      ? parseStoredSnapshot(doSnap, schema, key, now.getTime(), true)
+      : null;
     return {
       data: cached?.data ?? null,
       meta: {

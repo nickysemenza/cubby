@@ -197,14 +197,11 @@ struct SourceStackImageStrip: View {
                 HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
                     ForEach(images) { image in
                         let displayURL = image.originalURL ?? image.url
-                        let primaryLine = [
-                            image.ownerLabel ?? (image.isBorrowed ? "Borrowed" : "Own"),
-                            PhotoAttachment.shortDate(from: image.observedAt),
-                        ].compactMap { $0 }.joined(separator: " · ")
-                        let secondaryLine =
-                            (image.marks
-                            + ["Original", image.captureDeviceLabel].compactMap { $0 })
-                            .filter { !$0.isEmpty }.joined(separator: " · ")
+                        let primaryLine = PhotoAttachment.primaryLine(
+                            owner: image.ownerLabel ?? (image.isBorrowed ? "Borrowed" : "Own"),
+                            capturedAt: image.observedAt)
+                        let secondaryLine = PhotoAttachment.secondaryLine(
+                            marks: image.marks, parts: ["Original", image.captureDeviceLabel])
                         let coverCutout =
                             image.chosen && image.transparentURL != nil
                             && image.url == image.transparentURL && image.url != displayURL
@@ -216,8 +213,8 @@ struct SourceStackImageStrip: View {
                                 }
                                 PhotoMetadataFooter(
                                     primary: primaryLine,
-                                    secondary: (image.marks + [image.captureDeviceLabel].compactMap { $0 })
-                                        .joined(separator: " · "))
+                                    secondary: PhotoAttachment.secondaryLine(
+                                        marks: image.marks, parts: [image.captureDeviceLabel]))
                             }
                             .frame(width: 180, alignment: .leading)
                             .padding(CubbyTokens.Space.xs)

@@ -10,8 +10,6 @@ import {
   vi,
 } from "vite-plus/test";
 
-import { maintenance } from "~/integrations/tanstack-query/generated/domains/maintenance.gen";
-import { problems } from "~/integrations/tanstack-query/generated/domains/problems.gen";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
@@ -104,10 +102,6 @@ const renderScorecard = (
 ) =>
   render(
     <IntegrityScorecard
-      operations={{
-        problemsReport: problems.report,
-        repairReferentialLiveness: maintenance.repairReferentialLiveness,
-      }}
       onInspectReferentialLiveness={props.onInspectReferentialLiveness}
       onRepaired={props.onRepaired ?? vi.fn()}
     />,

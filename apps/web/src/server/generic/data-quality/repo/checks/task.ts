@@ -12,7 +12,6 @@ const loadTaskQualityRecords = qualityRecords("task", task, {
   trade: effectiveFieldSql<string | null>("task", "trade", "Task"),
 });
 
-/** Bump when the rules or their declared scoring metadata change. */
 const TASK_QUALITY_RULES_VERSION = 5;
 export const taskChecks = defineStoredEntityChecks({
   entity: "task",

@@ -2,7 +2,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import type { FinancialTransactionCreateInput } from "@cubby/schemas/financial-transaction";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { moneyToMinor } from "@cubby/schemas/values/money";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { reconcileBankTransaction } from "~/domains/financial-transaction/server/repo/reconcile-bank-transaction";
 import { syncBankEventKindDecision } from "~/domains/financial-transaction/server/repo/transaction-kind-guard";
@@ -29,6 +29,7 @@ import {
   logAuditEntries,
   type AuditEntryInput,
 } from "~/server/generic/audit-log/repo/audit-log";
+import { recordChange } from "~/server/generic/changes/repo/change";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
 import {
@@ -142,6 +143,146 @@ async function insertDirectBankTransaction(
   return created;
 }
 
+async function linkFallbackDirectTransactionToOccurrence(
+  tx: Database,
+  account: typeof financialAccount.$inferSelect,
+  occurrence: typeof sourceTransactionRecord.$inferSelect,
+  data: Create["data"],
+  actor: ActorContext,
+): Promise<typeof financialTransaction.$inferSelect> {
+  const q = repositoryQueries(tx);
+  const txRow = await insertDirectBankTransaction(tx, account.id, data, actor);
+  const now = new Date();
+  const [linked] = await q
+    .update(sourceTransactionRecord)
+    .set({
+      acceptedTransactionId: txRow.id,
+      accountId: account.id,
+      version: sql`${sourceTransactionRecord.version} + 1`,
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(sourceTransactionRecord.id, occurrence.eventId),
+        isNull(sourceTransactionRecord.acceptedTransactionId),
+      ),
+    )
+    .returning({ id: sourceTransactionRecord.id });
+  if (!linked) {
+    throw createAppError(
+      "FINANCIAL_TRANSACTION_SOURCE_REF_CONFLICT",
+      "The source transaction record is already linked to a financial transaction.",
+    );
+  }
+  await Promise.all([
+    logAuditEntry(tx, actor, {
+      entityKind: "sourceTransactionRecord",
+      entityId: occurrence.eventId,
+      action: "update",
+      changes: {
+        acceptedTransactionId: { from: null, to: txRow.id },
+        ...(occurrence.accountId !== account.id
+          ? {
+              accountId: {
+                from: occurrence.accountId,
+                to: account.id,
+              },
+            }
+          : {}),
+      },
+    }),
+    recordChange(tx, {
+      kind: "source",
+      categories: ["financialTransaction"],
+    }),
+  ]);
+  return txRow;
+}
+
+async function createBankTransactionFromOccurrence(
+  tx: Database,
+  account: typeof financialAccount.$inferSelect,
+  occurrence: typeof sourceTransactionRecord.$inferSelect,
+  data: Create["data"],
+  actor: ActorContext,
+): Promise<typeof financialTransaction.$inferSelect> {
+  const q = repositoryQueries(tx);
+  const assignmentValues: Record<string, unknown> = {
+    accountId: account.id,
+    kind: data.kind,
+    status: data.status,
+    amount: moneyToMinor(data.amount).toString(),
+    transactionDate: data.transactionDate ?? null,
+    postedDate: data.postedDate ?? null,
+    merchant: data.merchant ?? null,
+    rawDescription: data.rawDescription ?? null,
+    sourceCategory: data.sourceCategory ?? null,
+    notes: data.notes ?? null,
+  };
+  const actorKind =
+    actor.channel === "system" || actor.runId ? "system" : "member";
+  await insertMoneyAssignments(
+    tx,
+    Object.entries(assignmentValues).map(([field, value]) => ({
+      channel: "assignment",
+      subject: `bank:${occurrence.eventId}`,
+      slot: field,
+      field,
+      kind: value === null ? "none" : "set",
+      value: jsonSnapshot.parse(value),
+      actorKind,
+      actorId: actor.userId,
+    })),
+  );
+
+  const outcome = await reconcileBankTransaction(
+    tx,
+    occurrence.currentObservationId ?? occurrence.id,
+    {
+      actor,
+      kindHint: data.kind,
+      itemizationExpectation: data.itemizationExpectation,
+      skipDownstream: true,
+    },
+  );
+
+  if (
+    outcome.kind === "created" ||
+    outcome.kind === "updated" ||
+    outcome.kind === "attached"
+  ) {
+    const [txRow] = await q
+      .select()
+      .from(financialTransaction)
+      .where(
+        eq(
+          financialTransaction.id,
+          parseEntityId("financialTransaction", outcome.transactionId),
+        ),
+      )
+      .limit(1);
+    if (txRow) {
+      if (outcome.kind === "attached") {
+        await syncBankEventKindDecision(
+          tx,
+          [occurrence.eventId],
+          txRow.kind,
+          actor,
+        );
+      }
+      return txRow;
+    }
+  }
+
+  return linkFallbackDirectTransactionToOccurrence(
+    tx,
+    account,
+    occurrence,
+    data,
+    actor,
+  );
+}
+
 /**
  * Directly creates `FinancialTransaction` rows under `withMoneyLock` (ADR 0036).
  * When source refs name an existing `SourceTransactionRecord`, records member
@@ -173,7 +314,12 @@ export async function createBankTransactions(
         ? q
             .select()
             .from(sourceTransactionRecord)
-            .where(inArray(sourceTransactionRecord.shortcode, sourceShortcodes))
+            .where(
+              and(
+                inArray(sourceTransactionRecord.shortcode, sourceShortcodes),
+                eq(sourceTransactionRecord.id, sourceTransactionRecord.eventId),
+              ),
+            )
         : Promise.resolve([]),
     ]);
 
@@ -192,93 +338,16 @@ export async function createBankTransactions(
             ref.source === row.source && ref.externalId === row.shortcode,
         ),
       );
-
-      if (occurrence) {
-        const assignmentValues: Record<string, unknown> = {
-          accountId: account.id,
-          kind: data.kind,
-          status: data.status,
-          amount: moneyToMinor(data.amount).toString(),
-          transactionDate: data.transactionDate ?? null,
-          postedDate: data.postedDate ?? null,
-          merchant: data.merchant ?? null,
-          rawDescription: data.rawDescription ?? null,
-          sourceCategory: data.sourceCategory ?? null,
-          notes: data.notes ?? null,
-        };
-        for (const [field, value] of Object.entries(assignmentValues)) {
-          await q.insert(decision).values({
-            channel: "assignment",
-            subject: `bank:${occurrence.eventId}`,
-            slot: field,
-            field,
-            kind: value === null ? "none" : "set",
-            value: jsonSnapshot.parse(value),
-            actorKind:
-              actor.channel === "system" || actor.runId ? "system" : "member",
-            actorId: actor.userId,
-          });
-        }
-
-        const outcome = await reconcileBankTransaction(
-          tx,
-          occurrence.currentObservationId ?? occurrence.id,
-          {
-            actor,
-            kindHint: data.kind,
-            itemizationExpectation: data.itemizationExpectation,
-            skipDownstream: true,
-          },
-        );
-
-        let txRow: typeof financialTransaction.$inferSelect | undefined;
-        if (
-          outcome.kind === "created" ||
-          outcome.kind === "updated" ||
-          outcome.kind === "attached"
-        ) {
-          const [found] = await q
-            .select()
-            .from(financialTransaction)
-            .where(
-              eq(
-                financialTransaction.id,
-                parseEntityId("financialTransaction", outcome.transactionId),
-              ),
-            )
-            .limit(1);
-          txRow = found;
-          if (outcome.kind === "attached" && txRow) {
-            await syncBankEventKindDecision(
-              tx,
-              [occurrence.eventId],
-              txRow.kind,
-              actor,
-            );
-          }
-        }
-
-        if (!txRow) {
-          txRow = await insertDirectBankTransaction(
-            tx,
-            account.id,
-            data,
-            actor,
-          );
-          await q
-            .update(sourceTransactionRecord)
-            .set({
-              acceptedTransactionId: txRow.id,
-              accountId: account.id,
-            })
-            .where(eq(sourceTransactionRecord.id, occurrence.eventId));
-        }
-        results.push(txRow);
-        continue;
-      }
-
       results.push(
-        await insertDirectBankTransaction(tx, account.id, data, actor),
+        occurrence
+          ? await createBankTransactionFromOccurrence(
+              tx,
+              account,
+              occurrence,
+              data,
+              actor,
+            )
+          : await insertDirectBankTransaction(tx, account.id, data, actor),
       );
     }
 

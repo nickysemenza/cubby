@@ -1,6 +1,8 @@
 import type { ClientMetadataResourceFetch } from "@better-auth/oauth-provider";
 import ipaddr from "ipaddr.js";
 
+import { readBoundedStream } from "~/server/external-fetch";
+
 /**
  * Cap metadata & JWKS fetches at 64 KiB: `@better-auth/cimd` applies its own
  * 5 KiB cap to client metadata documents, while `jwks_uri` endpoints need up
@@ -63,38 +65,13 @@ export function validateCimdResourceUrl(input: RequestInfo | URL): URL {
 
 const BODY_FORBIDDEN_STATUSES = new Set([204, 205, 304]);
 
-async function readBoundedBody(
-  response: Response,
+/** Read a ReadableStream into a contiguous buffer, failing once `maxBytes` is crossed. */
+export async function readStreamWithLimit(
+  body: ReadableStream<Uint8Array> | null,
+  maxBytes: number,
+  onLimitExceeded: () => Error,
 ): Promise<Uint8Array<ArrayBuffer>> {
-  if (!response.body) {
-    return new Uint8Array(new ArrayBuffer(0));
-  }
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > MAX_CIMD_RESOURCE_BYTES) {
-        await reader.cancel().catch(() => undefined);
-        throw new TypeError(
-          `CIMD resource response exceeded ${MAX_CIMD_RESOURCE_BYTES} byte limit`,
-        );
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const combined = new Uint8Array(new ArrayBuffer(total));
-  let offset = 0;
-  for (const chunk of chunks) {
-    combined.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return combined;
+  return readBoundedStream(body, maxBytes, onLimitExceeded);
 }
 
 /**
@@ -147,7 +124,14 @@ export function createCimdResourceFetcher({
         });
       }
 
-      const bytes = await readBoundedBody(response);
+      const bytes = await readStreamWithLimit(
+        response.body,
+        MAX_CIMD_RESOURCE_BYTES,
+        () =>
+          new TypeError(
+            `CIMD resource response exceeded ${MAX_CIMD_RESOURCE_BYTES} byte limit`,
+          ),
+      );
       return new Response(bytes, {
         status: response.status,
         statusText: response.statusText,

@@ -502,31 +502,48 @@ public actor CubbyClient {
         return try await request("search.find", body: query)
     }
 
-    private func searchFindInput(
-        _ text: String, kinds: [EntityKey]?, limit: Int, offset: Int
-    ) -> SearchFindInput? {
+    private func normalizedSearchQuery(
+        _ text: String, kinds: [EntityKey]?, limit: Int
+    ) -> (query: String, limit: Int, entityKinds: [String])? {
         let trimmed = String(
             text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(SearchHit.maxQueryLength))
         guard !trimmed.isEmpty else { return nil }
-        var query = SearchFindInput(
-            query: trimmed, limit: min(max(limit, 1), SearchHit.maxLimit), offset: max(0, offset)
+        return (
+            query: trimmed,
+            limit: min(max(limit, 1), SearchHit.maxLimit),
+            // The search input takes raw catalog keys. For a hit with an undeclared kind,
+            // `SearchHit.key` is nil.
+            entityKinds: (kinds ?? EntityCatalog.intentExposed.map(\.key)).map(\.rawValue)
         )
-        // The search input takes raw catalog keys. For a hit with an undeclared kind,
-        // `SearchHit.key` is nil.
-        query.entityKinds = (kinds ?? EntityCatalog.intentExposed.map(\.key)).map(\.rawValue)
+    }
+
+    private func searchFindInput(
+        _ text: String, kinds: [EntityKey]?, limit: Int, offset: Int
+    ) -> SearchFindInput? {
+        guard let normalized = normalizedSearchQuery(text, kinds: kinds, limit: limit) else {
+            return nil
+        }
+        var query = SearchFindInput(
+            query: normalized.query, limit: normalized.limit, offset: max(0, offset)
+        )
+        query.entityKinds = normalized.entityKinds
         return query
     }
+
+    private static let emptyGroupedSearchJSON = Data(
+        #"{"groups":[],"countsByKind":{},"cappedKinds":[],"diagnostics":{"totalMs":0,"readPolicy":"cached","returnedCount":0,"stages":[]}}"#
+            .utf8)
 
     /// Grouped search (`search.grouped`) that folds Product size/version groups post-retrieval.
     public func searchGrouped(_ text: String, kinds: [EntityKey]? = nil, limit: Int = 30)
         async throws -> GroupedSearchOut
     {
-        let trimmed = String(
-            text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(SearchHit.maxQueryLength))
-        var query = SearchQueryInput(
-            query: trimmed, limit: min(max(limit, 1), SearchHit.maxLimit)
-        )
-        query.entityKinds = (kinds ?? EntityCatalog.intentExposed.map(\.key)).map(\.rawValue)
+        guard let normalized = normalizedSearchQuery(text, kinds: kinds, limit: limit) else {
+            return try JSONDecoder.cubby().decode(
+                GroupedSearchOut.self, from: Self.emptyGroupedSearchJSON)
+        }
+        var query = SearchQueryInput(query: normalized.query, limit: normalized.limit)
+        query.entityKinds = normalized.entityKinds
         return try await searchGrouped(query)
     }
 

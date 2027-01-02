@@ -1,4 +1,5 @@
 import { generatedHeader, tsModule } from "../../artifacts.ts";
+import { imagePolicyPathTarget, isConditionalChoice } from "../compile.ts";
 import {
   photoCategories,
   photoCategoryKeys,
@@ -36,20 +37,6 @@ const DISPLAY_SOURCE_CLASSES = [
   "context",
   "brand-mark",
 ] as const;
-
-type DeclaredImageIngressChoice =
-  CompiledEntity["imagePolicy"]["ingress"][number]["choice"];
-type ConditionalImageIngressChoice = Exclude<
-  DeclaredImageIngressChoice,
-  string
->;
-
-/** `allowInTypeGuards` (`vite.config.ts`) permits `typeof` only inside a declared type
- * predicate — this is the one place that decodes the union so nothing downstream re-checks it. */
-const isConditionalChoice = (
-  choice: DeclaredImageIngressChoice,
-): choice is ConditionalImageIngressChoice => typeof choice === "object";
-
 type ImageRoutePredicate = {
   readonly field: string;
   readonly oneOf: readonly string[];
@@ -99,23 +86,9 @@ const pathTarget = (
   entities: readonly CompiledEntity[],
   source: CompiledEntity,
   path: readonly string[],
-): string => {
-  let current = source;
-  for (const key of path) {
-    const relation = current.relations.find(
-      (candidate) => candidate.key === key,
-    );
-    if (relation === undefined)
-      throw new Error(`Unknown image relation ${current.key}.${key}`);
-    const target = entities.find(
-      (candidate) => candidate.key === relation.target,
-    );
-    if (target === undefined)
-      throw new Error(`Unknown image target ${relation.target}`);
-    current = target;
-  }
-  return current.key;
-};
+): string =>
+  imagePolicyPathTarget(entities, source, path, `${source.key}.imagePolicy`)
+    .key;
 
 const imageRoutes = (entities: readonly CompiledEntity[]): ImageRoute[] =>
   entities.flatMap((entity) =>

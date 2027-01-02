@@ -335,13 +335,10 @@ struct PhotoFileTests {
         filename: String, properties: [CFString: Any]
     ) throws -> PhotoFile {
         let image = TestImages.canvas(width: 80, height: 40, subject: true)
-        let data = NSMutableData()
-        let destination = try #require(
-            CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil))
-        CGImageDestinationAddImage(destination, image, properties as CFDictionary)
-        try #require(CGImageDestinationFinalize(destination))
+        let data = try CompanionImageProcessorTests.encodeWithProperties(
+            image, type: UTType.jpeg.identifier, properties: properties)
         return try PhotoFile.materialize(
-            data as Data, filename: filename, contentType: "image/jpeg")
+            data, filename: filename, contentType: "image/jpeg")
     }
 
     @Test func readsExifCaptureDate() throws {

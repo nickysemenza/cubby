@@ -25,6 +25,7 @@ import { vendorOrderIdsSql } from "~/domains/purchase-money/server/repo/order-id
 import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
 import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-order-key";
 import { purchaseListsItemsSql } from "~/domains/purchase/server/repo/purchase-evidence-policy";
+import { minorToDollars } from "~/domains/work/server/repo/retailer-shortlist";
 import { shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
@@ -40,8 +41,6 @@ import {
   resolveAllOrThrow,
   resolveRowsOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
-
-const minorToDollars = (minor: number): number => Math.round(minor) / 100;
 
 type PreviewPurchaseRow = {
   id: string;

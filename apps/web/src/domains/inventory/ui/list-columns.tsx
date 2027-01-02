@@ -170,8 +170,6 @@ export const inventoryListOverride = defineListOverride<
       mutationFn: entityMutationOptionsFactory("inventory", "update"),
       entity: "inventory",
     });
-    // Custom dialog noun rather than the contract default: the dialog says
-    // "Inventory Entry", which is what the row IS.
     const deletable = INVENTORY_DELETABLE;
 
     const overrides = useMemo(
@@ -356,7 +354,7 @@ export const inventoryListOverride = defineListOverride<
                     "product",
                   ),
                   className: "min-w-0 w-40 truncate",
-                  filterConfig: { placeholder: "Filter by brandName..." },
+                  filterConfig: { placeholder: "Filter by manufacturer..." },
                 },
                 cell: (info) => info.getValue() || <NoneValue />,
               },

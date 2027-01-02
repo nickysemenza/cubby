@@ -33,6 +33,7 @@ import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 import { z } from "zod";
 
+import { effectiveExpenseOutingSql } from "~/domains/expense/server/repo/expense-inheritance";
 import {
   loadPlaceSubtreeIds,
   resolvePlaceInheritanceFromGraph,
@@ -465,24 +466,12 @@ const outingCrud = createEntityCrud({
 
 export const readOutingById = outingCrud.getByID;
 
-/**
- * Called by `deleteByPolicy` before deleting Outing rows:
- * soft-deletes OutingSetArtist and OutingSetAttendance grandchildren and voids
- * any active RankingComparison rows referencing the outing's sets.
- */
-export const removeOutingChildren = async (
+async function softDeleteOutingSetChildren(
   tx: DrizzleTransaction,
-  ids: OutingId[],
-): Promise<void> => {
-  if (ids.length === 0) return;
-  const now = new Date();
-  const sets = await tx
-    .select({ id: outingSet.id })
-    .from(outingSet)
-    .where(and(inArray(outingSet.outingId, ids), notDeleted(outingSet)));
-  const setIds = sets.map((s) => s.id);
+  setIds: readonly OutingSetId[],
+  now: Date,
+): Promise<void> {
   if (setIds.length === 0) return;
-
   await tx
     .update(outingSetArtist)
     .set({ deletedAt: now, updatedAt: now })
@@ -513,6 +502,28 @@ export const removeOutingChildren = async (
         ),
       ),
     );
+}
+
+/**
+ * Called by `deleteByPolicy` before deleting Outing rows:
+ * soft-deletes OutingSetArtist and OutingSetAttendance grandchildren and voids
+ * any active RankingComparison rows referencing the outing's sets.
+ */
+export const removeOutingChildren = async (
+  tx: DrizzleTransaction,
+  ids: OutingId[],
+): Promise<void> => {
+  if (ids.length === 0) return;
+  const now = new Date();
+  const sets = await tx
+    .select({ id: outingSet.id })
+    .from(outingSet)
+    .where(and(inArray(outingSet.outingId, ids), notDeleted(outingSet)));
+  await softDeleteOutingSetChildren(
+    tx,
+    sets.map((s) => s.id),
+    now,
+  );
 };
 
 export const createOuting = defineMutationWriter({
@@ -561,6 +572,23 @@ export const createOuting = defineMutationWriter({
 
 type OutingUpdateData = OutingUpdateInput["data"];
 
+async function lockActiveOutingOrThrow(
+  tx: DrizzleTransaction,
+  shortcode: OutingShortcode,
+) {
+  const resolvedId = await resolveOrThrow(tx, "outing", shortcode);
+  const [existing] = await tx
+    .select()
+    .from(outing)
+    .where(and(eq(outing.id, resolvedId), notDeleted(outing)))
+    .limit(1)
+    .for("update");
+  if (!existing) {
+    throw createAppError("OUTING_NOT_FOUND", `Outing not found: ${shortcode}`);
+  }
+  return existing;
+}
+
 export const updateOuting = defineMutationWriter({
   entity: "outing",
   readById: outingCrud.getByID,
@@ -572,19 +600,8 @@ export const updateOuting = defineMutationWriter({
     actor: ActorContext,
   ) => {
     const id = await withTransaction(db, async (tx) => {
-      const resolvedId = await resolveOrThrow(tx, "outing", shortcode);
-      const [existing] = await tx
-        .select()
-        .from(outing)
-        .where(and(eq(outing.id, resolvedId), notDeleted(outing)))
-        .limit(1)
-        .for("update");
-      if (!existing) {
-        throw createAppError(
-          "OUTING_NOT_FOUND",
-          `Outing not found: ${shortcode}`,
-        );
-      }
+      const existing = await lockActiveOutingOrThrow(tx, shortcode);
+      const resolvedId = existing.id;
       const nextStart = data.startDate ?? existing.startDate;
       const nextEnd =
         data.endDate !== undefined ? data.endDate : existing.endDate;
@@ -671,8 +688,6 @@ export const outingRepository = defineRepository("outing", {
   update: asActor(updateOuting.read),
 });
 
-// ── Owned-child & relationship mutations ──────────────────────────────────
-
 export async function upsertOutingSet(
   db: Database,
   input: { outingId: OutingShortcode; set: OutingSetInput },
@@ -682,18 +697,8 @@ export async function upsertOutingSet(
   outing: Awaited<ReturnType<typeof readOutingById>>;
 }> {
   const { outingUuid, setUuid } = await withTransaction(db, async (tx) => {
-    const resolvedOutingId = await resolveOrThrow(tx, "outing", input.outingId);
-    const [parentOuting] = await tx
-      .select({ id: outing.id, placeId: outing.placeId })
-      .from(outing)
-      .where(and(eq(outing.id, resolvedOutingId), notDeleted(outing)))
-      .limit(1);
-    if (!parentOuting) {
-      throw createAppError(
-        "OUTING_NOT_FOUND",
-        `Outing not found: ${input.outingId}`,
-      );
-    }
+    const parentOuting = await lockActiveOutingOrThrow(tx, input.outingId);
+    const resolvedOutingId = parentOuting.id;
 
     const placeOverrideId = input.set.placeOverrideId
       ? await resolveOrThrow(tx, "place", input.set.placeOverrideId)
@@ -849,36 +854,7 @@ export async function deleteOutingSet(
       throw createAppError("OUTING_NOT_FOUND", "Outing set not found.");
     }
     const now = new Date();
-    await tx
-      .update(outingSetArtist)
-      .set({ deletedAt: now, updatedAt: now })
-      .where(
-        and(
-          eq(outingSetArtist.outingSetId, setId),
-          notDeleted(outingSetArtist),
-        ),
-      );
-    await tx
-      .update(outingSetAttendance)
-      .set({ deletedAt: now, updatedAt: now })
-      .where(
-        and(
-          eq(outingSetAttendance.outingSetId, setId),
-          notDeleted(outingSetAttendance),
-        ),
-      );
-    await tx
-      .update(rankingComparison)
-      .set({ voidedAt: now, updatedAt: now })
-      .where(
-        and(
-          isNull(rankingComparison.voidedAt),
-          or(
-            eq(rankingComparison.outingSetAId, setId),
-            eq(rankingComparison.outingSetBId, setId),
-          ),
-        ),
-      );
+    await softDeleteOutingSetChildren(tx, [setId], now);
     await tx
       .update(outingSet)
       .set({ deletedAt: now, updatedAt: now })
@@ -1524,7 +1500,12 @@ export async function getOutingExpenses(
       product,
       and(eq(product.id, expense.productId), notDeleted(product)),
     )
-    .where(and(eq(expense.outingId, oid), notDeleted(expense)))
+    .where(
+      and(
+        sql`${effectiveExpenseOutingSql('"Expense"')} = ${oid}::uuid`,
+        notDeleted(expense),
+      ),
+    )
     .orderBy(desc(expense.date), asc(expense.name));
 
   const merchByProduct = new Map<

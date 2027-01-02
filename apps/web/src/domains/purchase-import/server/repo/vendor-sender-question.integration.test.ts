@@ -93,6 +93,68 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
     return { party, mailboxId };
   }
 
+  async function seedSecondaryMemberAndMailbox(input: {
+    name: string;
+    email: string;
+    mailboxId: string;
+  }) {
+    const q = getDb(ctx.db);
+    const memberUserId = userId.parse(crypto.randomUUID());
+    await q.insert(user).values({
+      id: memberUserId,
+      name: input.name,
+      email: input.email,
+    });
+    const party = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: input.name,
+      kind: "member",
+      userId: memberUserId,
+    });
+    await q.insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: input.mailboxId,
+      providerId: "google",
+      userId: memberUserId,
+      updatedAt: new Date(),
+    });
+    await setMailImport(ctx.db, { mailboxId: input.mailboxId, enabled: true });
+    return { userId: memberUserId, party, mailboxId: input.mailboxId };
+  }
+
+  async function expectRejectedAndDismissed(
+    questionId: typeof needsYouQuestion.$inferSelect.id,
+    vendorId: typeof vendorTable.$inferSelect.id,
+    partyId: ReturnType<typeof parseEntityId<"ledgerParty">>,
+  ) {
+    await expect(
+      answerNeedsYouQuestion(
+        ctx.db,
+        ctx.actor,
+        {
+          questionId,
+          actionId: `confirm_vendor_sender:${vendorId}`,
+        },
+        { memberPartyId: partyId },
+      ),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+    expect(
+      (
+        await getDb(ctx.db)
+          .select({ status: needsYouQuestion.status })
+          .from(needsYouQuestion)
+          .where(eq(needsYouQuestion.id, questionId))
+      )[0]?.status,
+    ).toBe("dismissed");
+    expect(
+      (
+        await getDb(ctx.db)
+          .select({ senders: vendorTable.orderEmailSenders })
+          .from(vendorTable)
+          .where(eq(vendorTable.id, vendorId))
+      )[0]?.senders,
+    ).toEqual([]);
+  }
+
   async function settleUnresolvedIdentityEmail(input: {
     partyId: ReturnType<typeof parseEntityId<"ledgerParty">>;
     mailboxId: string;
@@ -1028,33 +1090,11 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
         },
       })
       .where(eq(needsYouQuestion.id, qChecksum!.id));
-    await expect(
-      answerNeedsYouQuestion(
-        ctx.db,
-        ctx.actor,
-        {
-          questionId: qChecksum!.id,
-          actionId: `confirm_vendor_sender:${sellerChecksum.entityId}`,
-        },
-        { memberPartyId: party.id },
-      ),
-    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
-    expect(
-      (
-        await getDb(ctx.db)
-          .select({ status: needsYouQuestion.status })
-          .from(needsYouQuestion)
-          .where(eq(needsYouQuestion.id, qChecksum!.id))
-      )[0]?.status,
-    ).toBe("dismissed");
-    expect(
-      (
-        await getDb(ctx.db)
-          .select({ senders: vendorTable.orderEmailSenders })
-          .from(vendorTable)
-          .where(eq(vendorTable.id, sellerChecksum.entityId))
-      )[0]?.senders,
-    ).toEqual([]);
+    await expectRejectedAndDismissed(
+      qChecksum!.id,
+      sellerChecksum.entityId,
+      party.id,
+    );
 
     // 2. Hold changed (newer outcome is purchaser hold instead of identity_ambiguity).
     const sellerHold = await createRepoEntity(ctx, "vendor", {
@@ -1102,33 +1142,7 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
         },
         completedAt: new Date(Date.now() + 60_000),
       });
-    await expect(
-      answerNeedsYouQuestion(
-        ctx.db,
-        ctx.actor,
-        {
-          questionId: qHold!.id,
-          actionId: `confirm_vendor_sender:${sellerHold.entityId}`,
-        },
-        { memberPartyId: party.id },
-      ),
-    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
-    expect(
-      (
-        await getDb(ctx.db)
-          .select({ status: needsYouQuestion.status })
-          .from(needsYouQuestion)
-          .where(eq(needsYouQuestion.id, qHold!.id))
-      )[0]?.status,
-    ).toBe("dismissed");
-    expect(
-      (
-        await getDb(ctx.db)
-          .select({ senders: vendorTable.orderEmailSenders })
-          .from(vendorTable)
-          .where(eq(vendorTable.id, sellerHold.entityId))
-      )[0]?.senders,
-    ).toEqual([]);
+    await expectRejectedAndDismissed(qHold!.id, sellerHold.entityId, party.id);
 
     // 3. Links changed (Email became linked to a Purchase).
     const sellerLink = await createRepoEntity(ctx, "vendor", {
@@ -1163,33 +1177,7 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
       source: "member",
       ownerEligible: true,
     });
-    await expect(
-      answerNeedsYouQuestion(
-        ctx.db,
-        ctx.actor,
-        {
-          questionId: qLink!.id,
-          actionId: `confirm_vendor_sender:${sellerLink.entityId}`,
-        },
-        { memberPartyId: party.id },
-      ),
-    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
-    expect(
-      (
-        await getDb(ctx.db)
-          .select({ status: needsYouQuestion.status })
-          .from(needsYouQuestion)
-          .where(eq(needsYouQuestion.id, qLink!.id))
-      )[0]?.status,
-    ).toBe("dismissed");
-    expect(
-      (
-        await getDb(ctx.db)
-          .select({ senders: vendorTable.orderEmailSenders })
-          .from(vendorTable)
-          .where(eq(vendorTable.id, sellerLink.entityId))
-      )[0]?.senders,
-    ).toEqual([]);
+    await expectRejectedAndDismissed(qLink!.id, sellerLink.entityId, party.id);
 
     // 4. Candidate changed (another Vendor now claims the sender's browserDomain).
     const sellerCandidate = await createRepoEntity(ctx, "vendor", {
@@ -1218,33 +1206,11 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
       name: "Synthetic Competing Forge",
       browserDomains: ["synth-candidate.example"],
     });
-    await expect(
-      answerNeedsYouQuestion(
-        ctx.db,
-        ctx.actor,
-        {
-          questionId: qCandidate!.id,
-          actionId: `confirm_vendor_sender:${sellerCandidate.entityId}`,
-        },
-        { memberPartyId: party.id },
-      ),
-    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
-    expect(
-      (
-        await getDb(ctx.db)
-          .select({ status: needsYouQuestion.status })
-          .from(needsYouQuestion)
-          .where(eq(needsYouQuestion.id, qCandidate!.id))
-      )[0]?.status,
-    ).toBe("dismissed");
-    expect(
-      (
-        await getDb(ctx.db)
-          .select({ senders: vendorTable.orderEmailSenders })
-          .from(vendorTable)
-          .where(eq(vendorTable.id, sellerCandidate.entityId))
-      )[0]?.senders,
-    ).toEqual([]);
+    await expectRejectedAndDismissed(
+      qCandidate!.id,
+      sellerCandidate.entityId,
+      party.id,
+    );
   });
 
   it("rejects partial A->B receipts and unrelated sender audit entries, and undoes via the production member endpoint", async () => {
@@ -1619,26 +1585,15 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
     const q = getDb(ctx.db);
     await seedMemberAndMailbox("box-sibling-viewer");
 
-    const ownerId = userId.parse(crypto.randomUUID());
-    await q.insert(user).values({
-      id: ownerId,
+    const {
+      userId: ownerId,
+      party: owner,
+      mailboxId,
+    } = await seedSecondaryMemberAndMailbox({
       name: "Synthetic Mailbox Owner",
       email: "mailbox-owner@example.test",
+      mailboxId: "box-sibling-owner",
     });
-    const owner = await insertWithShortcode(ctx.db, "ledgerParty", {
-      name: "Synthetic Mailbox Owner",
-      kind: "member",
-      userId: ownerId,
-    });
-    const mailboxId = "box-sibling-owner";
-    await q.insert(account).values({
-      id: crypto.randomUUID(),
-      accountId: mailboxId,
-      providerId: "google",
-      userId: ownerId,
-      updatedAt: new Date(),
-    });
-    await setMailImport(ctx.db, { mailboxId, enabled: true });
     const seller = await createRepoEntity(ctx, "vendor", {
       name: "Synthetic Sibling Shop",
       orderEmailSenders: [],
@@ -1764,26 +1719,15 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
   it("counts every member's waiting mail and keeps the question open for the next mailbox when one member's settles", async () => {
     const q = getDb(ctx.db);
     const mine = await seedMemberAndMailbox("box-shared-mine");
-    const otherId = userId.parse(crypto.randomUUID());
-    await q.insert(user).values({
-      id: otherId,
+    const {
+      userId: otherId,
+      party: otherParty,
+      mailboxId: otherMailbox,
+    } = await seedSecondaryMemberAndMailbox({
       name: "Synthetic Other Member",
       email: "other-member@example.test",
+      mailboxId: "box-shared-other",
     });
-    const otherParty = await insertWithShortcode(ctx.db, "ledgerParty", {
-      name: "Synthetic Other Member",
-      kind: "member",
-      userId: otherId,
-    });
-    const otherMailbox = "box-shared-other";
-    await q.insert(account).values({
-      id: crypto.randomUUID(),
-      accountId: otherMailbox,
-      providerId: "google",
-      userId: otherId,
-      updatedAt: new Date(),
-    });
-    await setMailImport(ctx.db, { mailboxId: otherMailbox, enabled: true });
     await createRepoEntity(ctx, "vendor", {
       name: "Synthetic Lantern Works",
       orderEmailSenders: [],
@@ -2329,26 +2273,15 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
   it("runs vendor_sender sync post-commit outside cubby:money under per-sender lock and handles concurrent multi-member settles cleanly", async () => {
     const q = getDb(ctx.db);
     const mine = await seedMemberAndMailbox("box-lock-mine");
-    const otherId = userId.parse(crypto.randomUUID());
-    await q.insert(user).values({
-      id: otherId,
+    const {
+      userId: otherId,
+      party: otherParty,
+      mailboxId: otherMailbox,
+    } = await seedSecondaryMemberAndMailbox({
       name: "Synthetic Concurrent Member",
       email: "concurrent-member@example.test",
+      mailboxId: "box-lock-other",
     });
-    const otherParty = await insertWithShortcode(ctx.db, "ledgerParty", {
-      name: "Synthetic Concurrent Member",
-      kind: "member",
-      userId: otherId,
-    });
-    const otherMailbox = "box-lock-other";
-    await q.insert(account).values({
-      id: crypto.randomUUID(),
-      accountId: otherMailbox,
-      providerId: "google",
-      userId: otherId,
-      updatedAt: new Date(),
-    });
-    await setMailImport(ctx.db, { mailboxId: otherMailbox, enabled: true });
 
     const seller = await createRepoEntity(ctx, "vendor", {
       name: "Synthetic Lockout Outfitters",
@@ -2714,26 +2647,15 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
     // Case 2: No eligible sibling + outer idempotent transaction rolls back after
     // the refusal — the question's dismissal MUST be durably persisted on an
     // independent pooled connection so it survives the rollback.
-    const soloUserId = userId.parse(crypto.randomUUID());
-    await getDb(ctx.db).insert(user).values({
-      id: soloUserId,
+    const {
+      userId: soloUserId,
+      party: soloParty,
+      mailboxId: soloMailbox,
+    } = await seedSecondaryMemberAndMailbox({
       name: "Synthetic Race Solo Member",
       email: "race-solo-member@example.test",
+      mailboxId: "box-race-solo",
     });
-    const soloParty = await insertWithShortcode(ctx.db, "ledgerParty", {
-      name: "Synthetic Race Solo Member",
-      kind: "member",
-      userId: soloUserId,
-    });
-    const soloMailbox = "box-race-solo";
-    await getDb(ctx.db).insert(account).values({
-      id: crypto.randomUUID(),
-      accountId: soloMailbox,
-      providerId: "google",
-      userId: soloUserId,
-      updatedAt: new Date(),
-    });
-    await setMailImport(ctx.db, { mailboxId: soloMailbox, enabled: true });
     const sellerSolo = await createRepoEntity(ctx, "vendor", {
       name: "Synthetic Solo Race Shop",
       orderEmailSenders: [],

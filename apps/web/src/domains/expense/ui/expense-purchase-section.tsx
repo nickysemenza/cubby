@@ -38,27 +38,14 @@ const NO_OTHER_EXPENSES: ExpenseOut[] = [];
 
 const helper = createCubbyColumnHelper<ExpenseOut>();
 
-type ChargeContextQuery = ReturnType<
-  typeof expenseOperations.chargeContext.queryOptions
->;
-
-interface ExpensePurchaseOperations {
-  chargeContext: (expenseId: ExpenseOut["id"]) => ChargeContextQuery;
-}
-
 interface ExpensePurchaseSectionProps {
   expense: ExpenseOut;
-  operations?: ExpensePurchaseOperations;
   /**
    * The purchase total line ("3 expenses · $50.00 · 1 without a cost"), as the section read
    * words it. Summed on the server so every client reconciles to the same figure.
    */
   summaryLine?: string | null;
 }
-
-const productionOperations: ExpensePurchaseOperations = {
-  chargeContext: expenseOperations.chargeContext.queryOptions,
-};
 
 /**
  * "In the same purchase": who bought it, the line this one cancels, and the
@@ -71,13 +58,12 @@ const productionOperations: ExpensePurchaseOperations = {
  */
 export const ExpensePurchaseSection: FC<ExpensePurchaseSectionProps> = ({
   expense,
-  operations = productionOperations,
   summaryLine = null,
 }) => {
   const effectiveExpensePurchaseId = fieldValueOf(expense.fields.purchaseId);
 
   const { data, isPending, isError, error, refetch } = useQuery({
-    ...operations.chargeContext(expense.id),
+    ...expenseOperations.chargeContext.queryOptions(expense.id),
     enabled: effectiveExpensePurchaseId != null,
   });
   const others = data?.siblings ?? NO_OTHER_EXPENSES;

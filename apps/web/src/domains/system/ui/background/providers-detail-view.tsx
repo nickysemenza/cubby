@@ -4,11 +4,12 @@ import type { ProviderGateState } from "@cubby/schemas/provider-gate";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import type { ComponentProps, ReactNode } from "react";
+import { useState, type ComponentProps, type ReactNode } from "react";
 
 import { useMemberScope } from "~/domains/ledger-party/ui/member-scope";
 import { CalendarFeedInspectorCard } from "~/domains/system/ui/developer-diagnostics";
 import { FreshnessStrip, wakeTime } from "~/domains/system/ui/freshness-strip";
+import { resolveQuietHoursState } from "~/domains/system/ui/quiet-hours-state";
 import { CoverageCalendar } from "~/domains/system/ui/sources/coverage-calendar";
 import { GoogleCalendarSyncPanel } from "~/domains/system/ui/sources/google-calendar-sync";
 import { AttachmentSearch } from "~/domains/system/ui/sources/intake-ledgers";
@@ -325,10 +326,16 @@ export function ProvidersDetailView({
   provider: ProviderDetailId;
   onProviderChange: (next: ProviderDetailId) => void;
 }) {
+  const [mountedAt] = useState(Date.now);
+  const now = useDisplayNow() ?? mountedAt;
   const scope = useMemberScope();
   const { read, refresh } = useSourcesSnapshot();
   const overview = read.data;
   const data = overview?.data ?? null;
+  const { quietHoursActive, effectiveQuietHoursUntil } = resolveQuietHoursState(
+    overview?.meta,
+    now,
+  );
 
   const panels = data
     ? ({
@@ -363,8 +370,10 @@ export function ProvidersDetailView({
         attachments: () => (
           <AttachmentSearch attachments={data.attachmentSearch} />
         ),
-        calendar_feed: () => <CalendarFeedInspectorCard />,
-      } satisfies Record<ProviderDetailId, () => ReactNode>)
+      } satisfies Record<
+        Exclude<ProviderDetailId, "calendar_feed">,
+        () => ReactNode
+      >)
     : null;
 
   return (
@@ -378,7 +387,11 @@ export function ProvidersDetailView({
         </Stack>
       ) : (
         <FreshnessStrip
-          meta={overview.meta}
+          meta={{
+            ...overview.meta,
+            quietHoursActive,
+            quietHoursUntil: effectiveQuietHoursUntil,
+          }}
           refreshing={refresh.isPending}
           onRefresh={() => refresh.mutate()}
         />
@@ -391,11 +404,9 @@ export function ProvidersDetailView({
       {overview && data ? (
         <ProviderGatesSection
           providerGates={data.providerGates}
-          quietHoursActive={
-            overview.meta.nightMode || overview.meta.quietHoursActive
-          }
+          quietHoursActive={quietHoursActive}
           onClearedGate={() => {
-            if (!overview.meta.nightMode && !overview.meta.quietHoursActive) {
+            if (!quietHoursActive) {
               refresh.mutate();
             }
           }}

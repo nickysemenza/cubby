@@ -57,6 +57,7 @@ import { Separator } from "~/ui/primitives/separator";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 
 import {
+  buildGraphAdjacency,
   buildGroupAssignments,
   CARD_HEIGHT,
   CARD_WIDTH,
@@ -306,7 +307,7 @@ const DependencyRecordNode = memo(function DependencyRecordNode({
   selected,
 }: NodeProps<DependencyRecordFlowNode>) {
   const ctx = useContext(DependencyCanvasContext);
-  const zoomTier = useZoomTier();
+  const zoomTier = useViewportStore(selectZoomTier);
   const { node, inCycle, isFocus, accent } = data;
 
   const isHovered = ctx.hoveredNodeId === node.id;
@@ -632,10 +633,6 @@ const DEPENDENCY_EDGE_TYPES = {
   dependency: DependencyEdgeComponent,
 };
 
-function useZoomTier(): ZoomTier {
-  return useViewportStore(selectZoomTier);
-}
-
 const LAYOUT_MODES: ReadonlyArray<{
   mode: LayoutMode;
   label: string;
@@ -924,25 +921,16 @@ export function DependencyGraphCanvas({
   }, [baseLayout.groupFrames, activeOverrides, groups, effectivePositions]);
 
   const { adjacency, edgesByNode, edgeById } = useMemo(() => {
-    const adj = new Map<string, Set<string>>();
+    const adj = buildGraphAdjacency({
+      nodes: graph.nodes,
+      edges: graph.edges,
+    });
     const byNode = new Map<string, string[]>();
     const byId = new Map<string, GraphEdge>();
 
     for (const edge of graph.edges) {
       const id = graphEdgeIdentity(edge);
       byId.set(id, edge);
-      let sAdj = adj.get(edge.source);
-      if (!sAdj) {
-        sAdj = new Set();
-        adj.set(edge.source, sAdj);
-      }
-      sAdj.add(edge.target);
-      let tAdj = adj.get(edge.target);
-      if (!tAdj) {
-        tAdj = new Set();
-        adj.set(edge.target, tAdj);
-      }
-      tAdj.add(edge.source);
 
       const sList = byNode.get(edge.source);
       if (sList) sList.push(id);
@@ -953,7 +941,7 @@ export function DependencyGraphCanvas({
       else byNode.set(edge.target, [id]);
     }
     return { adjacency: adj, edgesByNode: byNode, edgeById: byId };
-  }, [graph.edges]);
+  }, [graph.edges, graph.nodes]);
 
   const handleToggleGroupCollapse = useCallback(
     (groupId: string) => {

@@ -11,9 +11,6 @@ export function parseUsdaFoodRef(input: string): number | null {
   // Bare id — require 3+ digits so we don't hijack short numeric searches.
   if (/^\d{3,}$/.test(s)) return Number(s);
 
-  // Only treat it as a reference if it actually looks like a USDA food URL,
-  // then pull the id segment out of the known path shapes.
-  if (!/foods|food-details|fdc/i.test(s)) return null;
   const match = s.match(/(?:foods|food-details)\/(\d{3,})/i);
   return match ? Number(match[1]) : null;
 }

@@ -62,7 +62,7 @@ import {
   formatMeasuredPriceLabel,
 } from "~/lib/unit-price-format";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { unwrapDb } from "~/server/db/helpers/core";
+import { isTransaction, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { product } from "~/server/db/schema";
@@ -536,7 +536,7 @@ export const loadMeasuredPrices = async (
 
   for (const [id, total] of paidTotals) {
     const rate = total.costMinor / 100 / total.massLb;
-    if (total.costMinor > 0 && total.massLb > 0 && Number.isFinite(rate)) {
+    if (Number.isFinite(rate)) {
       result.get(id)?.push({
         price: rate,
         amount: { value: 1, unit: "lb" },
@@ -916,18 +916,34 @@ export const loadAveragePrices = async (
   );
 };
 
+const runPricingQueries = async <
+  const T extends readonly (() => Promise<unknown>)[],
+>(
+  db: Database | DrizzleTransaction,
+  tasks: T,
+): Promise<{ [K in keyof T]: Awaited<ReturnType<T[K]>> }> => {
+  if (isTransaction(unwrapDb(db))) {
+    const out: unknown[] = [];
+    for (const run of tasks) out.push(await run());
+    return out as { [K in keyof T]: Awaited<ReturnType<T[K]>> };
+  }
+  return Promise.all(tasks.map((run) => run())) as Promise<{
+    [K in keyof T]: Awaited<ReturnType<T[K]>>;
+  }>;
+};
+
 /** Capture the same authoritative aggregate used to select the scalar price. */
 export const loadProductPriceFacts = async (
   db: Database | DrizzleTransaction,
   products: ReadonlyArray<{ id: ProductId }>,
 ): Promise<ReadonlyMap<ProductId, z.output<typeof productPriceFacts>>> => {
   const ids = products.map((row) => row.id);
-  const [aggregates, saved] = await Promise.all([
-    loadPricingAggregates(db, ids, {}),
-    loadSavedPrices(db, ids),
+  const [aggregates, saved, measured, average] = await runPricingQueries(db, [
+    () => loadPricingAggregates(db, ids, {}),
+    () => loadSavedPrices(db, ids),
+    () => loadMeasuredPrices(db, ids),
+    () => loadAveragePrices(db, ids),
   ]);
-  const measured = await loadMeasuredPrices(db, ids);
-  const average = await loadAveragePrices(db, ids);
   return new Map(
     products.map((row) => {
       const { derivedPrice, ...aggregate } = aggregates.get(row.id) ?? {
@@ -985,13 +1001,14 @@ export const loadProductPricing = async (
   if (ids.length === 0) return new Map();
 
   const [aggregateById, savedById, measuredById, averageById, charges] =
-    await Promise.all([
-      loadPricingAggregates(db, ids, options),
-      loadSavedPrices(db, ids),
-      loadMeasuredPrices(db, ids),
-      loadAveragePrices(db, ids, options),
-      unwrapDb(db).execute(
-        sql`
+    await runPricingQueries(db, [
+      () => loadPricingAggregates(db, ids, options),
+      () => loadSavedPrices(db, ids),
+      () => loadMeasuredPrices(db, ids),
+      () => loadAveragePrices(db, ids, options),
+      () =>
+        unwrapDb(db).execute(
+          sql`
       SELECT p."id" AS "productId",
         (avg(e."costMinor") FILTER (WHERE e."costMinor" > 0) / 100)::double precision AS average,
         count(*) FILTER (WHERE e."costMinor" > 0)::int AS count,
@@ -1004,8 +1021,8 @@ export const loadProductPricing = async (
         AND ${sql.raw(serviceProductSqlText('p."id"'))}
       GROUP BY p."id"
     `,
-        "objects",
-      ),
+          "objects",
+        ),
     ]);
   const chargeRows = z
     .array(
@@ -1183,17 +1200,28 @@ export function storedEffectivePrice(
   });
 }
 
+function storedDerivedPriceRead(
+  stored: ReadonlyMap<string, ReadonlyMap<string, StoredDerivedRead>>,
+  row: Pick<typeof product.$inferSelect, "id"> & { service: boolean },
+): StoredDerivedRead | null {
+  if (row.service) return null;
+  const read = stored.get(row.id)?.get("price");
+  if (
+    !read?.resultExists ||
+    !read.decision?.provenance ||
+    read.decision.provenance.kind === "own"
+  ) {
+    return null;
+  }
+  return read;
+}
+
 export function storedProductPrice(
   stored: ReadonlyMap<string, ReadonlyMap<string, StoredDerivedRead>>,
   row: Pick<typeof product.$inferSelect, "id"> & { service: boolean },
 ): number | null {
-  if (row.service) return null;
-  const read = stored.get(row.id)?.get("price");
-  return read?.resultExists &&
-    read.decision?.provenance &&
-    read.decision.provenance.kind !== "own"
-    ? z.number().nullable().parse(read.value)
-    : null;
+  const read = storedDerivedPriceRead(stored, row);
+  return read ? z.number().nullable().parse(read.value) : null;
 }
 
 const storedPriceEvidenceMeasured = z.object({
@@ -1209,15 +1237,8 @@ export function storedProductMeasuredPrices(
   stored: ReadonlyMap<string, ReadonlyMap<string, StoredDerivedRead>>,
   row: Pick<typeof product.$inferSelect, "id"> & { service: boolean },
 ): ProductMeasuredPrice[] {
-  if (row.service) return [];
-  const read = stored.get(row.id)?.get("price");
-  if (
-    !read?.resultExists ||
-    !read.decision?.provenance ||
-    read.decision.provenance.kind === "own"
-  ) {
-    return [];
-  }
+  const read = storedDerivedPriceRead(stored, row);
+  if (!read) return [];
   const parsed = storedPriceEvidenceMeasured.safeParse(read.evidence);
   return parsed.success ? (parsed.data.measuredPrices ?? []) : [];
 }
@@ -1236,14 +1257,8 @@ export function storedProductAveragePrices(
   row: Pick<typeof product.$inferSelect, "id"> & { service: boolean },
 ): ProductAveragePrice[] | undefined {
   if (row.service) return [];
-  const read = stored.get(row.id)?.get("price");
-  if (
-    !read?.resultExists ||
-    !read.decision?.provenance ||
-    read.decision.provenance.kind === "own"
-  ) {
-    return undefined;
-  }
+  const read = storedDerivedPriceRead(stored, row);
+  if (!read) return undefined;
   const parsed = storedPriceEvidenceAverage.safeParse(read.evidence);
   if (!parsed.success || parsed.data.averagePrices == null) return undefined;
   return parsed.data.averagePrices;

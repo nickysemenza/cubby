@@ -9,7 +9,10 @@ import { withFieldEnvelopes } from "@cubby/schemas/field-envelope";
 import {
   parseEntityId,
   parseShortcodeFor,
+  type EmailId,
   type EntityId,
+  type ShipmentId,
+  type UserId,
 } from "@cubby/schemas/identifiers";
 import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
 import { runTargetOutcomeReceipt } from "@cubby/schemas/run-fields";
@@ -25,6 +28,7 @@ import {
   findOrCreateVendor,
   readVendorById,
 } from "~/domains/vendor/server/repo/vendor";
+import type { DrizzleClient } from "~/server/db";
 import { browserOrderLocator } from "~/server/db/browser-companion-schema";
 import { unwrapDb } from "~/server/db/helpers/core";
 import {
@@ -67,6 +71,69 @@ import { scoreBandSql, scoreSql, statusSql } from "./sql";
 import { qualityDirtyExistsSql } from "./stored";
 
 describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", () => {
+  async function insertShipmentEmailEvidence(args: {
+    db: DrizzleClient;
+    actorUserId: UserId;
+    emailRow: { id: EmailId; shortcode: string };
+    checksum: string;
+    shipmentId: ShipmentId;
+    packageKey: string;
+    occurrenceKey: string;
+    fingerprint: string;
+    firstSeenAt: Date;
+    lastSeenAt: Date;
+    eventKind: "in_transit" | "delivered";
+    eventDate: string;
+  }) {
+    const sourceKey = `email:${args.emailRow.id}`;
+    const [capture] = await args.db
+      .insert(shipmentSourceCapture)
+      .values({
+        sourceKey,
+        checksum: args.checksum,
+        emailId: args.emailRow.id,
+        actorUserId: args.actorUserId,
+        source: {
+          kind: "email",
+          emailId: parseShortcodeFor("email", args.emailRow.shortcode),
+          checksum: args.checksum,
+        },
+      })
+      .returning();
+    const [pkg] = await args.db
+      .insert(shipmentSourcePackage)
+      .values({
+        sourceKey,
+        packageKey: args.packageKey,
+        shipmentId: args.shipmentId,
+      })
+      .returning();
+    const [obs] = await args.db
+      .insert(shipmentObservation)
+      .values({
+        shipmentId: args.shipmentId,
+        sourceCaptureId: capture!.id,
+        sourceKey,
+        sourcePackageId: pkg!.id,
+        occurrenceKey: args.occurrenceKey,
+        fingerprint: args.fingerprint,
+        firstSeenAt: args.firstSeenAt,
+        lastSeenAt: args.lastSeenAt,
+        event: {
+          sourceEventKey: null,
+          kind: args.eventKind,
+          time: { kind: "date", value: args.eventDate },
+          timeBasis: "stated_event",
+          rawStatus: args.eventKind,
+          location: null,
+          carrierId: null,
+          carrierName: null,
+          trackingNumber: null,
+        },
+      })
+      .returning();
+    return { capture: capture!, pkg: pkg!, obs: obs! };
+  }
   const ctx = withTestDb();
 
   async function seedMemberParty() {
@@ -721,63 +788,55 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
       z.object({ id: z.string(), dataQuality }),
       { dataQuality: null },
     );
-    const jobEnvelope = publicFieldEnvelopeRow(
-      envelopeSchema,
-      "imageJob",
-      { id: pendingJob.shortcode, dataQuality: storedJob },
-      {
-        raw: {},
-        stored: new Map([
-          [
-            "dataQuality",
-            {
-              resultExists: true,
-              stale: false,
-              computedAt: "2026-12-01T00:00:00Z",
-              value: {
-                rulesVersion: oldJobVersion,
-                checks: {
-                  image_job_failed: "pass",
-                  image_job_unexplained_skip: "pass",
+    const makeEnvelope = (
+      entity: "imageJob" | "run",
+      shortcode: string,
+      dataQualityValue: unknown,
+      rulesVersion: number,
+      checks: Record<string, string>,
+    ) =>
+      publicFieldEnvelopeRow(
+        envelopeSchema,
+        entity,
+        { id: shortcode, dataQuality: dataQualityValue },
+        {
+          raw: {},
+          stored: new Map([
+            [
+              "dataQuality",
+              {
+                resultExists: true,
+                stale: false,
+                computedAt: "2026-12-01T00:00:00Z",
+                value: { rulesVersion, checks },
+                decision: {
+                  outcome: { kind: "value", value: {} },
+                  provenance: { kind: "computed" },
                 },
               },
-              decision: {
-                outcome: { kind: "value", value: {} },
-                provenance: { kind: "computed" },
-              },
-            },
-          ],
-        ]),
+            ],
+          ]),
+        },
+      );
+    const jobEnvelope = makeEnvelope(
+      "imageJob",
+      pendingJob.shortcode,
+      storedJob,
+      oldJobVersion,
+      {
+        image_job_failed: "pass",
+        image_job_unexplained_skip: "pass",
       },
     );
-    const runEnvelope = publicFieldEnvelopeRow(
-      envelopeSchema,
+    const runEnvelope = makeEnvelope(
       "run",
-      { id: oldRunRow.shortcode, dataQuality: storedRun },
+      oldRunRow.shortcode,
+      storedRun,
+      oldRunVersion,
       {
-        raw: {},
-        stored: new Map([
-          [
-            "dataQuality",
-            {
-              resultExists: true,
-              stale: false,
-              computedAt: "2026-12-01T00:00:00Z",
-              value: {
-                rulesVersion: oldRunVersion,
-                checks: {
-                  run_attribution: "pass",
-                  run_timeline: "pass",
-                  run_target_outcomes: "pass",
-                },
-              },
-              decision: {
-                outcome: { kind: "value", value: {} },
-                provenance: { kind: "computed" },
-              },
-            },
-          ],
-        ]),
+        run_attribution: "pass",
+        run_timeline: "pass",
+        run_target_outcomes: "pass",
       },
     );
     expect(jobEnvelope.fields.dataQuality.result).toMatchObject({
@@ -979,7 +1038,7 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
       }),
     );
     // Restore Expense, then mutate the original Purchase's orderId while expenses
-    // still match -> must fail verification (Blocker #3a).
+    // still match -> must fail verification.
     await db
       .update(expense)
       .set({ cost: 4000n })
@@ -1111,7 +1170,7 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
     );
 
     // 1c. mail_import linked shipment: requires live mail/Shipment relationship,
-    // not merely that the Shipment row still exists (Blocker #3b).
+    // not merely that the Shipment row still exists.
     const shipMailChecksum = "8".repeat(64);
     const [shipOrderMail] = await db
       .insert(orderMail)
@@ -1145,55 +1204,24 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
       purpose: "incoming",
       purchaseAssociationReviewed: true,
     });
-    const [shipCapture] = await db
-      .insert(shipmentSourceCapture)
-      .values({
-        sourceKey: `email:${shipMailRow.id}`,
-        checksum: shipMailChecksum,
-        emailId: shipMailRow.id,
+    const { capture: shipCapture, obs: shipObs } =
+      await insertShipmentEmailEvidence({
+        db,
         actorUserId: ctx.actor.userId,
-        source: {
-          kind: "email",
-          emailId: parseShortcodeFor("email", shipMailRow.shortcode),
-          checksum: shipMailChecksum,
-        },
-      })
-      .returning();
-    const [shipPkg] = await db
-      .insert(shipmentSourcePackage)
-      .values({
-        sourceKey: `email:${shipMailRow.id}`,
+        emailRow: shipMailRow,
+        checksum: shipMailChecksum,
+        shipmentId: linkedShipRow.id,
         packageKey: `pkg-${linkedShipRow.id}`,
-        shipmentId: linkedShipRow.id,
-      })
-      .returning();
-    const [shipObs] = await db
-      .insert(shipmentObservation)
-      .values({
-        shipmentId: linkedShipRow.id,
-        sourceCaptureId: shipCapture!.id,
-        sourceKey: `email:${shipMailRow.id}`,
-        sourcePackageId: shipPkg!.id,
         occurrenceKey: "occ-linked-ship-1",
         fingerprint: `fp-${linkedShipRow.id}-1`,
         firstSeenAt: started,
         lastSeenAt: now,
-        event: {
-          sourceEventKey: null,
-          kind: "in_transit",
-          time: { kind: "date", value: "2026-12-03" },
-          timeBasis: "stated_event",
-          rawStatus: "in_transit",
-          location: null,
-          carrierId: null,
-          carrierName: null,
-          trackingNumber: null,
-        },
-      })
-      .returning();
+        eventKind: "in_transit",
+        eventDate: "2026-12-03",
+      });
     await db.insert(shipmentObservationCapture).values({
-      observationId: shipObs!.id,
-      captureId: shipCapture!.id,
+      observationId: shipObs.id,
+      captureId: shipCapture.id,
       firstSeenAt: started,
       lastSeenAt: now,
     });
@@ -1246,7 +1274,7 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
     await db
       .update(shipmentSourceCapture)
       .set({ emailId: null })
-      .where(eq(shipmentSourceCapture.id, shipCapture!.id));
+      .where(eq(shipmentSourceCapture.id, shipCapture.id));
     expect(await readParity("run", shipMailRunId)).toEqual(
       parityOf({
         score: null,
@@ -1256,7 +1284,7 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
       }),
     );
 
-    // 2. file_import: commit_purchase_import verifies exact imported lines/costs/orderId + SourceOrderObservation (Blocker #4a).
+    // 2. file_import: commit_purchase_import verifies exact imported lines/costs/orderId + SourceOrderObservation.
     const fileRunId = await makeCompletedRun("file_import");
     const filePurchase = await makePurchase("SYN-FILE-1");
     const filePurchaseId = parseEntityId("purchase", filePurchase.entityId);
@@ -1510,7 +1538,7 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
         blankReason: null,
       }),
     );
-    // Changing locator verifiedAt to another non-null timestamp must NOT keep 100 (Blocker #4c).
+    // Changing locator verifiedAt to another non-null timestamp must NOT keep 100.
     await db
       .update(browserOrderLocator)
       .set({ verifiedAt: new Date("2026-12-11T00:00:00Z") })
@@ -1594,7 +1622,7 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
       }),
     );
 
-    // 3d. purchase_repair save_product_cover: verifies attached Image purpose still matches (Blocker #4b).
+    // 3d. purchase_repair save_product_cover: verifies attached Image purpose still matches.
     const coverRunId = await makeCompletedRun("purchase_repair");
     const coverPurchase = await makePurchase("SYN-COVER-1");
     const coverProduct = await createProductFixture(
@@ -2187,7 +2215,7 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
     ]);
 
     // Also create a completed mail_import Run linked to a Shipment so we prove
-    // Shipment mutation invalidates ONLY that Run (Blocker #2b).
+    // Shipment mutation invalidates ONLY that Run.
     const shipChecksum = "5".repeat(64);
     const [shipOm] = await db
       .insert(orderMail)
@@ -2209,48 +2237,19 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
       purpose: "incoming",
       purchaseAssociationReviewed: true,
     });
-    const [shipCap] = await db
-      .insert(shipmentSourceCapture)
-      .values({
-        sourceKey: `email:${shipMail.id}`,
-        checksum: shipChecksum,
-        emailId: shipMail.id,
-        actorUserId: ctx.actor.userId,
-        source: {
-          kind: "email",
-          emailId: parseShortcodeFor("email", shipMail.shortcode),
-          checksum: shipChecksum,
-        },
-      })
-      .returning();
-    const [shipPkg] = await db
-      .insert(shipmentSourcePackage)
-      .values({
-        sourceKey: `email:${shipMail.id}`,
-        packageKey: `pkg-inv-${shipRow.id}`,
-        shipmentId: shipRow.id,
-      })
-      .returning();
-    await db.insert(shipmentObservation).values({
+    await insertShipmentEmailEvidence({
+      db,
+      actorUserId: ctx.actor.userId,
+      emailRow: shipMail,
+      checksum: shipChecksum,
       shipmentId: shipRow.id,
-      sourceCaptureId: shipCap!.id,
-      sourceKey: `email:${shipMail.id}`,
-      sourcePackageId: shipPkg!.id,
+      packageKey: `pkg-inv-${shipRow.id}`,
       occurrenceKey: "occ-inv-1",
       fingerprint: `fp-inv-${shipRow.id}`,
       firstSeenAt: started,
       lastSeenAt: ended,
-      event: {
-        sourceEventKey: null,
-        kind: "delivered",
-        time: { kind: "date", value: "2026-12-05" },
-        timeBasis: "stated_event",
-        rawStatus: "delivered",
-        location: null,
-        carrierId: null,
-        carrierName: null,
-        trackingNumber: null,
-      },
+      eventKind: "delivered",
+      eventDate: "2026-12-05",
     });
     const shipRunId = await ensureRun(ctx.db, ctx.actor, {
       purpose: "mail_import",
@@ -2396,7 +2395,7 @@ describe("checklist 100/100 rules: TS, SQL, and live DB verification parity", ()
     ).toMatchObject({ score: 100, status: "complete" });
 
     // Soft-deleting the linked Shipment invalidates ONLY the Shipment's Run,
-    // not the unrelated completed Run (Blocker #2b).
+    // not the unrelated completed Run.
     await db.execute(sql`DELETE FROM "DerivedDirtyTarget"`);
     await db
       .update(shipment)

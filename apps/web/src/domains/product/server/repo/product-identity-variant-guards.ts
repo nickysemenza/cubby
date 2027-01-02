@@ -92,12 +92,13 @@ const CONTINUOUS_UNITS: readonly ContinuousUnit[] = [
   },
 ];
 
-const CONTINUOUS_UNIT_PATTERN = CONTINUOUS_UNITS.map(
+export const CONTINUOUS_UNIT_PATTERN = CONTINUOUS_UNITS.map(
   (unit) => `(?:${unit.pattern})`,
 ).join("|");
 
 /** Generic pack-count nouns compare with each other. */
-const PACK_COUNT_NOUNS = String.raw`ct|cnt|count|pk|packs?|pcs?|pieces?`;
+export const PACK_COUNT_NOUNS = String.raw`ct|cnt|count|pk|packs?|pcs?|pieces?`;
+export const PACK_OF_NOUNS = String.raw`pack|box|case|set|bag|carton|bundle`;
 
 /** Container nouns are compared only against the same noun (`6 rolls` vs `120 sheets` never conflict). */
 const CONTAINER_COUNT_NOUNS: Readonly<Record<string, string>> = {
@@ -143,7 +144,7 @@ const CONTAINER_COUNT_NOUNS: Readonly<Record<string, string>> = {
   servings: "serving",
 };
 
-const CONTAINER_NOUN_PATTERN = Object.keys(CONTAINER_COUNT_NOUNS)
+export const CONTAINER_NOUN_PATTERN = Object.keys(CONTAINER_COUNT_NOUNS)
   .sort((left, right) => right.length - left.length)
   .join("|");
 
@@ -156,7 +157,7 @@ const TRAILING_MULTIPACK_RE = new RegExp(
   "gi",
 );
 const PACK_OF_RE = new RegExp(
-  String.raw`\b(?:pack|box|case|set|bag|carton|bundle)\s+of\s+(${INTEGER})${UNIT_END}`,
+  String.raw`\b(?:${PACK_OF_NOUNS})\s+of\s+(${INTEGER})${UNIT_END}`,
   "gi",
 );
 const CONTINUOUS_RE = new RegExp(
@@ -189,8 +190,8 @@ function resolveContinuousUnit(rawUnit: string): ContinuousUnit | null {
   );
 }
 
-const LENGTH_UNIT =
-  /^(?:[cm]?m|(?:centi|milli)?met(?:er|re)s?|in|inch(?:es)?|ft|foot|feet|yds?|yards?)$/u;
+export const LENGTH_UNIT_PATTERN = String.raw`mm|cm|yds?|ft|in|m|millimet(?:er|re)s?|centimet(?:er|re)s?|met(?:er|re)s?|inch(?:es)?|foot|feet|yards?`;
+const LENGTH_UNIT = new RegExp(`^(?:${LENGTH_UNIT_PATTERN})$`, "u");
 /** Whether a unit is a weight, a volume or a length, and no count of things. */
 export function isMeasureUnit(unit: string): boolean {
   const name = unit.trim().toLowerCase().replace(/\.$/u, "");

@@ -304,6 +304,50 @@ describe("buildDuplicateListLayout (nesting by cause)", () => {
     expect(layout.listedSections[0]!.rows[0]!.depth).toBe(0);
     expect(layout.listedSections[0]!.rows[0]!.orphanCause).toEqual(cause);
   });
+
+  it("keeps cyclic cause chains visible in rendered sections instead of dropping them", () => {
+    const rowAId = makeId(30);
+    const rowBId = makeId(31);
+    const rowA = makeStoreRow(rowAId, "VEN-2A3B", "VEN-4C5D", {
+      cause: {
+        entity: "vendor",
+        questionId: rowBId,
+        pairKey: "VEN-6E7F|VEN-8G9H",
+        memberRefs: [
+          { entity: "vendor", id: "VEN-6E7F", label: "South Cafe" },
+          { entity: "vendor", id: "VEN-8G9H", label: "South Cafe LLC" },
+        ],
+      },
+    });
+    const rowB = makeStoreRow(rowBId, "VEN-6E7F", "VEN-8G9H", {
+      cause: {
+        entity: "vendor",
+        questionId: rowAId,
+        pairKey: "VEN-2A3B|VEN-4C5D",
+        memberRefs: [
+          { entity: "vendor", id: "VEN-2A3B", label: "North Bakery" },
+          { entity: "vendor", id: "VEN-4C5D", label: "The North Bakery LLC" },
+        ],
+      },
+    });
+
+    const layout = buildDuplicateListLayout([
+      {
+        entity: "vendor",
+        label: "Stores",
+        count: 2,
+        isMergeAvailable: false,
+        rows: [rowA, rowB],
+        possibleRows: [],
+      },
+    ]);
+
+    expect(layout.listedCount).toBe(2);
+    expect(layout.listedSections).toHaveLength(1);
+    expect(layout.listedSections[0]!.rows.map((entry) => entry.row.id)).toEqual(
+      [rowBId, rowAId],
+    );
+  });
 });
 
 describe("presentRowFact", () => {

@@ -414,6 +414,75 @@ describe("evaluatePlotFormula window totals (#3 & #4)", () => {
     expect(out.total).toBeCloseTo(2.0, 5);
   });
 
+  it("refuses ratio_of_sums window total when a percentile series is mixed with count or avg", () => {
+    const p90 = makeSeries({
+      requestId: "p90",
+      metric: "shipment.transit_p90_hours",
+      label: "Transit p90",
+      unit: "hours",
+      missingPolicy: "gap",
+      aggregation: "p90",
+      additive: false,
+      values: [60, 120],
+      total: 90,
+    });
+    const count = makeSeries({
+      requestId: "shipments",
+      metric: "shipment.count",
+      label: "Shipments",
+      unit: "count",
+      missingPolicy: "zero",
+      aggregation: "count",
+      additive: true,
+      values: [10, 20],
+      total: 30,
+    });
+    const avg = makeSeries({
+      requestId: "avgHours",
+      metric: "shipment.transit_avg_hours",
+      label: "Transit avg",
+      unit: "hours",
+      missingPolicy: "gap",
+      aggregation: "avg",
+      additive: false,
+      values: [30, 40],
+      total: 35,
+    });
+
+    for (const [id, den] of [
+      ["p90-per-shipment", count],
+      ["p90-over-avg", avg],
+    ] as const) {
+      const out = evaluatePlotFormula(
+        {
+          id,
+          label: id,
+          expression: {
+            nodes: [
+              { op: "ref", requestId: "p90" },
+              { op: "ref", requestId: den.requestId },
+              {
+                op: "ratio",
+                numerator: 0,
+                denominator: 1,
+                mode: "ratio_of_sums",
+                scale: "unit",
+              },
+            ],
+          },
+        },
+        { bucketCount: 2, granularity: "month", series: [p90, den] },
+      );
+      expect(out.total, `expected null total for ${id}`).toBeNull();
+      expect(
+        out.formula.warnings.some((w) =>
+          w.includes("mixes percentile and non-percentile"),
+        ),
+        `expected mixed-percentile warning for ${id}: ${out.formula.warnings.join("; ")}`,
+      ).toBe(true);
+    }
+  });
+
   it("supports linear scaling and shifting of percentile provider totals", () => {
     const p90 = makeSeries({
       requestId: "p90",

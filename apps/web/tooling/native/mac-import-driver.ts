@@ -170,13 +170,29 @@ export class MacImportDriver {
       output = failure.data.stdout;
       subprocessFailure = error;
     }
-    const envelope = z
+    const toSubprocessError = (failure: unknown): Error =>
+      failure instanceof Error
+        ? failure
+        : new Error("Native Mac helper subprocess failed", { cause: failure });
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(output);
+    } catch (parseError) {
+      if (subprocessFailure) throw toSubprocessError(subprocessFailure);
+      throw parseError;
+    }
+    const parsedEnvelope = z
       .object({
         ok: z.boolean(),
         data: z.unknown().optional(),
         error: z.unknown().optional(),
       })
-      .parse(JSON.parse(output));
+      .safeParse(parsedJson);
+    if (!parsedEnvelope.success) {
+      if (subprocessFailure) throw toSubprocessError(subprocessFailure);
+      throw parsedEnvelope.error;
+    }
+    const envelope = parsedEnvelope.data;
     if (!envelope.ok) {
       const diagnostic =
         JSON.stringify(envelope.error) ?? "missing helper error";
@@ -193,11 +209,7 @@ export class MacImportDriver {
       throw new Error(`Native Mac helper ${args[0]} failed: ${diagnostic}`);
     }
     if (subprocessFailure) {
-      throw subprocessFailure instanceof Error
-        ? subprocessFailure
-        : new Error("Native Mac helper subprocess failed", {
-            cause: subprocessFailure,
-          });
+      throw toSubprocessError(subprocessFailure);
     }
     return schema.parse(envelope.data);
   }

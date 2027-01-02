@@ -112,11 +112,14 @@ export async function loadSelectedDescriptionEvidence(
     );
     selected.set(shortcode, description);
   }
-  for (const correction of corrections)
-    selected.set(
-      correction.shortcode,
-      selectImageDescriptionEvidence([], correction, null),
-    );
+  for (const correction of corrections) {
+    if (!selected.has(correction.shortcode)) {
+      selected.set(
+        correction.shortcode,
+        selectImageDescriptionEvidence([], correction, null),
+      );
+    }
+  }
   return selected;
 }
 

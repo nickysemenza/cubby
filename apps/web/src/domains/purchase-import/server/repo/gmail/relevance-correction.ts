@@ -550,13 +550,17 @@ export async function withEmailRelevancePreparation<T>(
   try {
     result = await publish(prepared);
   } catch (error) {
+    let cleanupError: unknown;
     try {
       await discardPreparedEmailRelevanceCorrection(db, prepared);
     } catch (cleanup) {
+      cleanupError = cleanup;
+    }
+    if (cleanupError !== undefined) {
       throw new AggregateError(
-        [error, cleanup],
+        [error, cleanupError],
         "Email correction publication and cleanup failed",
-        { cause: cleanup },
+        { cause: error },
       );
     }
     throw error;

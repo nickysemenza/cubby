@@ -8,6 +8,7 @@ import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { imageUpload } from "~/integrations/tanstack-query/generated/domains/imageUpload.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
+import { revokeAndRemoveUploadDraft } from "~/lib/presigned-upload";
 import { FileDropField } from "~/ui/forms/file-drop-field";
 import { RemoveButton } from "~/ui/forms/remove-button";
 import { LinkIcon } from "~/ui/icons/link.gen";
@@ -20,7 +21,11 @@ import { Overlay } from "~/ui/surfaces/overlay";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { type UploadedImage, useImageUpload } from "./use-image-upload";
+import {
+  ALLOWED_IMAGE_TYPES_DESCRIPTION,
+  type UploadedImage,
+  useImageUpload,
+} from "./use-image-upload";
 
 /**
  * `/images` toolbar entry point: device file drop/picker/paste (multiple) +
@@ -88,6 +93,10 @@ export function UploadImageDialog({
     onSuccess: () => setUrl(""),
   });
 
+  const clearDraft = (id: string) => {
+    setDrafts((items) => revokeAndRemoveUploadDraft(items, id));
+  };
+
   const uploadDraft = async (draft: UploadDraft) => {
     if (removedDraftIdsRef.current.has(draft.id)) return;
     if (inFlightDraftIdsRef.current.has(draft.id)) return;
@@ -100,16 +109,15 @@ export function UploadImageDialog({
     try {
       const result = await uploadFile(draft.file, draft.uploadedImage);
       if (result.state === "complete") {
-        setDrafts((items) => {
-          const completed = items.find((item) => item.id === draft.id);
-          if (completed) URL.revokeObjectURL(completed.url);
-          return items.filter((item) => item.id !== draft.id);
-        });
+        clearDraft(draft.id);
         void invalidateOperationTags(queryClient, ripple.image);
         toast.success(`${result.image.filename} uploaded.`);
         return;
       }
-      if (result.state === "in-flight") return;
+      if (result.state === "in-flight") {
+        clearDraft(draft.id);
+        return;
+      }
       setDrafts((items) =>
         items.map((item) =>
           item.id === draft.id
@@ -142,11 +150,7 @@ export function UploadImageDialog({
     if (inFlightDraftIdsRef.current.has(id)) return;
     removedDraftIdsRef.current.add(id);
     setViewingDraftIndex(null);
-    setDrafts((items) => {
-      const draft = items.find((item) => item.id === id);
-      if (draft) URL.revokeObjectURL(draft.url);
-      return items.filter((item) => item.id !== id);
-    });
+    clearDraft(id);
   };
 
   const handleImportUrl = () => {
@@ -196,7 +200,7 @@ export function UploadImageDialog({
             <FileDropField
               accept="image/*"
               label="Choose images"
-              description="JPEG, PNG, GIF, WebP, or HEIC"
+              description={ALLOWED_IMAGE_TYPES_DESCRIPTION}
               mode="compact"
               multiple
               onFilesAdded={(files) => void handleFilesSelected(files)}

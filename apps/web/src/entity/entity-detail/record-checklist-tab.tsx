@@ -115,6 +115,140 @@ export function ChecklistTabShell({
   );
 }
 
+type ChecklistCheck = NonNullable<
+  NonNullable<
+    Awaited<ReturnType<typeof fieldExplanation.explain.queryOptions>["queryFn"]>
+  > extends never
+    ? never
+    : Parameters<typeof checkOrder>[0]
+>;
+
+function summarizeChecklistCounts(checks: readonly ChecklistCheck[]) {
+  const counts = { problem: 0, missing: 0, waiting: 0, passed: 0, exempt: 0 };
+  for (const check of checks) {
+    const order = checkOrder(check);
+    if (order === 0) {
+      if (check.kind === "defect") counts.problem += 1;
+      else counts.missing += 1;
+    } else if (order === 1) {
+      counts.waiting += 1;
+    } else if (order === 2) {
+      counts.passed += 1;
+    } else if (order === 3) {
+      counts.exempt += 1;
+    }
+  }
+  return counts;
+}
+
+function formatChecklistFooter(params: {
+  entity: Entity;
+  points: number;
+  earned: number;
+  effectiveScore: number | null;
+  blankReasonText: string | null;
+  breakdown?: {
+    scoreHalved?: boolean | null;
+    scoreCap?: number | null;
+    summary?: string | null;
+  } | null;
+}): string {
+  const { entity, points, earned, effectiveScore, blankReasonText, breakdown } =
+    params;
+  if (points > 0 && entity !== "run") {
+    const halved = breakdown?.scoreHalved
+      ? ", halved while an essential check is open"
+      : "";
+    const capped =
+      breakdown?.scoreCap === 99
+        ? ". Capped at 99 while a problem or exemption remains"
+        : "";
+    return `${earned} of ${points} points${halved}${capped}.`;
+  }
+  if (effectiveScore === 100) {
+    return entity === "run"
+      ? "100 of 100 · Every check passed and the saved result was verified."
+      : "100 of 100 · All applicable checks passed.";
+  }
+  const footerLead =
+    blankReasonText ??
+    (effectiveScore != null ? `${effectiveScore} of 100` : null);
+  if (!footerLead) return breakdown?.summary ?? "";
+  if (breakdown?.summary && breakdown.summary !== footerLead) {
+    return `${footerLead} · ${breakdown.summary}`;
+  }
+  return `${footerLead}.`;
+}
+
+function ChecklistRow({
+  check,
+  entity,
+  recordId,
+  quality,
+  assessment,
+  resolution,
+}: {
+  check: ChecklistCheck;
+  entity: Entity;
+  recordId: string;
+  quality?: DataQuality | null;
+  assessment: ReturnType<typeof useQualityAssessment>;
+  resolution: Parameters<typeof WhyValue>[0]["resolution"];
+}) {
+  const order = checkOrder(check);
+  const problem = order === 0 && check.kind === "defect";
+  const next = checkDetailText(check, quality);
+  const placed = assessment?.checks.find(
+    (candidate) => candidate.check === check.check,
+  );
+  const showDetail = order < 2 || check.exception;
+  const statusClassName = problem
+    ? "text-destructive"
+    : order === 0
+      ? "text-warning-ink"
+      : "text-muted-foreground";
+
+  return (
+    <li className="grid min-w-0 gap-1 py-2">
+      <div className="flex flex-wrap items-baseline gap-x-2">
+        {placed && assessment ? (
+          <QualityIssueLink
+            check={placed}
+            anchor={assessment.anchor(placed)}
+            className="font-medium text-foreground-strong hover:text-link hover:underline"
+          />
+        ) : (
+          <strong className="font-medium text-foreground-strong">
+            {check.label}
+          </strong>
+        )}
+        <span className={statusClassName}>
+          {problem ? "Problem" : status[order]}
+        </span>
+        <span className="text-muted-foreground tabular-nums">
+          {check.weightLabel} · {check.weight}{" "}
+          {check.weight === 1 ? "point" : "points"}
+        </span>
+        {showDetail ? (
+          <WhyValue
+            entity={entity}
+            id={recordId}
+            field="dataQuality"
+            label={check.label}
+            focusCheck={check.check}
+            resolution={resolution}
+          />
+        ) : null}
+      </div>
+      {showDetail && next ? (
+        <p className="text-muted-foreground">
+          <ShortcodeProse>{next}</ShortcodeProse>
+        </p>
+      ) : null}
+    </li>
+  );
+}
+
 export function RecordChecklistTab({
   entity,
   record,
@@ -160,40 +294,20 @@ export function RecordChecklistTab({
       ? recordScoreReason(entity, record, effectiveQuality)
       : null;
 
-  const problemCount = checks.filter(
-    (check) => checkOrder(check) === 0 && check.kind === "defect",
-  ).length;
-  const missingCount = checks.filter(
-    (check) => checkOrder(check) === 0 && check.kind !== "defect",
-  ).length;
-  const waitingCount = checks.filter((check) => checkOrder(check) === 1).length;
-  const passedCount = checks.filter((check) => checkOrder(check) === 2).length;
-  const exemptCount = checks.filter((check) => checkOrder(check) === 3).length;
-
-  const footerText =
-    points > 0 && entity !== "run"
-      ? `${earned} of ${points} points${breakdown?.scoreHalved ? ", halved while an essential check is open" : ""}${breakdown?.scoreCap === 99 ? ". Capped at 99 while a problem or exemption remains" : ""}.`
-      : effectiveScore === 100
-        ? entity === "run"
-          ? "100 of 100 · Every check passed and the saved result was verified."
-          : "100 of 100 · All applicable checks passed."
-        : breakdown?.summary && breakdown.summary !== blankReasonText
-          ? `${blankReasonText} · ${breakdown.summary}`
-          : `${blankReasonText}.`;
-
   return (
     <ChecklistTabShell
       score={effectiveScore}
       blankReasonText={blankReasonText}
-      counts={{
-        problem: problemCount,
-        missing: missingCount,
-        waiting: waitingCount,
-        passed: passedCount,
-        exempt: exemptCount,
-      }}
+      counts={summarizeChecklistCounts(checks)}
       hasChecks={checks.length > 0}
-      footer={footerText}
+      footer={formatChecklistFooter({
+        entity,
+        points,
+        earned,
+        effectiveScore,
+        blankReasonText,
+        breakdown,
+      })}
       afterFooter={
         checks.some((check) => check.state === "gap") ? (
           <Link
@@ -206,61 +320,17 @@ export function RecordChecklistTab({
         ) : null
       }
     >
-      {checks.map((check) => {
-        const order = checkOrder(check);
-        const problem = order === 0 && check.kind === "defect";
-        const next = checkDetailText(check, quality);
-        const placed = assessment?.checks.find(
-          (candidate) => candidate.check === check.check,
-        );
-        return (
-          <li key={check.check} className="grid min-w-0 gap-1 py-2">
-            <div className="flex flex-wrap items-baseline gap-x-2">
-              {placed && assessment ? (
-                <QualityIssueLink
-                  check={placed}
-                  anchor={assessment.anchor(placed)}
-                  className="font-medium text-foreground-strong hover:text-link hover:underline"
-                />
-              ) : (
-                <strong className="font-medium text-foreground-strong">
-                  {check.label}
-                </strong>
-              )}
-              <span
-                className={
-                  problem
-                    ? "text-destructive"
-                    : order === 0
-                      ? "text-warning-ink"
-                      : "text-muted-foreground"
-                }
-              >
-                {problem ? "Problem" : status[order]}
-              </span>
-              <span className="text-muted-foreground tabular-nums">
-                {check.weightLabel} · {check.weight}{" "}
-                {check.weight === 1 ? "point" : "points"}
-              </span>
-              {order < 2 || check.exception ? (
-                <WhyValue
-                  entity={entity}
-                  id={record.id}
-                  field="dataQuality"
-                  label={check.label}
-                  focusCheck={check.check}
-                  resolution={query.data.envelope}
-                />
-              ) : null}
-            </div>
-            {(order < 2 || check.exception) && next ? (
-              <p className="text-muted-foreground">
-                <ShortcodeProse>{next}</ShortcodeProse>
-              </p>
-            ) : null}
-          </li>
-        );
-      })}
+      {checks.map((check) => (
+        <ChecklistRow
+          key={check.check}
+          check={check}
+          entity={entity}
+          recordId={record.id}
+          quality={quality}
+          assessment={assessment}
+          resolution={query.data.envelope}
+        />
+      ))}
     </ChecklistTabShell>
   );
 }

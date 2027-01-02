@@ -18,7 +18,7 @@ struct DiaryMoveCopySheet: View {
         let attempt: Int
     }
 
-    private enum Diner: Hashable {
+    enum Diner: Hashable {
         case person(String)
         case both
     }
@@ -104,20 +104,38 @@ struct DiaryMoveCopySheet: View {
         }
     }
 
-    /// Edited drafts for the chosen diner(s), with amounts parsed from the fields.
-    private var resolvedDrafts: [DiaryLogDraft] {
-        let edited: [DiaryLogDraft] = drafts.compactMap { draft in
-            guard included.contains(draft.id) else { return nil }
+    /// Parses a strictly positive finite decimal, honoring the locale's decimal separator.
+    static func parsePositiveAmount(_ raw: String, locale: Locale = .current) -> Double? {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        let separator = locale.decimalSeparator ?? "."
+        let normalized = text.replacingOccurrences(of: separator, with: ".")
+        guard let value = Double(normalized), value.isFinite, value > 0 else { return nil }
+        return value
+    }
+
+    /// Resolves edited drafts for the chosen diner(s). Returns `nil` when no drafts are included
+    /// or any included draft with an editable amount has an invalid, zero, or negative entry.
+    static func resolveDrafts(
+        _ drafts: [DiaryLogDraft],
+        included: Set<String>,
+        amountTexts: [String: String],
+        diner: Diner,
+        people: [String],
+        locale: Locale = .current
+    ) -> [DiaryLogDraft]? {
+        var edited: [DiaryLogDraft] = []
+        for draft in drafts where included.contains(draft.id) {
             var next = draft
-            if let text = amountTexts[draft.id]?.trimmingCharacters(in: .whitespaces),
-                let value = Double(text), value.isFinite, value > 0
-            {
-                next.amount = DiaryAmount(value: value, unit: draft.amount?.unit ?? "serving")
-            } else if draft.amount != nil {
-                next.amount = nil
+            if let existing = draft.amount {
+                guard let text = amountTexts[draft.id],
+                    let value = parsePositiveAmount(text, locale: locale)
+                else { return nil }
+                next.amount = DiaryAmount(value: value, unit: existing.unit)
             }
-            return next
+            edited.append(next)
         }
+        guard !edited.isEmpty else { return nil }
         switch diner {
         case .person(let id):
             return edited.map { draft in
@@ -126,8 +144,15 @@ struct DiaryMoveCopySheet: View {
                 return copy
             }
         case .both:
-            return Self.draftsForBoth(edited, originals: drafts, people: model.people.map(\.id))
+            return Self.draftsForBoth(edited, originals: drafts, people: people)
         }
+    }
+
+    /// Edited drafts for the chosen diner(s), with amounts parsed from the fields.
+    private var resolvedDrafts: [DiaryLogDraft]? {
+        Self.resolveDrafts(
+            drafts, included: included, amountTexts: amountTexts, diner: diner,
+            people: model.people.map(\.id))
     }
 
     static func draftsForBoth(
@@ -157,7 +182,7 @@ struct DiaryMoveCopySheet: View {
                 || choices.contains(where: { $0.id == destinationID })
         else { return false }
         if isMove { return !entries.isEmpty && !isSaving && !moveNeedsVerification }
-        let ready = resolvedDrafts
+        guard let ready = resolvedDrafts else { return false }
         return !ready.isEmpty && ready.allSatisfy(\.isComplete) && !isSaving
     }
 
@@ -233,7 +258,7 @@ struct DiaryMoveCopySheet: View {
                         Text("\(index + 1). \(row.title)").tag(Optional(row.id))
                     }
                 }
-            } else if loadedDay != targetDay && errorMessage == nil {
+            } else if loadedDay != targetDay && destinationLoadError == nil {
                 ProgressView("Checking meals")
             }
             LabeledContent("Day") {
@@ -421,7 +446,7 @@ struct DiaryMoveCopySheet: View {
                     entries, to: targetDay, slot: targetSlot,
                     targetMealID: committedDestinationID ?? destinationID)
             } else {
-                let ready = resolvedDrafts
+                guard let ready = resolvedDrafts else { return }
                 var originalsByID = originals
                 // "Both" suffixes each draft ID with its person; scale from the source draft's amount.
                 for draft in ready where originalsByID[draft.id] == nil {

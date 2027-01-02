@@ -940,7 +940,10 @@ function ExpenseTable({
   const compact = useMediaQuery(COMPACT);
   const tableState = useTableState(TABLE_STATE);
   const { sorting, setSorting } = tableState;
-  const categoryWidth = Math.max(...rows.map((row) => choiceWidth(row, ask)));
+  const categoryWidth = Math.max(
+    ask === "confirm" ? 180 : 128,
+    ...rows.map((row) => choiceWidth(row, ask)),
+  );
   const columns = useMemo(() => reviewColumns(categoryWidth), [categoryWidth]);
   const { varying, shared } = useMemo(() => factsOf(rows), [rows]);
   const columnVisibility = useMemo(

@@ -1158,4 +1158,44 @@ describe("run.command", () => {
     expect(await mailRunLifecycle.targets(getDb(ctx.db), id)).toEqual([]);
     expect(await offered(id)).toEqual([]);
   });
+
+  it("refuses run.command without mutating when the Run is soft-deleted before acquiring the lock", async () => {
+    const people = await members();
+    const id = await mailRun(people);
+    const { shortcode } = await rowOf(id);
+    await set(id, { status: "needs_review", failureCode: "execution_limit" });
+    const { revision } = await offer(id, "retry");
+
+    let submitted: Promise<unknown> | undefined;
+    await withTransactionDatabase(ctx.db, async (tx) => {
+      await getDb(tx)
+        .select({ id: runTable.id })
+        .from(runTable)
+        .where(eq(runTable.id, id))
+        .for("update");
+      submitted = command(ctx.db, shortcode, "retry", revision);
+      submitted.catch(() => undefined);
+      await expect
+        .poll(
+          async () =>
+            (
+              await getDb(ctx.db).execute<{ count: number }>(sql`
+                SELECT count(*)::int AS count FROM pg_stat_activity
+                WHERE datname = current_database() AND wait_event_type = 'Lock'`)
+            ).rows[0]?.count,
+          { timeout: 10_000 },
+        )
+        .toBe(1);
+      await getDb(tx)
+        .update(runTable)
+        .set({ deletedAt: new Date() })
+        .where(eq(runTable.id, id));
+    });
+
+    await expect(submitted).rejects.toMatchObject({
+      reason: "RUN_NOT_FOUND",
+    });
+    expect(await successorsOf(id)).toEqual([]);
+    expect((await rowOf(id)).status).toBe("needs_review");
+  });
 });

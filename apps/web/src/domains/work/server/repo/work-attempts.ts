@@ -116,7 +116,7 @@ const savedLabels = {
   order: "Order page verified and saved.",
   undone: "The saved change was undone.",
 } as const;
-const productOutcomes = {
+export const productOutcomes = {
   verified: "Exact product verified.",
   unresolved: "Chrome could not verify the exact product.",
   sign_in: "The store requires sign-in.",

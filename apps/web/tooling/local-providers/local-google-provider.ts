@@ -95,7 +95,11 @@ export async function createLocalGoogleProvider() {
       );
     return;
   };
-  const exchange = (body: string, response: ServerResponse) => {
+  const exchange = (
+    body: string,
+    response: ServerResponse,
+    configured: z.infer<typeof configuration>,
+  ) => {
     const send = (status: number, value: ProviderJson) =>
       sendJson(response, status, value);
     const fields = new URLSearchParams(body);
@@ -113,7 +117,7 @@ export async function createLocalGoogleProvider() {
       return;
     }
     const now = Math.floor(Date.now() / 1000);
-    const unsigned = `${encode({ alg: "RS256", kid: key.kid })}.${encode({ iss: origin, aud: "synthetic-google-client", sub: "synthetic-google-user", email: configuration.parse(fixture).email, email_verified: true, name: "Synthetic reviewer", iat: now, exp: now + 3600 })}`;
+    const unsigned = `${encode({ alg: "RS256", kid: key.kid })}.${encode({ iss: origin, aud: "synthetic-google-client", sub: "synthetic-google-user", email: configured.email, email_verified: true, name: "Synthetic reviewer", iat: now, exp: now + 3600 })}`;
     const signature = sign(
       "RSA-SHA256",
       Buffer.from(unsigned),
@@ -217,9 +221,7 @@ export async function createLocalGoogleProvider() {
           query: Object.fromEntries(url.searchParams),
         });
         const send = (status: number, value: ProviderJson) =>
-          response
-            .writeHead(status, { "content-type": "application/json" })
-            .end(json(value));
+          sendJson(response, status, value);
         if (url.pathname === "/jwks") {
           send(200, { keys: [key] });
           return;
@@ -249,7 +251,7 @@ export async function createLocalGoogleProvider() {
         for await (const chunk of request) chunks.push(Buffer.from(chunk));
         const body = Buffer.concat(chunks).toString("utf8");
         if (url.pathname === "/token") {
-          exchange(body, response);
+          exchange(body, response, fixture);
           return;
         }
         if (url.pathname === "/model/classify-mail") {

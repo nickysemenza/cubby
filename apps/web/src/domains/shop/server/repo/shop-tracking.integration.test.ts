@@ -410,4 +410,31 @@ describe("Shop order tracking evidence filters", () => {
     for (const row of recognized) expect(byCode.get(row.shortcode)).toBe(true);
     for (const row of excluded) expect(byCode.get(row.shortcode)).toBe(false);
   });
+
+  it("includes shipments linked solely via ShipmentObservation.sourceCaptureId in shopOrderShipments", async () => {
+    const { retain } = await shopAccount();
+    const order = await retain({
+      id: "synthetic-direct-capture-link",
+      source: "email",
+      seller: { name: "Synthetic Direct Shop" },
+      fulfillment: { events: [parcel(99)] },
+    });
+
+    const q = getDb(ctx.db);
+    const captures = await q
+      .select({ id: shipmentSourceCapture.id })
+      .from(shipmentSourceCapture)
+      .where(eq(shipmentSourceCapture.shopOrderId, order.id));
+    expect(captures.length).toBeGreaterThan(0);
+
+    for (const cap of captures) {
+      await q
+        .delete(shipmentObservationCapture)
+        .where(eq(shipmentObservationCapture.captureId, cap.id));
+    }
+
+    const linked = await shopOrderShipments(ctx.db, [order.id]);
+    expect(linked).toHaveLength(1);
+    expect(linked[0]?.shopOrderId).toBe(order.id);
+  });
 });

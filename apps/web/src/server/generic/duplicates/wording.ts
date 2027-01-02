@@ -213,6 +213,15 @@ function pickSharedAlias(leftLabel: string, rightLabel: string): string | null {
   return left.length <= right.length ? left : right;
 }
 
+const formatSameTotalAndDaysApart = ({
+  amountMinor,
+  daysApart,
+}: {
+  readonly amountMinor: bigint;
+  readonly daysApart: number;
+}): string =>
+  `Same total, ${formatUsdMinor(amountMinor)}, ${formatDaysApart(daysApart)}`;
+
 /**
  * Single owner of human-readable wording for every duplicate evidence code.
  * Domain policies emit typed `{ code, weight, facts }` only; all display prose
@@ -245,10 +254,8 @@ const DUPLICATE_EVIDENCE_WORDING: EvidenceFormatterMap = {
     `Different order numbers at the same store (${leftOrderNumber} and ${rightOrderNumber})`,
   same_store_exact_total_bank_match: ({ amountMinor, daysApart }) =>
     `Same store and total, ${formatUsdMinor(amountMinor)}, ${formatDaysApart(daysApart)}`,
-  cross_store_exact_total_close_date: ({ amountMinor, daysApart }) =>
-    `Same total, ${formatUsdMinor(amountMinor)}, ${formatDaysApart(daysApart)}`,
-  cross_store_exact_total_near_date: ({ amountMinor, daysApart }) =>
-    `Same total, ${formatUsdMinor(amountMinor)}, ${formatDaysApart(daysApart)}`,
+  cross_store_exact_total_close_date: formatSameTotalAndDaysApart,
+  cross_store_exact_total_near_date: formatSameTotalAndDaysApart,
   cross_store_foreign_near_total: ({ differenceMinor, daysApart }) =>
     `Totals within ${formatUsdMinor(differenceMinor)} after currency conversion, ${formatDaysApart(daysApart)}`,
   unpaid_vs_paid_itemized_match: ({

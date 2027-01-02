@@ -145,10 +145,9 @@ function EventCalendarDropPlaceholder({
       data-slot="event-calendar-drop-placeholder"
       data-drop-invalid={!valid || undefined}
       className={cn(
-        "shrink-0 border border-dashed",
-        valid
-          ? "border-(--ec-event-color)/50 bg-(--ec-event-color)/8"
-          : "border-destructive/70 bg-destructive/10",
+        "shrink-0",
+        EVENT_CALENDAR_GHOST.move,
+        !valid && EVENT_CALENDAR_GHOST.invalid,
         className,
       )}
       style={eventColorStyle(color)}

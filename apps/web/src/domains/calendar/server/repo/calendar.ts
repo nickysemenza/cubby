@@ -1038,7 +1038,12 @@ const loadSpendingContext = async (
       ? await getDb(db)
           .select({ id: spendingCategory.id, emoji: spendingCategory.emoji })
           .from(spendingCategory)
-          .where(inArray(spendingCategory.id, allocatedCategoryIds))
+          .where(
+            and(
+              inArray(spendingCategory.id, allocatedCategoryIds),
+              notDeleted(spendingCategory),
+            ),
+          )
       : []
     ).map((row) => [row.id, row.emoji]),
   );
@@ -2063,6 +2068,91 @@ export async function getCalendarRange(
   };
 }
 
+function scheduleTaskWhere(
+  input: CalendarRangeInput,
+  endInclusive: string,
+  taskCondition: SQL | undefined,
+) {
+  return and(
+    notDeleted(task),
+    or(
+      and(isNull(task.dueDate), isNull(task.dueEndDate)),
+      and(
+        lte(sql`coalesce(${task.dueDate}, ${task.dueEndDate})`, endInclusive),
+        gte(effectiveTaskDueDateSql(), input.startDate),
+      ),
+    ),
+    taskCondition,
+  );
+}
+
+const filterScheduleTasks = <T extends { assigneeId: string | null }>(
+  rows: T[],
+  input: CalendarRangeInput,
+  householdMemberIds: readonly string[],
+): T[] =>
+  hasMemberFilter(input)
+    ? rows.filter((row) =>
+        matchesCalendarMembers(
+          row.assigneeId ? [row.assigneeId] : [],
+          householdMemberIds,
+          input.members,
+          input.membersExclude,
+        ),
+      )
+    : rows;
+
+const filterSchedulePlantings = <T>(
+  rows: T[],
+  input: CalendarRangeInput,
+  householdMemberIds: readonly string[],
+): T[] =>
+  hasMemberFilter(input) &&
+  !matchesCalendarMembers(
+    [],
+    householdMemberIds,
+    input.members,
+    input.membersExclude,
+  )
+    ? []
+    : rows;
+
+const compareScheduleTasks = (
+  a: { due: { start: string | null; end: string | null } | null; name: string },
+  b: { due: { start: string | null; end: string | null } | null; name: string },
+) =>
+  (a.due?.start ?? a.due?.end ?? "9999-12-31").localeCompare(
+    b.due?.start ?? b.due?.end ?? "9999-12-31",
+  ) || a.name.localeCompare(b.name);
+
+const compareSchedulePlantings = (
+  a: {
+    season: { start: string | null; end: string | null } | null;
+    plannedTransplantOn: string | null;
+    transplantedOn: string | null;
+    displayName: string;
+  },
+  b: {
+    season: { start: string | null; end: string | null } | null;
+    plannedTransplantOn: string | null;
+    transplantedOn: string | null;
+    displayName: string;
+  },
+) =>
+  (
+    a.season?.start ??
+    a.plannedTransplantOn ??
+    a.transplantedOn ??
+    a.season?.end ??
+    "9999-12-31"
+  ).localeCompare(
+    b.season?.start ??
+      b.plannedTransplantOn ??
+      b.transplantedOn ??
+      b.season?.end ??
+      "9999-12-31",
+  ) || a.displayName.localeCompare(b.displayName);
+
 /** One read for the two-kind Schedule workbench. The window selects dated
  * records by overlap, while records with no date remain available in its
  * undated lanes. Filters use the same source membership as the date grid. */
@@ -2082,22 +2172,7 @@ export async function getCalendarSchedule(
       ? getDb(db)
           .select({ id: task.id })
           .from(task)
-          .where(
-            and(
-              notDeleted(task),
-              or(
-                and(isNull(task.dueDate), isNull(task.dueEndDate)),
-                and(
-                  lte(
-                    sql`coalesce(${task.dueDate}, ${task.dueEndDate})`,
-                    endInclusive,
-                  ),
-                  gte(effectiveTaskDueDateSql(), input.startDate),
-                ),
-              ),
-              taskCondition,
-            ),
-          )
+          .where(scheduleTaskWhere(input, endInclusive, taskCondition))
       : [],
     wantsPlanting
       ? loadSchedulePlantingIds(db, input, endInclusive, plantingCondition)
@@ -2115,48 +2190,14 @@ export async function getCalendarSchedule(
     ),
     memberFilter ? loadHouseholdMemberShortcodes(db) : Promise.resolve([]),
   ]);
-  const tasks = memberFilter
-    ? rawTasks.filter((row) =>
-        matchesCalendarMembers(
-          row.assigneeId ? [row.assigneeId] : [],
-          householdMemberIds,
-          input.members,
-          input.membersExclude,
-        ),
-      )
-    : rawTasks;
-  const plantings =
-    memberFilter &&
-    !matchesCalendarMembers(
-      [],
-      householdMemberIds,
-      input.members,
-      input.membersExclude,
-    )
-      ? []
-      : rawPlantings;
-  tasks.sort(
-    (a, b) =>
-      (a.due?.start ?? a.due?.end ?? "9999-12-31").localeCompare(
-        b.due?.start ?? b.due?.end ?? "9999-12-31",
-      ) || a.name.localeCompare(b.name),
+  const tasks = filterScheduleTasks(rawTasks, input, householdMemberIds);
+  const plantings = filterSchedulePlantings(
+    rawPlantings,
+    input,
+    householdMemberIds,
   );
-  plantings.sort(
-    (a, b) =>
-      (
-        a.season?.start ??
-        a.plannedTransplantOn ??
-        a.transplantedOn ??
-        a.season?.end ??
-        "9999-12-31"
-      ).localeCompare(
-        b.season?.start ??
-          b.plannedTransplantOn ??
-          b.transplantedOn ??
-          b.season?.end ??
-          "9999-12-31",
-      ) || a.displayName.localeCompare(b.displayName),
-  );
+  tasks.sort(compareScheduleTasks);
+  plantings.sort(compareSchedulePlantings);
   return { tasks, plantings };
 }
 
@@ -2558,22 +2599,7 @@ export async function getCalendarTimeline(
       ? getDb(db)
           .select({ code: task.shortcode })
           .from(task)
-          .where(
-            and(
-              notDeleted(task),
-              or(
-                and(isNull(task.dueDate), isNull(task.dueEndDate)),
-                and(
-                  lte(
-                    sql`coalesce(${task.dueDate}, ${task.dueEndDate})`,
-                    endInclusive,
-                  ),
-                  gte(effectiveTaskDueDateSql(), input.startDate),
-                ),
-              ),
-              taskCondition,
-            ),
-          )
+          .where(scheduleTaskWhere(input, endInclusive, taskCondition))
       : [],
     plantingCondition
       ? loadTimelinePlantings(db, input, endInclusive, plantingCondition)
@@ -2590,18 +2616,7 @@ export async function getCalendarTimeline(
         )
       ).data.map((row) => timelineTaskRead.parse(row))
     : [];
-  const tasks = (
-    memberFilter
-      ? taskRows.filter((row) =>
-          matchesCalendarMembers(
-            row.assigneeId ? [row.assigneeId] : [],
-            household,
-            input.members,
-            input.membersExclude,
-          ),
-        )
-      : taskRows
-  ).map((row) => ({
+  const tasks = filterScheduleTasks(taskRows, input, household).map((row) => ({
     id: row.id,
     name: row.name,
     due: row.due,
@@ -2610,32 +2625,8 @@ export async function getCalendarTimeline(
     projectName: row.projectName,
   }));
   // A planting belongs to the household, never to one member.
-  const plantings =
-    memberFilter &&
-    !matchesCalendarMembers([], household, input.members, input.membersExclude)
-      ? []
-      : plantingRows;
-  tasks.sort(
-    (a, b) =>
-      (a.due?.start ?? a.due?.end ?? "9999-12-31").localeCompare(
-        b.due?.start ?? b.due?.end ?? "9999-12-31",
-      ) || a.name.localeCompare(b.name),
-  );
-  plantings.sort(
-    (a, b) =>
-      (
-        a.season?.start ??
-        a.plannedTransplantOn ??
-        a.transplantedOn ??
-        a.season?.end ??
-        "9999-12-31"
-      ).localeCompare(
-        b.season?.start ??
-          b.plannedTransplantOn ??
-          b.transplantedOn ??
-          b.season?.end ??
-          "9999-12-31",
-      ) || a.displayName.localeCompare(b.displayName),
-  );
+  const plantings = filterSchedulePlantings(plantingRows, input, household);
+  tasks.sort(compareScheduleTasks);
+  plantings.sort(compareSchedulePlantings);
   return { tasks, plantings };
 }

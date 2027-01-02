@@ -37,6 +37,7 @@ import { cascadeRemoval } from "~/server/generic/removal/repo/core";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { jsonSnapshot, sha256CanonicalJson } from "~/server/lib/canonical-json";
 
+import { inventoryShelfReceiptKey } from "./inventory-shelf-write-receipt";
 import {
   publicWardrobeFit,
   readAvailableWardrobeStock,
@@ -89,13 +90,6 @@ const stale = () =>
 const authored = () =>
   wardrobeConflict("Only the original author can change this wardrobe record.");
 
-function receiptKey(actor: ActorContext, requestId: string) {
-  return and(
-    eq(inventoryShelfWriteReceipt.userId, actor.userId),
-    eq(inventoryShelfWriteReceipt.requestId, requestId),
-  );
-}
-
 async function readReceipt(
   tx: DrizzleTransaction,
   actor: ActorContext,
@@ -108,7 +102,7 @@ async function readReceipt(
   const [receipt] = await tx
     .select()
     .from(inventoryShelfWriteReceipt)
-    .where(receiptKey(actor, requestId));
+    .where(inventoryShelfReceiptKey(actor, requestId));
   if (receipt && receipt.fingerprint !== fingerprint)
     throw wardrobeConflict(
       "That action ID already belongs to a different change.",
@@ -843,14 +837,14 @@ async function undoLook(
     entityId: set.id,
     action: "update",
     changes: {
-      name: { from: set.deletedAt ? null : set.name, to: before?.name ?? null },
+      name: { from: set.deletedAt ? null : set.name, to: before.name },
       products: {
         from: links.map((link) => link.productId),
-        to: before?.links.map((link) => link.productId) ?? [],
+        to: before.links.map((link) => link.productId),
       },
       inspirationImage: {
         from: set.inspirationImageId,
-        to: before?.inspirationImageId ?? null,
+        to: before.inspirationImageId,
       },
     },
   });
@@ -863,7 +857,7 @@ export async function undoWardrobe(
 ) {
   return withTransaction(db, async (tx) => {
     const member = await requireWardrobeMember(tx, actor);
-    const key = receiptKey(actor, input.undoToken);
+    const key = inventoryShelfReceiptKey(actor, input.undoToken);
     const [receipt] = await tx
       .select()
       .from(inventoryShelfWriteReceipt)

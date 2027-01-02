@@ -12,7 +12,6 @@ import { updateProduct } from "~/domains/product/server/repo/crud";
 import { garmentDecisionFields } from "~/domains/product/server/repo/garment-evidence";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { runFieldAnswerCount } from "~/domains/run/server/repo/run-field-answers";
-import type { DecisionPort } from "~/server/ai/decision-model";
 import { preparingAiInputs, withAiInputs } from "~/server/ai/evaluation-inputs";
 import { GatewayProviderStopError } from "~/server/ai/gateway-egress-client";
 import { SELECTION_OVERFLOW_FEATURE } from "~/server/ai/policy/features";
@@ -32,9 +31,6 @@ import { answer, decision } from "~/server/db/tables/field-provenance";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { encodeAuditCursor } from "~/server/generic/audit-log/repo/audit-log";
-import { systemPrincipal } from "~/server/http/authenticate";
-import { requireActor } from "~/server/http/request-context";
-import { createOperationDispatch } from "~/server/operation-runtime/operation-dispatch.server";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import { insertEntityAttachments } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
@@ -42,6 +38,10 @@ import { executeBackgroundJobV4 } from "~/server/workflows/background-tasks/disp
 
 import { insertFieldsFixture, setFieldsFixture } from "./fields.fixtures";
 import { runFieldFillJob } from "./fill-job";
+import {
+  pickDecisionPort,
+  runTestOperation,
+} from "./integration-test.fixtures";
 import { prepareSavedFields } from "./prepare";
 import { prepareFieldQuestions } from "./produce";
 import { assignmentsInForce, settleFieldEdits } from "./repo/field-decisions";
@@ -94,28 +94,8 @@ describe("Product field review and correction", () => {
     return encodeAuditCursor(receipt!);
   }
 
-  async function request(operation: string, input: unknown) {
-    const session = requireActor(
-      createTestRequestContext(ctx.db, {
-        auth: { userId: ctx.actor.userId },
-      }),
-    );
-    const http = createOperationDispatch({
-      authenticate: async () =>
-        systemPrincipal(session, {
-          channel: "cli",
-          credential: "api-key",
-        }),
-    }).handleOperationRequest;
-    const response = await http(
-      new Request(`https://cubby.example/api/operations/${operation}`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ operation, input }),
-      }),
-    );
-    return response.json();
-  }
+  const request = (operation: string, input: unknown) =>
+    runTestOperation(ctx.db, ctx.actor.userId, operation, input);
 
   const undo = (id: string, suggestionId: string) =>
     request("fieldAuthority.apply", {
@@ -1231,7 +1211,6 @@ describe("Product field review and correction", () => {
         result: { description: "Synthetic hooded rain shell" },
       });
 
-    // Saved path: prepareFieldQuestions through runFieldFillJob.
     let savedChoiceInput: unknown;
     await runFieldFillJob(
       ctx.db,
@@ -1273,26 +1252,10 @@ describe("Product field review and correction", () => {
       entityId: string | undefined = subject.shortcode,
     ) => {
       const captured: unknown[] = [];
-      const decisionPort: DecisionPort = async (input) => {
+      const decisionPort = pickDecisionPort((entries, input) => {
         captured.push(input);
-        const entries = Object.entries(input.questions.selection.criteria);
-        const [choice] = entries[0]!;
-        return {
-          answers: {
-            selection: {
-              type: "choice",
-              choice,
-              confidence: 0.9,
-              probabilities: Object.fromEntries(
-                entries.map(([key]) => [
-                  key,
-                  key === choice ? 0.9 : 0.1 / (entries.length - 1),
-                ]),
-              ),
-            },
-          },
-        };
-      };
+        return entries[0]![0];
+      }, 0.9);
       await withAiInputs(false, () =>
         suggestFields(
           ctx.db,
@@ -1354,28 +1317,13 @@ describe("Product field review and correction", () => {
       .update(product)
       .set({ categoryId: childCategory.id })
       .where(eq(product.id, subject.id));
-    const pickParentPort: DecisionPort = async (input) => {
-      const entries = Object.entries(input.questions.selection.criteria);
+    const pickParentPort = pickDecisionPort((entries) => {
       const match = entries.find(([, label]) =>
         label.endsWith("Synthetic rain jackets"),
       );
       if (!match) throw new Error("Missing parent product category choice");
-      return {
-        answers: {
-          selection: {
-            type: "choice" as const,
-            choice: match[0],
-            confidence: 0.92,
-            probabilities: Object.fromEntries(
-              entries.map(([key]) => [
-                key,
-                key === match[0] ? 0.92 : 0.08 / (entries.length - 1),
-              ]),
-            ),
-          },
-        },
-      };
-    };
+      return match[0];
+    }, 0.92);
     const { result: ancestorOut } = await withAiInputs(false, () =>
       suggestFields(
         ctx.db,

@@ -348,7 +348,6 @@ describe("quiet-hours zero-Postgres reads", () => {
     );
 
     const memberA = testUserId("member-a");
-    const memberB = testUserId("member-b");
     const cachedAt = "2026-12-05T06:55:00.000Z";
 
     // Retained during daytime (22:55 PT) when the routine Run was active and not yet quiet-held.
@@ -413,8 +412,6 @@ describe("quiet-hours zero-Postgres reads", () => {
     );
     expect(delegatedAData.groups).toEqual([]);
     expect(delegatedAData.sources?.runsAvailable).toBe(false);
-
-    expect(memberA).not.toBe(memberB);
   });
 
   it("scopes sidebar workQueue.status snapshots by user and direct-vs-shared access at night", async () => {
@@ -1840,7 +1837,7 @@ describe("quiet-hours zero-Postgres reads", () => {
       NIGHT_INSTANT,
     );
 
-    // Fix 1: Live totals (8/12, 4 open) override stale quality scorecard (5/10, 5 open),
+    // Live totals (8/12, 4 open) override stale quality scorecard (5/10, 5 open),
     // while scorecard-only unassessed detail is retained.
     const itemize = projected.goals.find((g) => g.id === "itemize_purchases")!;
     expect(itemize.progress).toMatchObject({
@@ -1867,7 +1864,7 @@ describe("quiet-hours zero-Postgres reads", () => {
     expect(research.state).toBe("done");
     expect(research.sources).toEqual([]);
 
-    // Fix 3: Itemize row statuses project running -> Repairing, stalled -> paused/Stalled,
+    // Itemize row statuses project running -> Repairing, stalled -> paused/Stalled,
     // latestRepairFailed -> failed/Failed, else waiting.
     const itemizeById = new Map<
       string,
@@ -1890,7 +1887,7 @@ describe("quiet-hours zero-Postgres reads", () => {
       stateLabel: "1 left",
     });
 
-    // Fix 7: Malformed mailbox coverage shows find_old_order_email as unavailable (unknown), not zero.
+    // Malformed mailbox coverage shows find_old_order_email as unavailable (unknown), not zero.
     const oldMail = projected.goals.find(
       (g) => g.id === "find_old_order_email",
     )!;
@@ -1900,7 +1897,7 @@ describe("quiet-hours zero-Postgres reads", () => {
       label: "Unavailable",
     });
 
-    // Fix 9: System upkeep puts failure text once, in the goal blocker only.
+    // System upkeep puts failure text once, in the goal blocker only.
     const upkeep = projected.goals.find((g) => g.id === "system_upkeep")!;
     expect(upkeep.state).toBe("failed");
     expect(upkeep.blocker?.summary).toContain(
@@ -1909,7 +1906,7 @@ describe("quiet-hours zero-Postgres reads", () => {
     expect(upkeep.reason).not.toContain("Synthetic upkeep failure message");
     expect(upkeep.sources.every((s) => s.blocker === null)).toBe(true);
 
-    // Fix 1 (failed read -> unknown): explicit null live totals yield unknown even when quality scorecard exists.
+    // Explicit null live totals yield unknown even when quality scorecard exists.
     const failedLiveRead = projectBackgroundOverview(
       backgroundOverviewSnapshotSchema.parse({
         ...baseSnapshot,

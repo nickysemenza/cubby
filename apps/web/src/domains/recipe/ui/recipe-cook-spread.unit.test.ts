@@ -22,3 +22,15 @@ it("prefers a section-local occurrence and leaves duplicate references ambiguous
     pepper.linePath,
   );
 });
+
+it("rejects partial-word substring matches in loose fallback", () => {
+  const garlic = { linePath: "base/garlic", resolved: { name: "garlic" } };
+  const oil = {
+    linePath: "base/oil",
+    resolved: { name: "extra virgin olive oil" },
+  };
+  const all = [garlic, oil];
+  expect(cookIngredientPath("gar", all, all)).toBeUndefined();
+  expect(cookIngredientPath("oli", all, all)).toBeUndefined();
+  expect(cookIngredientPath("olive oil", all, all)).toBe(oil.linePath);
+});

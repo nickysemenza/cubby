@@ -177,15 +177,16 @@ function resolveDelivery(
 
   // Notification-only delivery: belongs to the coverage cohort on its notification day,
   // but is excluded from duration calculations.
-  if (confirmed.length === 0) {
-    const noticeDays = [
+  const sortedNonEstimateDays = () =>
+    [
       ...new Set(
         nonEstimate
           .map((event) => observationCalendarDay(event.time))
           .filter((day): day is string => day !== null),
       ),
     ].sort();
-    const cohortDay = pickCohortDay(noticeDays);
+  if (confirmed.length === 0) {
+    const cohortDay = pickCohortDay(sortedNonEstimateDays());
     return {
       hasAnyNonEstimate: true,
       cohortDay,
@@ -217,16 +218,9 @@ function resolveDelivery(
   const sortedDays = [...confirmedDays].sort();
   if (sortedDays.length === 0) {
     // All confirmed deliveries are undated; check if a notification delivery gives a cohort day.
-    const fallbackDays = [
-      ...new Set(
-        nonEstimate
-          .map((event) => observationCalendarDay(event.time))
-          .filter((day): day is string => day !== null),
-      ),
-    ].sort();
     return {
       hasAnyNonEstimate: true,
-      cohortDay: pickCohortDay(fallbackDays),
+      cohortDay: pickCohortDay(sortedNonEstimateDays()),
       confirmedDay: null,
       confirmedLegacyTimeBasis: hasLegacy,
       dayExclusion: "undatable_delivery",
@@ -444,6 +438,99 @@ function resolveDispatchNotice(
   };
 }
 
+function evaluateOrderToDelivery(
+  input: ShipmentTimingInput,
+  delivery: ReturnType<typeof resolveDelivery>,
+): OrderToDeliveryOutcome {
+  // 1. Order to package delivery (calendar days from Purchase.date to confirmed delivery day)
+  const orderDates = [
+    ...new Set([
+      ...(input.purchaseDate && PLAIN_DATE_RE.test(input.purchaseDate)
+        ? [input.purchaseDate]
+        : []),
+      ...(input.distinctOrderDates ?? []).filter((d) => PLAIN_DATE_RE.test(d)),
+    ]),
+  ].sort();
+
+  if (orderDates.length > 1) {
+    return { eligible: false, reason: "multiple_order_dates" };
+  }
+  if (orderDates.length === 0) {
+    return { eligible: false, reason: "missing_purchase_link" };
+  }
+  if (delivery.dayExclusion) {
+    return { eligible: false, reason: delivery.dayExclusion };
+  }
+  if (!delivery.confirmedDay) {
+    return { eligible: false, reason: "undatable_delivery" };
+  }
+  const days = plainDateDaysBetween(orderDates[0]!, delivery.confirmedDay);
+  if (days < 0) return { eligible: false, reason: "negative_duration" };
+  return {
+    eligible: true,
+    days,
+    legacyTimeBasis: delivery.confirmedLegacyTimeBasis,
+  };
+}
+
+function evaluateNoticeToDelivery(
+  dispatch: ReturnType<typeof resolveDispatchNotice>,
+  delivery: ReturnType<typeof resolveDelivery>,
+): NoticeToDeliveryOutcome {
+  // 2. Shipping notice to delivery (calendar days from first qualifying dispatch notice to confirmed delivery day)
+  if (delivery.dayExclusion) {
+    return { eligible: false, reason: delivery.dayExclusion };
+  }
+  if (!delivery.confirmedDay) {
+    return { eligible: false, reason: "undatable_delivery" };
+  }
+  if (!dispatch.day || !dispatch.sourceKind || !dispatch.timeBasis) {
+    return {
+      eligible: false,
+      reason: dispatch.hasLabelOnly ? "label_only" : "missing_dispatch_notice",
+    };
+  }
+  const days = plainDateDaysBetween(dispatch.day, delivery.confirmedDay);
+  if (days < 0) return { eligible: false, reason: "negative_duration" };
+  return {
+    eligible: true,
+    days,
+    dispatchSourceKind: dispatch.sourceKind,
+    dispatchTimeBasis: dispatch.timeBasis,
+    legacyDeliveryTimeBasis: delivery.confirmedLegacyTimeBasis,
+  };
+}
+
+function evaluateCarrierTransit(
+  possession: ReturnType<typeof resolveCarrierPossession>,
+  delivery: ReturnType<typeof resolveDelivery>,
+): CarrierTransitOutcome {
+  // 3. Verified carrier transit (exact hours from carrier possession to delivery)
+  if (delivery.exactExclusion) {
+    return { eligible: false, reason: delivery.exactExclusion };
+  }
+  if (!delivery.exactInstant) {
+    return {
+      eligible: false,
+      reason: delivery.hasAnyNonEstimate
+        ? "coarse_delivery_time"
+        : "undatable_delivery",
+    };
+  }
+  if (possession.exclusion) {
+    return { eligible: false, reason: possession.exclusion };
+  }
+  if (!possession.exactInstant) {
+    return { eligible: false, reason: "coarse_possession_time" };
+  }
+  const hours =
+    (delivery.exactInstant.ms - possession.exactInstant.ms) / 3_600_000;
+  if (!Number.isFinite(hours) || hours < 0) {
+    return { eligible: false, reason: "negative_duration" };
+  }
+  return { eligible: true, hours };
+}
+
 /**
  * Evaluate all three shipment timing definitions on one shipment from its live
  * non-superseded observations. Pure and deterministic — safe for unit tests
@@ -471,84 +558,6 @@ export function evaluateShipmentTiming(
     delivery.hasAnyNonEstimate &&
     delivery.cohortDay === null;
 
-  // 1. Order to package delivery (calendar days from Purchase.date to confirmed delivery day)
-  const orderDates = [
-    ...new Set([
-      ...(input.purchaseDate && PLAIN_DATE_RE.test(input.purchaseDate)
-        ? [input.purchaseDate]
-        : []),
-      ...(input.distinctOrderDates ?? []).filter((d) => PLAIN_DATE_RE.test(d)),
-    ]),
-  ].sort();
-
-  let orderToDelivery: OrderToDeliveryOutcome;
-  if (orderDates.length > 1) {
-    orderToDelivery = { eligible: false, reason: "multiple_order_dates" };
-  } else if (orderDates.length === 0) {
-    orderToDelivery = { eligible: false, reason: "missing_purchase_link" };
-  } else if (delivery.dayExclusion) {
-    orderToDelivery = { eligible: false, reason: delivery.dayExclusion };
-  } else if (!delivery.confirmedDay) {
-    orderToDelivery = { eligible: false, reason: "undatable_delivery" };
-  } else {
-    const days = plainDateDaysBetween(orderDates[0]!, delivery.confirmedDay);
-    if (days < 0) {
-      orderToDelivery = { eligible: false, reason: "negative_duration" };
-    } else {
-      orderToDelivery = {
-        eligible: true,
-        days,
-        legacyTimeBasis: delivery.confirmedLegacyTimeBasis,
-      };
-    }
-  }
-
-  // 2. Shipping notice to delivery (calendar days from first qualifying dispatch notice to confirmed delivery day)
-  let noticeToDelivery: NoticeToDeliveryOutcome;
-  if (delivery.dayExclusion) {
-    noticeToDelivery = { eligible: false, reason: delivery.dayExclusion };
-  } else if (!delivery.confirmedDay) {
-    noticeToDelivery = { eligible: false, reason: "undatable_delivery" };
-  } else if (!dispatch.day || !dispatch.sourceKind || !dispatch.timeBasis) {
-    noticeToDelivery = {
-      eligible: false,
-      reason: dispatch.hasLabelOnly ? "label_only" : "missing_dispatch_notice",
-    };
-  } else {
-    const days = plainDateDaysBetween(dispatch.day, delivery.confirmedDay);
-    if (days < 0) {
-      noticeToDelivery = { eligible: false, reason: "negative_duration" };
-    } else {
-      noticeToDelivery = {
-        eligible: true,
-        days,
-        dispatchSourceKind: dispatch.sourceKind,
-        dispatchTimeBasis: dispatch.timeBasis,
-        legacyDeliveryTimeBasis: delivery.confirmedLegacyTimeBasis,
-      };
-    }
-  }
-
-  // 3. Verified carrier transit (exact hours from carrier possession to delivery)
-  let carrierTransit: CarrierTransitOutcome;
-  if (delivery.exactExclusion) {
-    carrierTransit = { eligible: false, reason: delivery.exactExclusion };
-  } else if (!delivery.exactInstant) {
-    carrierTransit = { eligible: false, reason: "coarse_delivery_time" };
-  } else if (possession.exclusion) {
-    carrierTransit = { eligible: false, reason: possession.exclusion };
-  } else if (!possession.exactInstant) {
-    carrierTransit = { eligible: false, reason: "coarse_possession_time" };
-  } else {
-    const hours =
-      (delivery.exactInstant.ms - possession.exactInstant.ms) / 3_600_000;
-    if (!Number.isFinite(hours) || hours < 0) {
-      carrierTransit = { eligible: false, reason: "negative_duration" };
-    } else {
-      carrierTransit = { eligible: true, hours };
-    }
-  }
-
   return {
     input,
     cohortDay,
@@ -563,9 +572,9 @@ export function evaluateShipmentTiming(
     carrierPossessionDay: possession.day,
     shipmentStatus,
     activityDate,
-    orderToDelivery,
-    noticeToDelivery,
-    carrierTransit,
+    orderToDelivery: evaluateOrderToDelivery(input, delivery),
+    noticeToDelivery: evaluateNoticeToDelivery(dispatch, delivery),
+    carrierTransit: evaluateCarrierTransit(possession, delivery),
   };
 }
 

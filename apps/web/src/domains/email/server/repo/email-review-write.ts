@@ -34,8 +34,6 @@ type Input = Pick<
   | "actorUserId"
   | "subject"
 > & {
-  /** A carried command keeps its Feedback id as this row's id. */
-  id?: string;
   correction?: z.infer<typeof suggestionCorrection>;
   classification?: MailboxClassification | null;
   reason?: string | null;
@@ -122,11 +120,7 @@ export async function appendEmailReviewWithInsertion(
         )
       : systemActor();
     const actorKind =
-      actor.channel === "system"
-        ? ("system" as const)
-        : actor.agentId
-          ? ("agent" as const)
-          : ("member" as const);
+      actor.channel === "system" ? ("system" as const) : ("member" as const);
     const [ref] = await client
       .insert(decision)
       .values({
@@ -138,7 +132,7 @@ export async function appendEmailReviewWithInsertion(
         value: jsonSnapshot.parse(values),
         other: null,
         actorKind,
-        actorId: actor.agentId ?? actor.userId,
+        actorId: actor.userId,
       })
       .returning({ id: decision.id });
     if (!ref) throw new Error("Email review decision returned no row");

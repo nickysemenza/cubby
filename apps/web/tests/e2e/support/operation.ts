@@ -1,7 +1,6 @@
 import type { APIRequestContext } from "@playwright/test";
-import { browserOperationPath } from "#web/src/lib/browser-operation-path.ts";
 
-import { resolveRequestOrigin } from "./entity-api";
+import { postBrowserOperation } from "./entity-api";
 
 /**
  * Runs browser-only operations through the same dispatch as the app, from a
@@ -13,16 +12,21 @@ export async function operationCall(
   operation: string,
   input: unknown,
 ) {
-  const response = await request.post(browserOperationPath(operation), {
-    headers: {
-      Origin: await resolveRequestOrigin(request),
-      "Content-Type": "application/json",
-      "x-cubby-surface": "browser",
-    },
-    data: JSON.stringify({ operation, input }),
-  });
-  const value: { data?: unknown } = await response.json();
-  const body = response.ok() ? value.data : value;
+  const { response, envelope } = await postBrowserOperation(
+    request,
+    operation,
+    input,
+    { surface: "browser" },
+  );
+  const body =
+    response.ok() &&
+    typeof envelope === "object" &&
+    envelope !== null &&
+    "data" in envelope
+      ? envelope.data
+      : response.ok()
+        ? undefined
+        : envelope;
   return {
     body,
     status: () => response.status(),

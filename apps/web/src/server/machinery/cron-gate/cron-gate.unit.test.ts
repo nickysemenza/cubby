@@ -395,6 +395,77 @@ describe("CronGateDurableObjectImpl", () => {
     expect(await claim("mail", "m5", "t10", 99_000)).toMatchObject(began);
   });
 
+  it("finishes an in-flight mail-only sweep before running a queued targeted check", async () => {
+    const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
+    const pool = "purchase_discovery";
+    expect(
+      await gate.claimSweep(pool, {
+        ask: "mail",
+        from: "m1",
+        token: "t1",
+        leaseMs: 10_000,
+        nowMs: 1_000,
+      }),
+    ).toMatchObject({
+      status: "owned",
+      full: false,
+      targeted: false,
+      mail: true,
+    });
+
+    // A targeted request arriving during mail-only work is queued in `wanted`.
+    expect(
+      await gate.claimSweep(pool, {
+        ask: "targeted",
+        from: "m2",
+        token: "t2",
+        leaseMs: 10_000,
+        nowMs: 2_000,
+      }),
+    ).toEqual({ status: "noted" });
+
+    // Continuing the mail-only pass preserves the queued targeted check.
+    expect(
+      await gate.claimSweep(pool, {
+        ask: "continue",
+        from: "t1",
+        token: "t3",
+        leaseMs: 10_000,
+        nowMs: 3_000,
+      }),
+    ).toMatchObject({
+      status: "owned",
+      full: false,
+      targeted: false,
+      restart: false,
+    });
+
+    expect(
+      await gate.settleSweep(
+        pool,
+        "t3",
+        { done: true, leaseMs: 10_000 },
+        4_000,
+      ),
+    ).toEqual({ held: true, more: true });
+
+    // Once mail finishes, the next step runs the queued targeted pass.
+    expect(
+      await gate.claimSweep(pool, {
+        ask: "continue",
+        from: "t3",
+        token: "t4",
+        leaseMs: 10_000,
+        nowMs: 5_000,
+      }),
+    ).toMatchObject({
+      status: "owned",
+      full: false,
+      targeted: true,
+      restart: true,
+    });
+  });
+
   it("gives abandoned work to a member and retires the old continuation", async () => {
     const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
     const pool = "purchase_discovery";
@@ -502,52 +573,52 @@ describe("CronGateDurableObjectImpl", () => {
     expect((await gate.status(now + 200_000)).activeSlots).toEqual({});
   });
 
-  it("executes zero write SQL when status() observes a cold or warm Durable Object", async () => {
-    const raw = createTestSqlStorage();
+  const spyWriteStatements = (raw: ReturnType<typeof createTestSqlStorage>) => {
     const statements: string[] = [];
     const origExec = raw.exec.bind(raw);
     raw.exec = ((query: string, ...bindings: unknown[]) => {
       statements.push(query.trim());
       return origExec(query, ...bindings);
     }) as typeof raw.exec;
+    return {
+      writes: () =>
+        statements.filter((s) => /^(CREATE|INSERT|UPDATE|DELETE)/iu.test(s)),
+      reset: () => {
+        statements.length = 0;
+      },
+    };
+  };
+
+  it("executes zero write SQL when status() observes a cold or warm Durable Object", async () => {
+    const raw = createTestSqlStorage();
+    const spy = spyWriteStatements(raw);
     const gate = new CronGateDurableObjectImpl(raw);
     const now = 1_700_000_000_000;
 
     const cold = await gate.status(now);
     expect(cold.gates).toEqual([]);
     expect(cold.activeSlots).toEqual({});
-    expect(
-      statements.filter((s) => /^(CREATE|INSERT|UPDATE|DELETE)/iu.test(s)),
-    ).toEqual([]);
+    expect(spy.writes()).toEqual([]);
 
     await gate.acquireSlot("mail", "run-1", "t1", {
       maxSlots: 1,
       leaseMs: 10_000,
       nowMs: now,
     });
-    statements.length = 0;
+    spy.reset();
 
     const warm = await gate.status(now + 20_000);
     expect(warm.activeSlots).toEqual({});
-    expect(
-      statements.filter((s) => /^(CREATE|INSERT|UPDATE|DELETE)/iu.test(s)),
-    ).toEqual([]);
+    expect(spy.writes()).toEqual([]);
   });
 
   it("reads an unset aiModelPricingSnapshot setting with zero write SQL and round-trips stored JSON", async () => {
     const raw = createTestSqlStorage();
-    const statements: string[] = [];
-    const origExec = raw.exec.bind(raw);
-    raw.exec = ((query: string, ...bindings: unknown[]) => {
-      statements.push(query.trim());
-      return origExec(query, ...bindings);
-    }) as typeof raw.exec;
+    const spy = spyWriteStatements(raw);
     const gate = new CronGateDurableObjectImpl(raw);
 
     expect(await gate.getSetting("aiModelPricingSnapshot")).toBeNull();
-    expect(
-      statements.filter((s) => /^(CREATE|INSERT|UPDATE|DELETE)/iu.test(s)),
-    ).toEqual([]);
+    expect(spy.writes()).toEqual([]);
 
     const payload = JSON.stringify({ version: 1, modelSetHash: "abc" });
     expect(await gate.setSetting("aiModelPricingSnapshot", payload)).toEqual({

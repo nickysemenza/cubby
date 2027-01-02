@@ -7,6 +7,7 @@ import {
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { createAppError } from "~/server/errors/app-error";
+import { PINNED_CHROME_EXTENSION_ORIGIN } from "~/server/http/capture-origin";
 
 import {
   GrantFenceError,
@@ -20,7 +21,6 @@ import {
   createCaptureHandlers,
   isNativeBearerCaptureRequest,
   MAX_CLIP_BODY_BYTES,
-  PINNED_CHROME_EXTENSION_ORIGIN,
   type CaptureEndpointDeps,
 } from "./capture-endpoint";
 import { ClipRefusal } from "./clip-handler";

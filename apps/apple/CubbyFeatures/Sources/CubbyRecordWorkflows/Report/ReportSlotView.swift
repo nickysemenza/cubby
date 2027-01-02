@@ -23,6 +23,10 @@ extension EnvironmentValues {
 /// sentence and command; this loads, polls while the server says the record is live (a run's
 /// slots share one batched read), and draws.
 package struct ReportDetailSlot: View {
+    static func shouldRecordMutation(forActionNotice notice: String?) -> Bool {
+        notice != nil
+    }
+
     package let slot: ReportSlot
     package let id: String
     /// The record the slot belongs to; a `records` block's verbs act on it.
@@ -172,8 +176,10 @@ private struct ReportSlotContent: View {
         }
         .onAppear { model.retain() }
         .onDisappear { model.release() }
-        .onChange(of: model.actionNotice) { appModel.recordEntityMutation(keys: Self.written) }
-
+        .onChange(of: model.actionNotice) { _, notice in
+            guard ReportDetailSlot.shouldRecordMutation(forActionNotice: notice) else { return }
+            appModel.recordEntityMutation(keys: Self.written)
+        }
     }
 
     /// A command can change the run and the records its fix writes (a re-parse writes a recipe
@@ -794,15 +800,7 @@ private struct ReportListTableView: View {
     private func twoLines(
         title: String, value: String?, detail: String?, muted: Bool = false
     ) -> some View {
-        CompactEntityRow(title: title, titleLineLimit: nil, showsFallbackImage: false, muted: muted) {
-            EmptyView()
-        } rail: {
-            RecordRailColumns(cells: [
-                RecordRailCell(
-                    id: "value", label: table.columns.last ?? "", value: value, sub: nil,
-                    tone: muted ? .muted : .plain)
-            ])
-        } supplement: {
+        twoLines(title: title, value: value, muted: muted) {
             // Beneath both, so the line has the row's whole width.
             if let detail {
                 Text(detail)
@@ -810,22 +808,13 @@ private struct ReportListTableView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .accessibilityElement(children: .combine)
     }
 
     private func twoLines(
         title: String, value: String?, muted: Bool,
         detailSegments: [ReportPresentation.Table.CompactDetailSegment]
     ) -> some View {
-        CompactEntityRow(title: title, titleLineLimit: nil, showsFallbackImage: false, muted: muted) {
-            EmptyView()
-        } rail: {
-            RecordRailColumns(cells: [
-                RecordRailCell(
-                    id: "value", label: table.columns.last ?? "", value: value, sub: nil,
-                    tone: muted ? .muted : .plain)
-            ])
-        } supplement: {
+        twoLines(title: title, value: value, muted: muted) {
             if !detailSegments.isEmpty {
                 WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
                     ForEach(indexedDetailSegments(detailSegments)) { item in
@@ -845,6 +834,23 @@ private struct ReportListTableView: View {
                 }
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
             }
+        }
+    }
+
+    private func twoLines(
+        title: String, value: String?, muted: Bool,
+        @ViewBuilder supplement: () -> some View
+    ) -> some View {
+        CompactEntityRow(title: title, titleLineLimit: nil, showsFallbackImage: false, muted: muted) {
+            EmptyView()
+        } rail: {
+            RecordRailColumns(cells: [
+                RecordRailCell(
+                    id: "value", label: table.columns.last ?? "", value: value, sub: nil,
+                    tone: muted ? .muted : .plain)
+            ])
+        } supplement: {
+            supplement()
         }
         .accessibilityElement(children: .combine)
     }

@@ -79,13 +79,6 @@ import {
 const EMPTY_MEMBERS: readonly ProductGroupMember[] = [];
 const EMPTY_DIFFERING_FACTS: ProductGroupOut["differingFacts"] = [];
 
-function memberFactSummary(
-  member: ProductGroupMember,
-  factKeys: readonly (keyof ProductGroupMember["facts"])[],
-): string | undefined {
-  return formatGroupMemberDiff(member.facts, factKeys) ?? undefined;
-}
-
 function MemberName({
   member,
   isCurrent,
@@ -448,7 +441,9 @@ export function ProductGroupSection({
         cell: (member) => (
           <MemberThumbnail
             member={member}
-            factSummary={memberFactSummary(member, factKeys)}
+            factSummary={
+              formatGroupMemberDiff(member.facts, factKeys) ?? undefined
+            }
           />
         ),
       },
@@ -609,7 +604,8 @@ export function ProductGroupSection({
       >
         {members.map((member) => {
           const isCurrent = member.id === productId;
-          const summary = memberFactSummary(member, factKeys);
+          const summary =
+            formatGroupMemberDiff(member.facts, factKeys) ?? undefined;
           const facts = comparison.facts.get(member.id);
           return (
             <li

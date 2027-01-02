@@ -261,10 +261,6 @@ const entity = defineEntity(
       descriptors: [
         {
           columnId: "kind",
-          options: [
-            { value: "note", label: "Note" },
-            { value: "harvest", label: "Harvest" },
-          ],
           deriveSchema: true,
         },
         {

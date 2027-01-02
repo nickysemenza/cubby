@@ -171,13 +171,10 @@ it("saves the color brands share", async () => {
   await waitFor(() => expect(node).toHaveFocus());
 });
 
-it("draws every family of a large chart quickly", async () => {
+it("draws every family of a large chart", async () => {
   await page.viewport(1280, 900);
-  const start = performance.now();
   show(largeColorTree(400), "All");
   expect(await screen.findAllByRole("heading", { level: 2 })).toHaveLength(16);
-  const took = performance.now() - start;
-  console.info(`400 colors drew in ${Math.round(took)} ms`);
 });
 
 it("says when nothing is there", async () => {

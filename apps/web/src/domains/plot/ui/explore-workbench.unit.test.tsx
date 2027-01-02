@@ -22,11 +22,16 @@ import type { PlotCanvasProps } from "./plot-canvas";
 function renderSyntheticCanvas({
   title,
   data,
+  trendline,
+  defaultTrendline,
   headerControls,
   onSeriesClick,
 }: PlotCanvasProps) {
   return (
-    <div data-testid={`plot-canvas-${title ?? "untitled"}`}>
+    <div
+      data-testid={`plot-canvas-${title ?? "untitled"}`}
+      data-trendline={trendline ?? defaultTrendline ?? ""}
+    >
       <div className="flex items-center justify-between">
         <h3>{title}</h3>
         <div>{headerControls}</div>
@@ -390,5 +395,45 @@ describe("ExploreWorkbench Market desk", () => {
       expect(panels[0]!.id).toBe("p1");
       expect(panels[1]!.id).toBe("p2");
     });
+  });
+
+  it("preserves layout-derived rolling trendline when selecting a lanes starter from FormulaWorkspace", async () => {
+    const { wrapper: Wrapper } = setupHarness();
+    render(
+      <Wrapper>
+        <Harness />
+      </Wrapper>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: /Starters \(/ }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Order to package delivery/i }),
+    );
+
+    await waitFor(() => {
+      const canvas = screen.getByTestId(
+        "plot-canvas-Order to package delivery",
+      );
+      expect(canvas.getAttribute("data-trendline")).toBe("rolling");
+    });
+  });
+
+  it("invokes slots.pivotTable lazily only when the inspector view is pivot", async () => {
+    const pivotTable = vi.fn(() => (
+      <div data-testid="custom-pivot-slot">Custom pivot</div>
+    ));
+    const { wrapper: Wrapper } = setupHarness();
+    render(
+      <Wrapper>
+        <Harness slots={{ pivotTable }} />
+      </Wrapper>,
+    );
+
+    await screen.findByRole("button", { name: "Pivot" });
+    expect(pivotTable).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Pivot" }));
+    expect(await screen.findByTestId("custom-pivot-slot")).toBeTruthy();
+    expect(pivotTable).toHaveBeenCalled();
   });
 });

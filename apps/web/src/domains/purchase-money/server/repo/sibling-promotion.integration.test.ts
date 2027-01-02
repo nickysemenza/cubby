@@ -114,6 +114,7 @@ describe("Whole Foods Market sibling seller attribution and post-match promotion
         payments?: ExtractedOrderCandidate["payments"];
       };
       emailId?: typeof email.$inferSelect.id | null;
+      purchaseId?: typeof purchase.$inferSelect.id | null;
       ledgerPartyId?: typeof purchase.$inferSelect.purchaserOverrideId;
       sourceKind?: "mail_message" | "browser_order";
     },
@@ -128,12 +129,13 @@ describe("Whole Foods Market sibling seller attribution and post-match promotion
       id: obsId,
       vendorId: input.vendorId,
       orderKey: `order:${input.vendorId}:${input.orderId}`,
-      purchaseId: null,
+      purchaseId: input.purchaseId ?? null,
       emailId: input.emailId ?? null,
       sourceKind: input.sourceKind ?? ("mail_message" as const),
       sourceExternalKey: `synthetic:${obsId}`,
       sourceClaimId: null,
-      ledgerPartyId: input.ledgerPartyId ?? h.member.id,
+      ledgerPartyId:
+        input.ledgerPartyId === undefined ? h.member.id : input.ledgerPartyId,
       extraction: {
         status: "ready" as const,
         candidate,
@@ -719,6 +721,13 @@ describe("Whole Foods Market sibling seller attribution and post-match promotion
     };
     const main = await seedVerifiedAmazonCharge(moneyToMinor(50), "Amazon.com");
     const tip = await seedVerifiedAmazonCharge(moneyToMinor(5), "Amazon Tips");
+    // Drop the "Amazon Tips" alias before promotion so it is a non-alias
+    // descriptor: convergeSiblingOrderVendor must still downgrade its
+    // confirmsMerchant flag rather than letting the moved allocation self-vote.
+    await h.db
+      .update(vendor)
+      .set({ aliases: ["Amazon", "Amazon.com"] })
+      .where(eq(vendor.id, h.amazon.id));
 
     const obsId = await insertObservation(h, {
       vendorId: h.amazon.id,
@@ -778,6 +787,9 @@ describe("Whole Foods Market sibling seller attribution and post-match promotion
     expect(allocs.map((a) => a.transactionId).sort()).toEqual(
       [main.tx.id, tip.tx.id].sort(),
     );
+    // Amazon.com / Amazon Tips descriptors match Amazon, not the promoted
+    // Whole Foods Market Vendor, so confirmsMerchant must be downgraded to false.
+    expect(allocs.every((a) => !a.confirmsMerchant)).toBe(true);
 
     // Undo of the promoted split-payment fold MUST verify the post-promotion
     // digest cleanly and restore both retired Amazon bank lumps.
@@ -810,6 +822,12 @@ describe("Whole Foods Market sibling seller attribution and post-match promotion
     expect(liveAfterUndo.every((row) => row.vendorId === h.amazon.id)).toBe(
       true,
     );
+    const allocsAfterUndo = await h.db
+      .select()
+      .from(financialTransactionAllocation)
+      .where(notDeleted(financialTransactionAllocation));
+    expect(allocsAfterUndo).toHaveLength(2);
+    expect(allocsAfterUndo.every((a) => a.confirmsMerchant)).toBe(true);
   });
 
   it("settles a subsequent Amazon bank charge onto an order-first promoted WFM Purchase without duplicating, while ignoring unrelated in-store WFM Purchases", async () => {
@@ -1061,39 +1079,22 @@ describe("Whole Foods Market sibling seller attribution and post-match promotion
         },
       ],
     );
-    const obsId = randomUUID();
-    const checksum = randomUUID().replace(/-/g, "").repeat(2);
-    const crossMemberCandidate: ExtractedOrderCandidate = {
-      orderId,
-      merchant: "Whole Foods Market",
-      orderedAt: orderDate,
-      currency: "USD",
-      printedGrandTotal: 22,
-      sourceEvent: "confirmation",
-      payments: [],
-      lines: [{ title: "Synthetic Bread", amount: 22, lineKind: "principal" }],
-    };
-    const crossObsBase = {
-      id: obsId,
+    const obsId = await insertObservation(h, {
       vendorId: h.amazon.id,
-      orderKey: `order:${h.amazon.id}:${orderId}`,
+      orderId,
       purchaseId: otherPurchase!.id,
-      emailId: null,
-      sourceKind: "browser_order" as const,
-      sourceExternalKey: `synthetic:${obsId}`,
-      sourceClaimId: null,
-      ledgerPartyId: h.member.id,
-      extraction: { status: "ready" as const, candidate: crossMemberCandidate },
-    };
-    await h.db.insert(sourceOrderObservation).values({
-      ...crossObsBase,
-      checksum,
-      contentFingerprint: checksum,
-      productBindings: [],
-      factKeys: [
-        `row:SourceOrderObservation:${obsId}`,
-        ...orderObservationFactKeys(crossObsBase),
-      ],
+      sourceKind: "browser_order",
+      candidate: {
+        orderId,
+        merchant: "Whole Foods Market",
+        orderedAt: orderDate,
+        currency: "USD",
+        printedGrandTotal: 22,
+        sourceEvent: "confirmation",
+        lines: [
+          { title: "Synthetic Bread", amount: 22, lineKind: "principal" },
+        ],
+      },
     });
     const outcome = await reconcilePurchaseOrder(
       ctx.db,
@@ -1124,39 +1125,22 @@ describe("Whole Foods Market sibling seller attribution and post-match promotion
         statedTotal: moneyToMinor(18),
       },
     ]);
-    const obsId = randomUUID();
-    const checksum = randomUUID().replace(/-/g, "").repeat(2);
-    const candidate: ExtractedOrderCandidate = {
-      orderId,
-      merchant: "Whole Foods Market",
-      orderedAt: orderDate,
-      currency: "USD",
-      printedGrandTotal: 18,
-      sourceEvent: "confirmation",
-      payments: [],
-      lines: [{ title: "Synthetic Fruit", amount: 18, lineKind: "principal" }],
-    };
-    const obsBase = {
-      id: obsId,
+    const obsId = await insertObservation(h, {
       vendorId: h.amazon.id,
-      orderKey: `order:${h.amazon.id}:${orderId}`,
+      orderId,
       purchaseId: unowned!.id,
-      emailId: null,
-      sourceKind: "mail_message" as const,
-      sourceExternalKey: `synthetic:${obsId}`,
-      sourceClaimId: null,
       ledgerPartyId: null,
-      extraction: { status: "ready" as const, candidate },
-    };
-    await h.db.insert(sourceOrderObservation).values({
-      ...obsBase,
-      checksum,
-      contentFingerprint: checksum,
-      productBindings: [],
-      factKeys: [
-        `row:SourceOrderObservation:${obsId}`,
-        ...orderObservationFactKeys(obsBase),
-      ],
+      candidate: {
+        orderId,
+        merchant: "Whole Foods Market",
+        orderedAt: orderDate,
+        currency: "USD",
+        printedGrandTotal: 18,
+        sourceEvent: "confirmation",
+        lines: [
+          { title: "Synthetic Fruit", amount: 18, lineKind: "principal" },
+        ],
+      },
     });
     await reconcilePurchaseOrder(
       ctx.db,
@@ -1177,7 +1161,7 @@ describe("Whole Foods Market sibling seller attribution and post-match promotion
   it("keeps Amazon Fresh, 365-brand ordinary orders, and conflicting WFM+Fresh evidence under Amazon, and promotes cancelled WFM orders", async () => {
     const h = await setupVendors();
 
-    // 1. Amazon Fresh stays on Amazon even if a WFM-like email exists? No, Fresh alone stays Amazon.
+    // 1. Amazon Fresh alone stays on Amazon.
     const freshOrderId = "111-0000006-0000001";
     const freshObs = await insertObservation(h, {
       vendorId: h.amazon.id,

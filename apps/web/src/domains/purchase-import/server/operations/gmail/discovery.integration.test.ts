@@ -83,42 +83,31 @@ const gmail = (overrides: Partial<GmailProvider> = {}): GmailProvider => ({
   getAttachment: async () => ({}),
   ...overrides,
 });
-const listMailDiscovery = (
-  ...args: Parameters<typeof listMailDiscoveryImplementation>
-) =>
-  withTestRunExecution(
-    args[0],
-    args[1].runId,
-    () => listMailDiscoveryImplementation(...args),
-    { generation: args[1].attempt },
-  );
-const saveMailDiscoveryBatch = (
-  ...args: Parameters<typeof saveMailDiscoveryBatchImplementation>
-) =>
-  withTestRunExecution(
-    args[0],
-    args[1].runId,
-    () => saveMailDiscoveryBatchImplementation(...args),
-    { generation: args[1].attempt },
-  );
-const finishMailDiscovery = (
-  ...args: Parameters<typeof finishMailDiscoveryImplementation>
-) =>
-  withTestRunExecution(
-    args[0],
-    args[1].runId,
-    () => finishMailDiscoveryImplementation(...args),
-    { generation: args[1].attempt },
-  );
-const continueMailDiscovery = (
-  ...args: Parameters<typeof continueMailDiscoveryImplementation>
-) =>
-  withTestRunExecution(
-    args[0],
-    args[1].runId,
-    () => continueMailDiscoveryImplementation(...args),
-    { generation: args[1].attempt },
-  );
+const wrapMailDiscovery =
+  <
+    A extends [
+      Parameters<typeof listMailDiscoveryImplementation>[0],
+      Readonly<{ runId: string; attempt: number }>,
+      ...unknown[],
+    ],
+    R,
+  >(
+    fn: (...args: A) => Promise<R>,
+  ) =>
+  (...args: A) =>
+    withTestRunExecution(args[0], args[1].runId, () => fn(...args), {
+      generation: args[1].attempt,
+    });
+const listMailDiscovery = wrapMailDiscovery(listMailDiscoveryImplementation);
+const saveMailDiscoveryBatch = wrapMailDiscovery(
+  saveMailDiscoveryBatchImplementation,
+);
+const finishMailDiscovery = wrapMailDiscovery(
+  finishMailDiscoveryImplementation,
+);
+const continueMailDiscovery = wrapMailDiscovery(
+  continueMailDiscoveryImplementation,
+);
 describe("scheduled Gmail discovery", () => {
   const ctx = withTestDb();
   afterEach(() => {
@@ -2164,5 +2153,83 @@ describe("scheduled Gmail discovery", () => {
     expect(await listMailDiscovery(ctx.db, state.params, seam)).toEqual({
       kind: "stopped",
     });
+  });
+
+  it("pauses authorization and returns stopped when the checkpoint transaction rejects with GmailAuthorizationError", async () => {
+    const { params } = await seed({ targeted: false });
+    const seam = ports(gmail());
+    await listMailDiscovery(ctx.db, params, seam);
+    vi.spyOn(runProgress, "recordRunProgress").mockRejectedValueOnce(
+      new GmailAuthorizationError("Synthetic revoked auth during checkpoint"),
+    );
+    await expect(
+      saveMailDiscoveryBatch(ctx.db, params, 0, seam),
+    ).resolves.toEqual({ kind: "stopped" });
+    expect((await readRun(params.runId)).status).toBe("paused_auth");
+  });
+
+  it("does not increment deleted progress when a page with message_deleted events relists", async () => {
+    const { params } = await seed({ targeted: false });
+    const seam = ports(
+      gmail({
+        listHistory: async () => ({
+          historyId: "125",
+          history: [
+            {
+              id: "120",
+              messagesDeleted: [{ message: { id: "deleted-synthetic-1" } }],
+            },
+          ],
+        }),
+      }),
+    );
+    await listMailDiscovery(ctx.db, params, seam);
+    await getDb(ctx.db).delete(mailboxCursor);
+
+    expect(await saveMailDiscoveryBatch(ctx.db, params, 0, seam)).toEqual({
+      kind: "relist",
+    });
+    const progress = mailboxDiscoveryProgress.parse(
+      (await readRun(params.runId)).progress,
+    );
+    expect(progress.deleted).toBe(0);
+    expect(progress.pagesDone).toBe(0);
+  });
+
+  it("skips creating a zero-work new_mail Run when jsonb-normalized coverage matches canonically", async () => {
+    const { params } = await seed({ targeted: true });
+    const empty = ports(
+      gmail({
+        listMessages: async () => ({ messages: [] }),
+        listHistory: async () => ({ historyId: "110" }),
+      }),
+    );
+    await listMailDiscovery(ctx.db, params, empty);
+    await saveMailDiscoveryBatch(ctx.db, params, 0, empty);
+    await finishMailDiscovery(ctx.db, params);
+    // Mark all scoped queries completed so only a zero-work new_mail check remains.
+    const [cursor] = await getDb(ctx.db).select().from(mailboxCursor);
+    if (!cursor?.coverage) throw new Error("Synthetic cursor missing");
+    await getDb(ctx.db)
+      .update(mailboxCursor)
+      .set({
+        coverage: {
+          ...cursor.coverage,
+          scoped: cursor.coverage.scoped.map((query) => ({
+            ...query,
+            completed: true,
+            pageToken: null,
+          })),
+        },
+      })
+      .where(eq(mailboxCursor.id, cursor.id));
+    const beforeCount = (await created()).length;
+
+    const launch = await startMailDiscovery(ctx.db, {
+      skipZeroWorkNewMail: true,
+      providerForUser: empty.providerForUser,
+    });
+    expect(launch.started).toBe(0);
+    expect(await created()).toHaveLength(beforeCount);
   });
 });

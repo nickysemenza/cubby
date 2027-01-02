@@ -465,7 +465,7 @@ export async function readShipmentTimeline(db: Database, code: string) {
     ? await getDb(db)
         .select({ date: purchase.date })
         .from(purchase)
-        .where(and(eq(purchase.id, row.purchaseId)))
+        .where(and(eq(purchase.id, row.purchaseId), notDeleted(purchase)))
         .limit(1)
     : [];
   return shipmentTimelineOut.parse({

@@ -24,7 +24,6 @@ const loadGardenEntryQualityRecords = qualityRecords(
   },
 );
 
-/** Bump when the rules or their declared scoring metadata change. */
 const GARDEN_ENTRY_QUALITY_RULES_VERSION = 2;
 
 export const gardenEntryChecks = defineStoredEntityChecks({

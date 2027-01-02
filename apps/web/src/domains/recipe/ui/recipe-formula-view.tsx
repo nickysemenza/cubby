@@ -524,16 +524,18 @@ function SubRecipeChildren({
   );
 }
 
-function ScalingPill({
+export function ScalingPill({
   pct,
   isBase,
   name,
   onPick,
+  displayText,
 }: {
   pct: number | null | undefined;
   isBase: boolean;
   name: string;
   onPick: () => void;
+  displayText?: string;
 }) {
   if (pct == null) {
     return <span className="text-xs text-muted-foreground">—</span>;
@@ -556,7 +558,7 @@ function ScalingPill({
           : "border-transparent hover:border-hairline-strong hover:text-primary",
       )}
     >
-      {isBase ? "100.0%" : formatScalingPct(pct)}
+      {displayText ?? (isBase ? "100.0%" : formatScalingPct(pct))}
     </button>
   );
 }

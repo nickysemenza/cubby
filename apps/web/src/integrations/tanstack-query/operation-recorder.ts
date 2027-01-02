@@ -87,6 +87,24 @@ const REDACTED = "[redacted]";
  */
 export function redactOperationInput(input: unknown, depth = 0): unknown {
   if (depth > 8 || input === null || typeof input !== "object") return input;
+  if (input instanceof Date) return input;
+  if (input instanceof Error) {
+    const redacted: Record<string, unknown> = {
+      name: input.name,
+      message: input.message,
+    };
+    if ("cause" in input && input.cause !== undefined) {
+      redacted.cause = redactOperationInput(input.cause, depth + 1);
+    }
+    for (const [key, value] of Object.entries(input)) {
+      redacted[key] = CREDENTIAL_KEYS.has(
+        key.toLowerCase().replace(/[^a-z]/gu, ""),
+      )
+        ? REDACTED
+        : redactOperationInput(value, depth + 1);
+    }
+    return redacted;
+  }
   if (Array.isArray(input))
     return input.map((item) => redactOperationInput(item, depth + 1));
   return Object.fromEntries(
@@ -159,19 +177,22 @@ export function finishObservedOperation<Failure>(
       durationMs,
     });
   }
-  const payload = {
-    transport: observed.transport,
-    entity: observed.entity,
-    elapsedMs: Math.round(durationMs),
-    outcome,
-    ...(failure !== undefined
-      ? { error: failure }
-      : { result: options.result }),
-  };
-  if (outcome === "error" && "window" in globalThis)
-    console.error(`<< ${observed.id} ${observed.operation}`, payload);
-  else if (consoleEnabled())
-    console.log(`<< ${observed.id} ${observed.operation}`, payload);
+  const shouldLogError = outcome === "error" && "window" in globalThis;
+  const shouldLog = !shouldLogError && consoleEnabled();
+  if (shouldLogError || shouldLog) {
+    const payload = {
+      transport: observed.transport,
+      entity: observed.entity,
+      elapsedMs: Math.round(durationMs),
+      outcome,
+      ...(failure !== undefined
+        ? { error: redactOperationInput(failure) }
+        : { result: redactOperationInput(options.result) }),
+    };
+    if (shouldLogError)
+      console.error(`<< ${observed.id} ${observed.operation}`, payload);
+    else console.log(`<< ${observed.id} ${observed.operation}`, payload);
+  }
 }
 
 export function operationHeaders(observed: ObservedOperation): HeadersInit {

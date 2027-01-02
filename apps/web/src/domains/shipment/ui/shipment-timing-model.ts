@@ -1160,21 +1160,6 @@ export function buildShipmentListUrl(opts: {
 }
 
 /**
- * Clamp a selected calendar bucket (`start..end`) to its originating query
- * bounds (`from..to`) so selecting a partial boundary bucket never expands a
- * filtered date range. Returns `null` when disjoint.
- */
-export function clampDateRangeToBounds(
-  range: { start: string; end: string },
-  bounds: { from: string; to: string },
-): { start: string; end: string } | null {
-  const start = range.start < bounds.from ? bounds.from : range.start;
-  const end = range.end > bounds.to ? bounds.to : range.end;
-  if (start > end) return null;
-  return { start, end };
-}
-
-/**
  * Clamp an applied sub-range filter (`from..to`) to the active outer window
  * (`bounds`) so a report filter cannot silently widen the query beyond the
  * selected window. Returns `null` if the filter is absent or disjoint.
@@ -1189,6 +1174,22 @@ export function clampAppliedDateRange(
   const to = range.to > bounds.to ? bounds.to : range.to;
   if (from > to) return null;
   return { from, to };
+}
+
+/**
+ * Clamp a selected calendar bucket (`start..end`) to its originating query
+ * bounds (`from..to`) so selecting a partial boundary bucket never expands a
+ * filtered date range. Returns `null` when disjoint.
+ */
+export function clampDateRangeToBounds(
+  range: { start: string; end: string },
+  bounds: { from: string; to: string },
+): { start: string; end: string } | null {
+  const clamped = clampAppliedDateRange(
+    { from: range.start, to: range.end },
+    bounds,
+  );
+  return clamped ? { start: clamped.from, end: clamped.to } : null;
 }
 
 const SHIPPING_ROWS_ALLOWED_KEYS = new Set(

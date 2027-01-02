@@ -147,7 +147,6 @@ export const openRunImportReviews = (runId: ReturnType<typeof sql>) => sql`(
 /** The status reads show: retired and rejected findings read dismissed. */
 export const importReviewStatus = z.enum(["open", "applied", "dismissed"]);
 
-/** `open` while pending and current. */
 export const presentedReviewStatus = (row: typeof importReviewGap) =>
   sql<
     z.infer<typeof importReviewStatus>

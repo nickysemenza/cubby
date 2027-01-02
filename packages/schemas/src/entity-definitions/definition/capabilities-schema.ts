@@ -377,106 +377,98 @@ export const buildCapabilitiesSchemas = (
       });
     });
 
-  const entityCapabilitiesMetadataSchema = z
-    .strictObject({
-      /** Writes land in the audit log; opt out with `false`. */
-      auditable: flag(true),
-      /** Member-facing creations eligible for unattended-result alerts. */
-      backgroundResultAlert: z
-        .object({
-          amountField: z.string().optional(),
-          group: z.object({ entity: z.string(), field: z.string() }).optional(),
-        })
-        .nullable()
-        .optional()
-        .default(null),
-      /**
-       * Direct image storage only. Display imagery is universal and resolved
-       * independently from this storage declaration.
-       */
-      images: imagePolicyMetadataSchema.prefault({}),
-      /** Contributes a live row count; opt out with `false`. */
-      countable: flag(true),
-      /** Rows carry `deletedAt`; opt out with `false`. */
-      softDelete: flag(true),
-      delete: entityDeleteMetadataSchema.nullable().optional(),
-      merge: flag(false),
-      /**
-       * `specialized`: web merges through its own flow (a reviewed preview, a
-       * domain merge operation or an extra rule) rather than the generic kernel
-       * merge dialog, so native selections hand the merge to web instead of
-       * running the kernel merge. Requires `merge`.
-       */
-      mergeFlow: z
-        .enum(["generic", "specialized"])
-        .optional()
-        .default("generic"),
-      /**
-       * Whether merges of this entity record a transaction-scoped write
-       * receipt and support generic `undoMerge`. Requires `merge`.
-       */
-      mergeUndo: flag(false),
-      /**
-       * Who serves delete and merge. Derived as `kernel` for each declared
-       * capability; declare it only when a workflow owns one (cookbook).
-       */
-      operationOwners: z
-        .strictObject({
-          delete: z.enum(["kernel", "workflow"]).nullable(),
-          merge: z.enum(["kernel", "workflow"]).nullable(),
-        })
-        .optional(),
-      /**
-       * MCP operations, only for an entity without a kernel repository (USDA).
-       * A kernel entity exposes every kernel action except `mcpExclude`.
-       */
-      mcp: z.array(nonEmptyString()).optional(),
-      /** Kernel actions kept off MCP, each with the reason. */
-      mcpExclude: z
-        .record(nonEmptyString(), nonEmptyString("must give a reason"))
-        .optional()
-        .default({}),
-      /**
-       * `resources.<entity>.timeline`: `default` is the audit log plus the
-       * declared date fields; `custom` binds `extensions.ports.timeline`.
-       */
-      timeline: orNull(z.enum(timelineModes)),
-      /**
-       * Review families this entity owes beyond its fields' own `control.suggest`:
-       * a detector produces pending Suggestions touching these records, and the
-       * record scope of the Suggestions list reads this.
-       */
-      suggestions: z
-        .array(z.enum(["transfer_pair"]))
-        .optional()
-        .default([]),
-      /**
-       * `readOnly`: the kernel serves get/list/search only, whatever the
-       * other capabilities say; writes stay with the entity's own workflows.
-       */
-      lifecycle: z.enum(["mutable", "readOnly"]).optional().default("mutable"),
-      resolve: orNull(entityResolveMetadataSchema),
-      /**
-       * Data-quality checks: the compiler synthesizes the `dataQuality` and
-       * `dataGaps` model fields, the `dataStatus`/`dataGap` filter descriptors
-       * and the `dataQualityScore` sort from this one block; the web repo binds
-       * each check id to SQL in `server/generic/data-quality/repo/checks`.
-       */
-      dataQuality: orNull(entityDataQualityMetadataSchema),
-      /**
-       * Field policies keyed by this entity's classifier values; compiled to
-       * `classification-field-policies.gen.ts` and read by one evaluator
-       * (`@cubby/schemas/classification-field-policy`).
-       */
-      classificationPolicies: z
-        .array(classificationPolicyMetadataSchema)
-        .optional()
-        .default([]),
-    })
-    .transform(({ operationOwners, ...capabilities }) => ({
-      ...capabilities,
-      operationOwners,
-    }));
+  const entityCapabilitiesMetadataSchema = z.strictObject({
+    /** Writes land in the audit log; opt out with `false`. */
+    auditable: flag(true),
+    /** Member-facing creations eligible for unattended-result alerts. */
+    backgroundResultAlert: z
+      .object({
+        amountField: z.string().optional(),
+        group: z.object({ entity: z.string(), field: z.string() }).optional(),
+      })
+      .nullable()
+      .optional()
+      .default(null),
+    /**
+     * Direct image storage only. Display imagery is universal and resolved
+     * independently from this storage declaration.
+     */
+    images: imagePolicyMetadataSchema.prefault({}),
+    /** Contributes a live row count; opt out with `false`. */
+    countable: flag(true),
+    /** Rows carry `deletedAt`; opt out with `false`. */
+    softDelete: flag(true),
+    delete: entityDeleteMetadataSchema.nullable().optional(),
+    merge: flag(false),
+    /**
+     * `specialized`: web merges through its own flow (a reviewed preview, a
+     * domain merge operation or an extra rule) rather than the generic kernel
+     * merge dialog, so native selections hand the merge to web instead of
+     * running the kernel merge. Requires `merge`.
+     */
+    mergeFlow: z.enum(["generic", "specialized"]).optional().default("generic"),
+    /**
+     * Whether merges of this entity record a transaction-scoped write
+     * receipt and support generic `undoMerge`. Requires `merge`.
+     */
+    mergeUndo: flag(false),
+    /**
+     * Who serves delete and merge. Derived as `kernel` for each declared
+     * capability; declare it only when a workflow owns one (cookbook).
+     */
+    operationOwners: z
+      .strictObject({
+        delete: z.enum(["kernel", "workflow"]).nullable(),
+        merge: z.enum(["kernel", "workflow"]).nullable(),
+      })
+      .optional(),
+    /**
+     * MCP operations, only for an entity without a kernel repository (USDA).
+     * A kernel entity exposes every kernel action except `mcpExclude`.
+     */
+    mcp: z.array(nonEmptyString()).optional(),
+    /** Kernel actions kept off MCP, each with the reason. */
+    mcpExclude: z
+      .record(nonEmptyString(), nonEmptyString("must give a reason"))
+      .optional()
+      .default({}),
+    /**
+     * `resources.<entity>.timeline`: `default` is the audit log plus the
+     * declared date fields; `custom` binds `extensions.ports.timeline`.
+     */
+    timeline: orNull(z.enum(timelineModes)),
+    /**
+     * Review families this entity owes beyond its fields' own `control.suggest`:
+     * a detector produces pending Suggestions touching these records, and the
+     * record scope of the Suggestions list reads this.
+     */
+    suggestions: z
+      .array(z.enum(["transfer_pair"]))
+      .optional()
+      .default([]),
+    /**
+     * `readOnly`: the kernel serves get/list/search only, whatever the
+     * other capabilities say; writes stay with the entity's own workflows.
+     */
+    lifecycle: z.enum(["mutable", "readOnly"]).optional().default("mutable"),
+    resolve: orNull(entityResolveMetadataSchema),
+    /**
+     * Data-quality checks: the compiler synthesizes the `dataQuality` and
+     * `dataGaps` model fields, the `dataStatus`/`dataGap` filter descriptors
+     * and the `dataQualityScore` sort from this one block; the web repo binds
+     * each check id to SQL in `server/generic/data-quality/repo/checks`.
+     */
+    dataQuality: orNull(entityDataQualityMetadataSchema),
+    /**
+     * Field policies keyed by this entity's classifier values; compiled to
+     * `classification-field-policies.gen.ts` and read by one evaluator
+     * (`@cubby/schemas/classification-field-policy`).
+     */
+    classificationPolicies: z
+      .array(classificationPolicyMetadataSchema)
+      .optional()
+      .default([]),
+  });
 
   const entityContractMetadataSchema = z.strictObject({
     create: sourceRefMetadataSchema.nullable().optional(),

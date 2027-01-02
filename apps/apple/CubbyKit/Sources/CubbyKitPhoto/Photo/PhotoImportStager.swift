@@ -1006,7 +1006,17 @@ public actor PhotoImportCommitTransaction {
             guard let detail = details[entry.item.staged.imageID] else {
                 throw PhotoImportCommitFailure.commitInvariant(imageIDs)
             }
-            if entry.destination == .unattached {
+            func targetEntityIDs() throws -> [String] {
+                guard let route = PhotoImportCatalog.ingressRoutes.first(where: { $0.id == entry.routeID })
+                else {
+                    throw PhotoImportCommitFailure.commitInvariant(imageIDs)
+                }
+                return detail.associations.compactMap {
+                    $0.entityKind.rawValue == route.target.rawValue ? $0.entityId : nil
+                }
+            }
+            switch entry.destination {
+            case .unattached:
                 // Existing uploaded status predates the request and cannot confirm its sighting.
                 guard !entry.item.staged.reusedExisting else {
                     throw PhotoImportCommitFailure.commitOutcomeUncertain(imageIDs)
@@ -1014,20 +1024,14 @@ public actor PhotoImportCommitTransaction {
                 guard detail.status == .uploaded else {
                     throw PhotoImportCommitFailure.commitInvariant(imageIDs)
                 }
-                continue
-            }
-            guard let route = PhotoImportCatalog.ingressRoutes.first(where: { $0.id == entry.routeID }) else {
-                throw PhotoImportCommitFailure.commitInvariant(imageIDs)
-            }
-            let associations = detail.associations.filter { $0.entityKind.rawValue == route.target.rawValue }
-            switch entry.destination {
             case .create(let draftID):
+                let entityIDs = try targetEntityIDs()
                 // An already-active image may carry an older association of the same type; without
                 // a known created id that cannot prove this commit won.
                 if entry.item.staged.reusedExisting {
                     throw PhotoImportCommitFailure.commitOutcomeUncertain(imageIDs)
                 }
-                let candidates = Set(associations.map(\.entityId))
+                let candidates = Set(entityIDs)
                 guard detail.status == .uploaded, candidates.count == 1, let created = candidates.first else {
                     throw PhotoImportCommitFailure.commitInvariant(imageIDs)
                 }
@@ -1036,10 +1040,9 @@ public actor PhotoImportCommitTransaction {
                 }
                 recovered[draftID] = created
             case .existing(let candidateID):
-                guard detail.status == .uploaded, associations.contains(where: { $0.entityId == candidateID })
+                let entityIDs = try targetEntityIDs()
+                guard detail.status == .uploaded, entityIDs.contains(candidateID)
                 else { throw PhotoImportCommitFailure.commitInvariant(imageIDs) }
-            case .unattached:
-                break
             }
         }
         for (draftID, created) in recovered where journal.createdDestinations[draftID] == nil {

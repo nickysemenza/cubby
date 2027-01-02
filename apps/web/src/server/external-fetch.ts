@@ -300,22 +300,14 @@ function assertAdvertisedSize(response: Response, maxBytes: number): void {
   }
 }
 
-export async function readResponseWithLimit(
-  response: Response,
+/** Read a ReadableStream into a contiguous buffer, failing once `maxBytes` is crossed. */
+export async function readBoundedStream(
+  body: ReadableStream<Uint8Array> | null,
   maxBytes: number,
-): Promise<Uint8Array> {
-  try {
-    assertAdvertisedSize(response, maxBytes);
-  } catch (error) {
-    // SILENT: cancellation must release the deadline without replacing the original size diagnostic.
-    await response.body?.cancel(error).catch(() => {
-      // SILENT: the stream reports the original abort reason below.
-    });
-    throw error;
-  }
-  if (!response.body) return new Uint8Array();
-
-  const reader = response.body.getReader();
+  onLimitExceeded: () => Error,
+): Promise<Uint8Array<ArrayBuffer>> {
+  if (!body) return new Uint8Array(new ArrayBuffer(0));
+  const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
@@ -325,10 +317,7 @@ export async function readResponseWithLimit(
       if (!value) continue;
       total += value.byteLength;
       if (total > maxBytes) {
-        const error = new ExternalFetchError(
-          `External response exceeds ${maxBytes} bytes`,
-          "body-too-large",
-        );
+        const error = onLimitExceeded();
         await reader.cancel(error).catch(() => {
           // SILENT: a cleanup failure must not replace the size diagnostic.
         });
@@ -339,15 +328,38 @@ export async function readResponseWithLimit(
   } finally {
     reader.releaseLock();
   }
-
   return concatBytes(chunks);
 }
 
+export async function readResponseWithLimit(
+  response: Response,
+  maxBytes: number,
+): Promise<Uint8Array> {
+  try {
+    assertAdvertisedSize(response, maxBytes);
+  } catch (error) {
+    // SILENT: cancellation must release the deadline without replacing the original size diagnostic.
+    await response.body?.cancel(error).catch(() => {});
+    throw error;
+  }
+  return readBoundedStream(
+    response.body,
+    maxBytes,
+    () =>
+      new ExternalFetchError(
+        `External response exceeds ${maxBytes} bytes`,
+        "body-too-large",
+      ),
+  );
+}
+
 /** Join byte chunks into one contiguous buffer. */
-export function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
+export function concatBytes(
+  chunks: readonly Uint8Array[],
+): Uint8Array<ArrayBuffer> {
   let total = 0;
   for (const chunk of chunks) total += chunk.byteLength;
-  const result = new Uint8Array(total);
+  const result = new Uint8Array(new ArrayBuffer(total));
   let offset = 0;
   for (const chunk of chunks) {
     result.set(chunk, offset);
@@ -361,7 +373,16 @@ export function responseBodyWithLimit(
   response: Response,
   maxBytes: number,
 ): ReadableStream<Uint8Array> {
-  assertAdvertisedSize(response, maxBytes);
+  try {
+    assertAdvertisedSize(response, maxBytes);
+  } catch (error) {
+    // SILENT: cancellation releases the deadline timer and caller abort listener
+    // without replacing the original size diagnostic.
+    void response.body?.cancel(error).catch(() => {
+      // SILENT: the caller receives the original size diagnostic below.
+    });
+    throw error;
+  }
   if (!response.body) return new ReadableStream({ start: (c) => c.close() });
   let total = 0;
   return response.body.pipeThrough(

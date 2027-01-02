@@ -48,7 +48,7 @@ struct RecordNeedsAndTimelineTests {
         try JSONDecoder.cubby().decode(NeedsYouQuestionWire.self, from: Data(json.utf8))
     }
 
-    // MARK: Finding 1 & 9 — RecordNeedsYouModel answer recovery & server notice
+    // MARK: RecordNeedsYouModel answer recovery & server notice
 
     @Test("Refused answer rereads questions and keeps actionError visible even when no questions remain")
     func refusedAnswerRereadsAndKeepsErrorVisible() async throws {
@@ -140,7 +140,7 @@ struct RecordNeedsAndTimelineTests {
         #expect(model.hasContent)
     }
 
-    // MARK: Finding 8 — Unknown question kinds
+    // MARK: Unknown question kinds
 
     @Test("Unknown question kind never matches nil answeringID and cannot be answered")
     func unknownQuestionKindIsNotAnsweringOrAnswerable() throws {
@@ -153,7 +153,7 @@ struct RecordNeedsAndTimelineTests {
         #expect(!RecordNeedsYouModel.canAnswer(unknown))
     }
 
-    // MARK: Finding 4 — DeviceInstallStatus
+    // MARK: DeviceInstallStatus
 
     @Test("DeviceInstallStatus shows and speaks Update required and Inactive independently of pause")
     func deviceInstallStatusIndependentOfPause() {
@@ -183,7 +183,7 @@ struct RecordNeedsAndTimelineTests {
         #expect(unpausedBoth.spokenStatus == "Update required, Inactive")
     }
 
-    // MARK: Finding 5 — RecordPageLoadStore timeline generation guard
+    // MARK: RecordPageLoadStore timeline generation guard
 
     @Test("Stale timeline response neither overwrites newer results nor clears loading early")
     func staleTimelineResponseIsIgnored() async throws {

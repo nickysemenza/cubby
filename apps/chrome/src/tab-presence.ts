@@ -122,10 +122,6 @@ async function readAlertedGroups(): Promise<number[]> {
     : [];
 }
 
-async function writeAlertedGroups(ids: number[]): Promise<void> {
-  await chrome.storage.session.set({ [ALERTED_GROUPS_KEY]: ids });
-}
-
 async function activeAskingWaits(): Promise<
   Required<Pick<StoredWait, "url" | "tabId">>[]
 > {
@@ -274,7 +270,7 @@ async function syncTabGroupsUnlocked(): Promise<void> {
 
   await Promise.all([
     writeGroupMap(nextGroupMap),
-    writeAlertedGroups([...alerted]),
+    chrome.storage.session.set({ [ALERTED_GROUPS_KEY]: [...alerted] }),
   ]);
 }
 
@@ -322,6 +318,17 @@ async function syncTabGroups(): Promise<void> {
 
 let badgeRevision = 0;
 
+async function setGlobalBadge(
+  text: string,
+  color: string,
+  title: string,
+): Promise<void> {
+  await chrome.action.setBadgeText({ text }).catch(() => {});
+  await chrome.action.setBadgeBackgroundColor({ color }).catch(() => {});
+  await chrome.action.setBadgeTextColor?.({ color: "#ffffff" }).catch(() => {});
+  await chrome.action.setTitle({ title }).catch(() => {});
+}
+
 /**
  * Updates the default (window-wide) toolbar badge and tooltip across
  * waiting sign-ins/CAPTCHAs, paused carrier checks, and active reads.
@@ -365,14 +372,7 @@ async function refreshGlobalBadge(): Promise<void> {
         : pausedCarriers === 1 && waitingSites.length === 0
           ? "Package check needs verification — Cubby Capture"
           : `${attentionCount} sites need you — Cubby Capture`;
-    await chrome.action.setBadgeText({ text }).catch(() => {});
-    await chrome.action
-      .setBadgeBackgroundColor({ color: "#ce4907" })
-      .catch(() => {});
-    await chrome.action
-      .setBadgeTextColor?.({ color: "#ffffff" })
-      .catch(() => {});
-    await chrome.action.setTitle({ title }).catch(() => {});
+    await setGlobalBadge(text, "#ce4907", title);
     return;
   }
 
@@ -388,14 +388,7 @@ async function refreshGlobalBadge(): Promise<void> {
         : workingStores.length === 1
           ? `Cubby is reading ${clipStoreLabel(workingStores[0]!)}…`
           : `Cubby is reading ${clipStoreLabel(workingStores[0]!)} +${workingStores.length - 1}…`;
-    await chrome.action.setBadgeText({ text: "…" }).catch(() => {});
-    await chrome.action
-      .setBadgeBackgroundColor({ color: "#0d7d45" })
-      .catch(() => {});
-    await chrome.action
-      .setBadgeTextColor?.({ color: "#ffffff" })
-      .catch(() => {});
-    await chrome.action.setTitle({ title: workingTitle }).catch(() => {});
+    await setGlobalBadge("…", "#0d7d45", workingTitle);
     return;
   }
 

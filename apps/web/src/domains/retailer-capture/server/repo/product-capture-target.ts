@@ -87,7 +87,7 @@ import {
 } from "./history-walk";
 import { memberOwnsPurchase } from "./purchase-scope";
 import { recordedPayments } from "./recorded-payments";
-import { isAccountInRedirectBackoff } from "./redirect-backoff";
+import { readAccountRedirectBackoff } from "./redirect-backoff";
 import { resolveStoreVendor } from "./store-resolver";
 import { latestProductCaptureStoreStop, stoppedAccounts } from "./store-stops";
 import {
@@ -95,7 +95,7 @@ import {
   directWholeFoodsCaptureAccountId,
   possibleWholeFoodsPurchaseSql,
   visibleAcceptedCaptureLineWhereSql,
-  wholeFoodsAmazonAuthorityReader,
+  wholeFoodsAuthoritySession,
 } from "./whole-foods-amazon";
 
 const CAPTURE_PRODUCT_KEY = "product-capture-research:";
@@ -188,7 +188,7 @@ async function* captureProductLineBatches(
   };
   type RawCaptureQueryRow = Record<string, unknown> & Cursor;
   let cursor: Cursor | null = null;
-  const wholeFoodsAuthority = wholeFoodsAmazonAuthorityReader(db, member);
+  const wholeFoodsAuthority = wholeFoodsAuthoritySession(db, member).read;
   while (true) {
     const batch: { rows: RawCaptureQueryRow[] } = await repositoryQueries(db)
       .execute<RawCaptureQueryRow>(sql`
@@ -640,14 +640,16 @@ async function planLine(
     return null;
   if (
     !options?.memberResume &&
-    (await isAccountInRedirectBackoff(
-      db,
-      {
-        vendorAccountId: account.vendorAccountId,
-        ledgerPartyId: member.ledgerPartyId,
-      },
-      now,
-    ))
+    (
+      await readAccountRedirectBackoff(
+        db,
+        {
+          vendorAccountId: account.vendorAccountId,
+          ledgerPartyId: member.ledgerPartyId,
+        },
+        now,
+      )
+    ).active
   )
     return null;
   const stopped = await latestProductCaptureStoreStop(

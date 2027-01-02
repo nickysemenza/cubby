@@ -6,13 +6,11 @@ import { recordUndoneOrder } from "~/domains/purchase-money/server/repo/itemizat
 import { withMoneyLock } from "~/server/db/money-lock";
 import { sourceOrderObservation } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
+import { PINNED_CHROME_EXTENSION_ORIGIN } from "~/server/http/capture-origin";
 
 import { resolveBrowserInstance } from "../repo/grants";
 import { releaseHeldReceipt } from "../repo/held-receipts";
-import {
-  BROWSER_INSTANCE_HEADER,
-  PINNED_CHROME_EXTENSION_ORIGIN,
-} from "./capture-endpoint";
+import { BROWSER_INSTANCE_HEADER } from "./capture-endpoint";
 import { bookingCaptureHandlers } from "./clip-booking.fixtures";
 import {
   DAY,

@@ -365,12 +365,13 @@ function describeViolation(
   spec: EdgeAuditSpec,
   shown: number,
   trueCount: number,
+  cap = ROW_CAP,
 ): string {
   const base =
     `A live ${spec.sourceTableName} row (${spec.label}) still points at a ` +
     `soft-deleted ${spec.targetEntity} — via ${spec.edgeKey}.`;
   if (trueCount > shown) {
-    return `${base} Showing ${shown} of ${trueCount} total violations on this edge (capped at ${ROW_CAP}).`;
+    return `${base} Showing ${shown} of ${trueCount} total violations on this edge (capped at ${cap}).`;
   }
   return base;
 }
@@ -562,6 +563,11 @@ const readReferentialLivenessDetails = async (db: Database, limit?: number) => {
     "objects",
   );
 
+  const shownByArm = new Map<number, number>();
+  for (const row of detailResult) {
+    shownByArm.set(row.arm, (shownByArm.get(row.arm) ?? 0) + 1);
+  }
+
   const items = detailResult.map((row): ReferentialLivenessViolation => {
     const spec = specs[row.arm];
     if (!spec) {
@@ -570,6 +576,7 @@ const readReferentialLivenessDetails = async (db: Database, limit?: number) => {
       );
     }
     const trueCount = Number(row.count);
+    const shown = shownByArm.get(row.arm) ?? 0;
 
     return referentialLivenessViolationSchema.parse({
       edgeKey: spec.edgeKey,
@@ -588,11 +595,7 @@ const readReferentialLivenessDetails = async (db: Database, limit?: number) => {
               externalId: row.identifierValue,
             }
           : null,
-      description: describeViolation(
-        spec,
-        limit === undefined ? Math.min(ROW_CAP, trueCount) : trueCount,
-        trueCount,
-      ),
+      description: describeViolation(spec, shown, trueCount, limit ?? ROW_CAP),
     });
   });
   return { items, count: Number(detailResult[0]?.total ?? 0) };

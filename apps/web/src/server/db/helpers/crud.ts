@@ -43,11 +43,6 @@ import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 import { columnArrayParam } from "./query";
 
-/**
- * Insert a single record and return it.
- * Cleaner than manually destructuring the returning() array.
- * Accepts both Database and RepositoryQueryTransaction.
- */
 export const insertAndReturn = async <T extends PgTable>(
   db: Database | RepositoryQueryTransaction,
   table: T,
@@ -70,11 +65,6 @@ export const insertAndReturn = async <T extends PgTable>(
   });
 };
 
-/**
- * Update a single record and return it.
- * Cleaner than manually destructuring the returning() array.
- * Accepts both Database and RepositoryQueryTransaction.
- */
 export const updateAndReturn = async <T extends PgTable>(
   db: Database | RepositoryQueryTransaction,
   table: T,
@@ -560,6 +550,65 @@ type JsonContainer = Extract<JSONType, readonly JSONType[] | object>;
 const isJsonContainer = (value: JSONType | undefined): value is JsonContainer =>
   value !== null && typeof value === "object";
 
+function typedCaseValue(value: JSONType): SQL {
+  // Cast values to head off Postgres type inference issues inside CASE:
+  //   - numbers → ::double precision (preserves sparse ranks; float4 columns coerce on assignment)
+  //   - objects/arrays → JSON-encoded ::jsonb (jsonb columns, e.g.
+  //     location.valuation). node-postgres would bind a bare object as
+  //     untyped text, which Postgres can't coerce inside a CASE branch.
+  //   - strings/other → bound as-is (text).
+  if (isNumericUpdateValue(value)) return sql`${value}::double precision`;
+  if (value === null) return sql`NULL`;
+  if (isJsonContainer(value)) return sql`${JSON.stringify(value)}::jsonb`;
+  return sql`${value}`;
+}
+
+function buildColumnCaseStatement<TUpdate extends { id: string }>(
+  batch: readonly TUpdate[],
+  columnName: string,
+): SQL | null {
+  // When all rows set the column to NULL, use simple SET column = NULL.
+  // CASE WHEN with only NULL branches produces an untyped expression
+  // that can fail type resolution for typed columns like real/float4.
+  const presentCells = batch.flatMap((update) => {
+    if (!Object.hasOwn(update, columnName)) return [];
+    const value = updateValueAt(update, columnName);
+    return value === undefined ? [] : [{ id: update.id, value }];
+  });
+  if (presentCells.length === 0) return null;
+
+  const allPresent = presentCells.length === batch.length;
+  if (allPresent && presentCells.every(({ value }) => value === null)) {
+    return sql`${sql.identifier(columnName)} = NULL`;
+  }
+
+  const cases = presentCells.map(
+    ({ id, value }) =>
+      sql`WHEN ${sql.identifier("id")} = ${id} THEN ${typedCaseValue(value)}`,
+  );
+  return sql`${sql.identifier(columnName)} = CASE ${sql.join(cases, sql` `)} ELSE ${sql.identifier(columnName)} END`;
+}
+
+function buildBatchSetStatements<TUpdate extends { id: string }>(
+  batch: readonly TUpdate[],
+  touchUpdatedAt: boolean,
+): SQL[] {
+  const columnNames = [
+    ...new Set(
+      batch.flatMap((update) => Object.keys(update).filter((k) => k !== "id")),
+    ),
+  ];
+  const caseStatements: SQL[] = [];
+  for (const columnName of columnNames) {
+    const statement = buildColumnCaseStatement(batch, columnName);
+    if (statement) caseStatements.push(statement);
+  }
+  if (touchUpdatedAt) {
+    caseStatements.push(sql`${sql.identifier("updatedAt")} = NOW()`);
+  }
+  return caseStatements;
+}
+
 export async function batchUpdateWithCaseWhen<TUpdate extends { id: string }>(
   dbOrTx: RepositoryQueryClient,
   table: PgTable,
@@ -577,54 +626,12 @@ export async function batchUpdateWithCaseWhen<TUpdate extends { id: string }>(
 
     for (let i = 0; i < updates.length; i += chunkSize) {
       const batch = updates.slice(i, i + chunkSize);
+      const caseStatements = buildBatchSetStatements(batch, touchUpdatedAt);
 
-      const columnNames = Object.keys(batch[0]!).filter((k) => k !== "id");
-
-      const caseStatements: SQL[] = [];
-
-      for (const columnName of columnNames) {
-        // When all values are NULL, use simple SET column = NULL.
-        // CASE WHEN with only NULL branches produces an untyped expression
-        // that can fail type resolution for typed columns like real/float4.
-        const cells = batch.map((update) => ({
-          id: update.id,
-          value: updateValueAt(update, columnName),
-        }));
-        const allNull = cells.every(({ value }) => value === null);
-
-        if (allNull) {
-          caseStatements.push(sql`${sql.identifier(columnName)} = NULL`);
-          continue;
-        }
-
-        const cases: SQL[] = [];
-
-        for (const { id, value } of cells) {
-          // Cast values to head off Postgres type inference issues inside CASE:
-          //   - numbers → ::double precision (preserves sparse ranks; float4 columns coerce on assignment)
-          //   - objects/arrays → JSON-encoded ::jsonb (jsonb columns, e.g.
-          //     location.valuation). node-postgres would bind a bare object as
-          //     untyped text, which Postgres can't coerce inside a CASE branch.
-          //   - strings/other → bound as-is (text).
-          const typedValue = isNumericUpdateValue(value)
-            ? sql`${value}::double precision`
-            : value === null
-              ? sql`NULL`
-              : isJsonContainer(value)
-                ? sql`${JSON.stringify(value)}::jsonb`
-                : sql`${value}`;
-          cases.push(
-            sql`WHEN ${sql.identifier("id")} = ${id} THEN ${typedValue}`,
-          );
-        }
-
-        caseStatements.push(
-          sql`${sql.identifier(columnName)} = CASE ${sql.join(cases, sql` `)} END`,
-        );
+      if (caseStatements.length === 0) {
+        totalUpdated += batch.length;
+        continue;
       }
-
-      if (touchUpdatedAt)
-        caseStatements.push(sql`${sql.identifier("updatedAt")} = NOW()`);
 
       const ids = batch.map((u) => u.id);
 

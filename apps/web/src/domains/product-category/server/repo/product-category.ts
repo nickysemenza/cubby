@@ -23,7 +23,16 @@ import {
   rawProductCategorySummary,
 } from "@cubby/schemas/product-category-fields";
 import { categoryMappingSchema } from "@cubby/schemas/spending-classification";
-import { and, asc, count, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  count,
+  eq,
+  inArray,
+  isNotNull,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 import { omit } from "es-toolkit";
 import type { z } from "zod";
 
@@ -62,6 +71,8 @@ import { type ListReadOptions } from "~/server/generic/list/repo/list-projection
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
+import { effectiveFeature, parseFeature } from "./category-feature-read";
+
 const unmappedState = sqlEnumConstant(
   categoryMappingSchema.shape.state,
   categoryMappingSchema.shape.state.enum.unmapped,
@@ -89,27 +100,45 @@ const assertSpendingMappingConsistent = (
     );
 };
 
+const productCategoryAncestorsCte = (seedWhere: SQL) => sql`
+  WITH RECURSIVE ancestors AS (
+    SELECT c."id" AS root, c."id", c."parentId", c."shortcode", c."name", 0 AS depth,
+           ARRAY[c."id"] AS visited
+    FROM "ProductCategory" c
+    WHERE ${seedWhere}
+    UNION ALL
+    SELECT a.root, parent."id", parent."parentId", parent."shortcode", parent."name", a.depth + 1,
+           a.visited || parent."id"
+    FROM ancestors a
+    JOIN "ProductCategory" parent ON parent."id" = a."parentId"
+    WHERE ${notDeleted("parent")}
+      AND array_length(a.visited, 1) < ${MAX_PRODUCT_CATEGORY_DEPTH}
+      AND NOT parent."id" = ANY(a.visited)
+  )
+`;
+
+const productCategoryDescendantsCte = (seedWhere: SQL) => sql`
+  WITH RECURSIVE descendants AS (
+    SELECT c."id" AS root, c."id", ARRAY[c."id"] AS visited
+    FROM "ProductCategory" c
+    WHERE ${seedWhere}
+    UNION ALL
+    SELECT d.root, child."id", d.visited || child."id"
+    FROM descendants d
+    JOIN "ProductCategory" child ON child."parentId" = d."id"
+    WHERE ${notDeleted("child")}
+      AND array_length(d.visited, 1) < ${MAX_PRODUCT_CATEGORY_DEPTH}
+      AND NOT child."id" = ANY(d.visited)
+  )
+`;
+
 const pathsFor = async (
   db: Database | DrizzleTransaction,
   ids: readonly string[],
 ): Promise<Map<string, CategoryPathRow["path"]>> => {
   if (ids.length === 0) return new Map();
   const rows = await unwrapDb(db).execute<CategoryPathRow>(sql`
-    WITH RECURSIVE ancestors AS (
-      SELECT c."id" AS root, c."id", c."parentId", c."shortcode", c."name", 0 AS depth,
-             ARRAY[c."id"] AS visited
-      FROM "ProductCategory" c
-      WHERE c."id" = ANY(${uuidArrayParam(ids)})
-        AND ${notDeleted("c")}
-      UNION ALL
-      SELECT a.root, parent."id", parent."parentId", parent."shortcode", parent."name", a.depth + 1,
-             a.visited || parent."id"
-      FROM ancestors a
-      JOIN "ProductCategory" parent ON parent."id" = a."parentId"
-      WHERE ${notDeleted("parent")}
-        AND a.depth < ${MAX_PRODUCT_CATEGORY_DEPTH - 1}
-        AND NOT parent."id" = ANY(a.visited)
-    )
+    ${productCategoryAncestorsCte(sql`c."id" = ANY(${uuidArrayParam(ids)}) AND ${notDeleted("c")}`)}
     SELECT root, json_agg(json_build_object('id', shortcode, 'name', name) ORDER BY depth DESC) AS path
     FROM ancestors
     GROUP BY root
@@ -129,19 +158,7 @@ const productCountsFor = async (
 ): Promise<Map<string, number>> => {
   if (ids.length === 0) return new Map();
   const rows = await unwrapDb(db).execute<{ root: string; count: number }>(sql`
-    WITH RECURSIVE descendants AS (
-      SELECT c."id" AS root, c."id", ARRAY[c."id"] AS visited
-      FROM "ProductCategory" c
-      WHERE c."id" = ANY(${uuidArrayParam(ids)})
-        AND ${notDeleted("c")}
-      UNION ALL
-      SELECT d.root, child."id", d.visited || child."id"
-      FROM descendants d
-      JOIN "ProductCategory" child ON child."parentId" = d."id"
-      WHERE ${notDeleted("child")}
-        AND array_length(d.visited, 1) < ${MAX_PRODUCT_CATEGORY_DEPTH}
-        AND NOT child."id" = ANY(d.visited)
-    )
+    ${productCategoryDescendantsCte(sql`c."id" = ANY(${uuidArrayParam(ids)}) AND ${notDeleted("c")}`)}
     SELECT d.root, count(p."id")::int AS count
     FROM descendants d
     JOIN "Product" p ON p."categoryId" = d."id" AND ${notDeleted("p")}
@@ -355,14 +372,8 @@ export const assertValidParent = async (
       id: ProductCategoryId;
       depth: number;
     }>(sql`
-      WITH RECURSIVE descendants AS (
-        SELECT c."id", ARRAY[c."id"] AS visited FROM "ProductCategory" c WHERE c."id" = ${id}::uuid
-        UNION ALL
-        SELECT child."id", d.visited || child."id"
-        FROM descendants d JOIN "ProductCategory" child ON child."parentId" = d."id"
-        WHERE ${notDeleted("child")} AND array_length(d.visited, 1) < ${MAX_PRODUCT_CATEGORY_DEPTH}
-          AND NOT child."id" = ANY(d.visited)
-      ) SELECT "id", array_length(visited, 1) AS depth FROM descendants
+      ${productCategoryDescendantsCte(sql`c."id" = ${id}::uuid`)}
+      SELECT "id", array_length(visited, 1) AS depth FROM descendants
     `);
     if (descendants.rows.some((row) => row.id === parentId)) {
       throw new Error(
@@ -373,14 +384,8 @@ export const assertValidParent = async (
   }
 
   const ancestors = await unwrapDb(db).execute<{ id: ProductCategoryId }>(sql`
-    WITH RECURSIVE ancestors AS (
-      SELECT c."id", c."parentId", ARRAY[c."id"] AS visited FROM "ProductCategory" c WHERE c."id" = ${parentId}::uuid
-      UNION ALL
-      SELECT parent."id", parent."parentId", a.visited || parent."id"
-      FROM ancestors a JOIN "ProductCategory" parent ON parent."id" = a."parentId"
-      WHERE ${notDeleted("parent")} AND array_length(a.visited, 1) < ${MAX_PRODUCT_CATEGORY_DEPTH}
-        AND NOT parent."id" = ANY(a.visited)
-    ) SELECT "id" FROM ancestors
+    ${productCategoryAncestorsCte(sql`c."id" = ${parentId}::uuid`)}
+    SELECT "id" FROM ancestors
   `);
   if (ancestors.rows.length + subtreeDepth > MAX_PRODUCT_CATEGORY_DEPTH) {
     throw new Error(
@@ -632,12 +637,7 @@ export const refuseBoundCategories = async (
     throw new Error("A category with a behavior binding cannot be deleted");
 };
 
-// A category's effective feature (`resolution.inherit`), read wherever the
-// list SELECTs categories.
-import { effectiveFeature, parseFeature } from "./category-feature-read";
-
 export {
-  assertAssignableProductCategories,
   assertAssignableProductCategory,
   getCategoryFeature,
   getCategoryFeaturesByShortcode,

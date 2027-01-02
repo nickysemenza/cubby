@@ -67,14 +67,19 @@ package nonisolated struct PhotoSelectionItem: Identifiable, Sendable {
         }
     }
 
+    static func libraryMetadata(
+        for asset: PHAsset, cloudIdentifier: String?, file: PhotoFile?
+    ) -> LibraryAssetMetadata {
+        let facts = PHAssetLibraryFacts(asset: asset)
+        return LibrarySightingBuilder.metadata(from: facts, cloudIdentifier: cloudIdentifier)
+            .mergingFileEXIF(
+                camera: file?.camera, gpsLocation: file?.gpsLocation,
+                captureTimeZoneOffsetMinutes: file?.captureTimeZoneOffsetMinutes)
+    }
+
     @MainActor package func importLibraryFields(file: PhotoFile) -> ImageSightingReportFields? {
         guard case .library(let asset) = source else { return nil }
-        let metadata = LibrarySightingBuilder.metadata(
-            from: PHAssetLibraryFacts(asset: asset), cloudIdentifier: nil
-        )
-        .mergingFileEXIF(
-            camera: file.camera, gpsLocation: file.gpsLocation,
-            captureTimeZoneOffsetMinutes: file.captureTimeZoneOffsetMinutes)
+        let metadata = Self.libraryMetadata(for: asset, cloudIdentifier: nil, file: file)
         return LibrarySightingBuilder.reportFields(
             for: metadata, installationID: AppInstallationID.current.uuidString.lowercased())
     }

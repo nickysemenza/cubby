@@ -72,7 +72,8 @@ struct RootSplitView: View {
                 RootSearchToolbarButton()
             }
             ToolbarItem {
-                RootCreateToolbarButton()
+                GlobalCreateMenu()
+                    .help("Create a record")
             }
             if usesContentColumn {
                 ToolbarItem {
@@ -539,13 +540,6 @@ private struct RootSearchToolbarButton: View {
         }
         .help("Search everything (⌥⌘F)")
         .accessibilityIdentifier("global.search")
-    }
-}
-
-private struct RootCreateToolbarButton: View {
-    var body: some View {
-        GlobalCreateMenu()
-            .help("Create a record")
     }
 }
 

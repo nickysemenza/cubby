@@ -12,7 +12,6 @@ const loadProjectQualityRecords = qualityRecords("project", project, {
   endDate: project.endDate,
 });
 
-/** Bump when the rules or their declared scoring metadata change. */
 const PROJECT_QUALITY_RULES_VERSION = 2;
 
 export const projectChecks = defineStoredEntityChecks({

@@ -40,6 +40,15 @@ function hasAuthorizedHealthMetrics(
   );
 }
 
+function isHealthAuthorized(
+  metrics: readonly PlotMetricDescriptor[] | undefined,
+  healthAuthorized: boolean | undefined,
+): boolean {
+  return metrics !== undefined
+    ? healthAuthorized !== false && hasAuthorizedHealthMetrics(metrics)
+    : healthAuthorized !== false;
+}
+
 /**
  * Filter shipped starters by domain, search query, health authorization, and
  * the caller's authorized metric catalog.
@@ -50,11 +59,10 @@ export function filterAuthorizedPlotStarters(params: {
   readonly domain?: PlotDomain | "all";
   readonly query?: string;
 }): PlotFormulaStarter[] {
-  const effectiveHealthAuthorized =
-    params.metrics !== undefined
-      ? params.healthAuthorized !== false &&
-        hasAuthorizedHealthMetrics(params.metrics)
-      : params.healthAuthorized !== false;
+  const effectiveHealthAuthorized = isHealthAuthorized(
+    params.metrics,
+    params.healthAuthorized,
+  );
 
   const candidates = filterPlotStarters({
     domain: params.domain,
@@ -109,10 +117,7 @@ export function FormulaStartersPanel({
   const [expandedCalcId, setExpandedCalcId] = useState<string | null>(null);
 
   const effectiveHealthAuthorized = useMemo(
-    () =>
-      metrics !== undefined
-        ? healthAuthorized !== false && hasAuthorizedHealthMetrics(metrics)
-        : healthAuthorized !== false,
+    () => isHealthAuthorized(metrics, healthAuthorized),
     [metrics, healthAuthorized],
   );
 

@@ -38,11 +38,11 @@ import {
   updateVendor,
 } from "~/domains/vendor/server/repo/vendor";
 import { loadVendorSuggestionContext } from "~/domains/vendor/server/repo/vendor-suggestion-context";
-import type { DecisionPort } from "~/server/ai/decision-model";
 import {
   insertFieldsFixture as insertWithShortcode,
   setFieldsFixture,
 } from "~/server/ai/fields/fields.fixtures";
+import { pickDecisionPort } from "~/server/ai/fields/integration-test.fixtures";
 import { withCfEnv } from "~/server/cf-env";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import {
@@ -90,26 +90,7 @@ const ingredientSpec: ReferenceSuggestSpec<Candidate> = {
   subject: (basis) => `Product: ${basis.name ?? ""}`,
 };
 
-const pickFirst = () =>
-  vi.fn<DecisionPort>(async (input) => {
-    const keys = Object.keys(input.questions.selection.criteria);
-    const choice = keys[0]!;
-    return {
-      answers: {
-        selection: {
-          type: "choice",
-          choice,
-          confidence: 0.99,
-          probabilities: Object.fromEntries(
-            keys.map((key) => [
-              key,
-              key === choice ? 0.99 : 0.01 / (keys.length - 1),
-            ]),
-          ),
-        },
-      },
-    };
-  });
+const pickFirst = () => pickDecisionPort((entries) => entries[0]![0], 0.99);
 
 // Failure modes: the decision model offers an ingredient for a Product whose recorded
 // category's feature refuses one (accepting it would silently refile a tool
@@ -339,8 +320,7 @@ describe("reviewed linked finance category suggestions", () => {
       },
     );
     if (!allocation) throw new Error("Missing fixture allocation");
-    const decisionPort = vi.fn<DecisionPort>(async (input) => {
-      const entries = Object.entries(input.questions.selection.criteria);
+    const decisionPort = pickDecisionPort(async (entries) => {
       // Choices name categories by path; a rename must still find this one.
       const [current] = await getDb(ctx.db)
         .select({ name: spendingCategory.name })
@@ -348,22 +328,8 @@ describe("reviewed linked finance category suggestions", () => {
         .where(eq(spendingCategory.id, category.id));
       const choice = entries.find(([, label]) => label === current?.name);
       if (!choice) throw new Error("Missing fixture category choice");
-      return {
-        answers: {
-          selection: {
-            type: "choice",
-            choice: choice[0],
-            confidence: 0.96,
-            probabilities: Object.fromEntries(
-              entries.map(([key]) => [
-                key,
-                key === choice[0] ? 0.96 : 0.04 / (entries.length - 1),
-              ]),
-            ),
-          },
-        },
-      };
-    });
+      return choice[0];
+    }, 0.96);
     const runId = await ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
     const suggest = (
       entity: "purchase" | "expense" | "vendor" = "expense",

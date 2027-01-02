@@ -913,6 +913,27 @@ function matchingPages(search: string): RoutedNavItem[] {
   );
 }
 
+function CommandPageItems({
+  pages,
+  goToLeaves,
+  onGoToPage,
+}: {
+  pages: readonly RoutedNavItem[];
+  goToLeaves: readonly RoutedNavItem[];
+  onGoToPage: GoToPage;
+}) {
+  return pages.map((leaf) => (
+    <CommandItem
+      key={commandPagePath(leaf)}
+      value={`page:${commandPagePath(leaf)}`}
+      onSelect={() => onGoToPage(leaf.to, leaf.search)}
+    >
+      <leaf.icon className="size-4" />
+      <span>{commandPageLabel(leaf, goToLeaves)}</span>
+    </CommandItem>
+  ));
+}
+
 function MatchingPages({
   pages,
   onGoToPage,
@@ -925,16 +946,11 @@ function MatchingPages({
     <>
       <CommandSeparator />
       <CommandGroup heading="Go to">
-        {pages.map((leaf) => (
-          <CommandItem
-            key={commandPagePath(leaf)}
-            value={`page:${commandPagePath(leaf)}`}
-            onSelect={() => onGoToPage(leaf.to, leaf.search)}
-          >
-            <leaf.icon className="size-4" />
-            <span>{commandPageLabel(leaf, goToLeaves)}</span>
-          </CommandItem>
-        ))}
+        <CommandPageItems
+          pages={pages}
+          goToLeaves={goToLeaves}
+          onGoToPage={onGoToPage}
+        />
       </CommandGroup>
     </>
   );
@@ -1088,16 +1104,11 @@ function DefaultCommandMenu({
       {recentLeaves.length > 0 && (
         <>
           <CommandGroup heading="Recent">
-            {recentLeaves.map((leaf) => (
-              <CommandItem
-                key={commandPagePath(leaf)}
-                value={`page:${commandPagePath(leaf)}`}
-                onSelect={() => onGoToPage(leaf.to, leaf.search)}
-              >
-                <leaf.icon className="size-4" />
-                <span>{commandPageLabel(leaf, goToLeaves)}</span>
-              </CommandItem>
-            ))}
+            <CommandPageItems
+              pages={recentLeaves}
+              goToLeaves={goToLeaves}
+              onGoToPage={onGoToPage}
+            />
           </CommandGroup>
           <CommandSeparator />
         </>
@@ -1107,18 +1118,13 @@ function DefaultCommandMenu({
       <QuickActionItems actions={filteredActions} onGoToPage={onGoToPage} />
       <CommandSeparator />
       <CommandGroup heading="Go to">
-        {goToLeaves
-          .filter((leaf) => !recentPaths.has(commandPagePath(leaf)))
-          .map((leaf) => (
-            <CommandItem
-              key={commandPagePath(leaf)}
-              value={`page:${commandPagePath(leaf)}`}
-              onSelect={() => onGoToPage(leaf.to, leaf.search)}
-            >
-              <leaf.icon className="size-4" />
-              <span>{commandPageLabel(leaf, goToLeaves)}</span>
-            </CommandItem>
-          ))}
+        <CommandPageItems
+          pages={goToLeaves.filter(
+            (leaf) => !recentPaths.has(commandPagePath(leaf)),
+          )}
+          goToLeaves={goToLeaves}
+          onGoToPage={onGoToPage}
+        />
       </CommandGroup>
     </>
   );

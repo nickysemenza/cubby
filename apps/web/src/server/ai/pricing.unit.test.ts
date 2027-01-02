@@ -1,6 +1,3 @@
-import { DatabaseSync } from "node:sqlite";
-
-import type { SqlStorage } from "@cloudflare/workers-types";
 import {
   QUALITY_MODEL,
   TYPESAFE_DECISION_MODEL as DECISION_MODEL,
@@ -16,6 +13,7 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { setCfEnv, withCfEnv } from "~/server/cf-env";
+import { createTestSqlStorage } from "~/server/machinery/cron-gate/cron-gate.fixtures";
 import { CronGateDurableObjectImpl } from "~/server/machinery/cron-gate/durable-object-impl";
 import { CRON_SCHEDULES } from "~/server/worker-identity";
 import { handleScheduledInvocation } from "~/server/worker/scheduled";
@@ -30,25 +28,6 @@ type CatalogProvider = CatalogProviders[string];
 type CatalogModel = CatalogProvider["models"][string];
 type CatalogCost = NonNullable<CatalogModel["cost"]>;
 type CatalogLimit = CatalogModel["limit"];
-
-function createTestSqlStorage(): SqlStorage {
-  const db = new DatabaseSync(":memory:");
-  return {
-    exec<T extends Record<string, unknown>>(
-      query: string,
-      ...bindings: unknown[]
-    ) {
-      const stmt = db.prepare(query);
-      const trimmed = query.trim().toUpperCase();
-      if (trimmed.startsWith("SELECT")) {
-        const rows = stmt.all(...(bindings as never[])) as T[];
-        return rows[Symbol.iterator]();
-      }
-      stmt.run(...(bindings as never[]));
-      return [][Symbol.iterator]();
-    },
-  } as unknown as SqlStorage;
-}
 
 function createMemoryEdgeCache() {
   const entries = new Map<

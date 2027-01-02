@@ -12,6 +12,7 @@ import {
   type CatalogDeltaOutput,
   type CatalogSyncEntity,
 } from "@cubby/schemas/sync";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -110,13 +111,10 @@ async function computeCatalogEnvFingerprint(
   appOrigin: string,
   epochId: string,
 ): Promise<string> {
-  const payload = new TextEncoder().encode(
-    `cubby-catalog-delta:${appOrigin}:${epochId}`,
+  return (await sha256Hex(`cubby-catalog-delta:${appOrigin}:${epochId}`)).slice(
+    0,
+    16,
   );
-  const digest = await crypto.subtle.digest("SHA-256", payload);
-  return Array.from(new Uint8Array(digest).subarray(0, 8), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
 }
 
 /** Encode a structured cursor string bound to schema, member, and environment. */
@@ -151,11 +149,10 @@ export function parseCatalogDeltaCursor(
   const schemaVersion = Number(schemaVersionStr);
   if (!Number.isSafeInteger(schemaVersion) || schemaVersion <= 0) return null;
 
-  if (mode === "i" && (parts.length === 7 || parts.length === 8)) {
+  if (mode === "i" && parts.length === 8) {
     const xid = parseBigIntInRange(parts[5]!, MAX_PG_XID8);
     const revision = parseBigIntInRange(parts[6]!, MAX_PG_BIGINT);
-    const retainedRevision =
-      parts.length === 8 ? parseBigIntInRange(parts[7]!, MAX_PG_BIGINT) : 0n;
+    const retainedRevision = parseBigIntInRange(parts[7]!, MAX_PG_BIGINT);
     if (xid === null || revision === null || retainedRevision === null) {
       return null;
     }
@@ -703,13 +700,10 @@ export async function readCatalogDelta(
         revision: lastRev,
       });
     } else {
-      const retainedRevision =
-        parsedCursor?.mode === "incremental"
-          ? maxBigInt(
-              parsedCursor.retainedRevision,
-              snapshot.minRetainedRevision,
-            )
-          : snapshot.minRetainedRevision;
+      const retainedRevision = maxBigInt(
+        parsedCursor.retainedRevision,
+        snapshot.minRetainedRevision,
+      );
       nextCursor = encodeCatalogDeltaCursor({
         mode: "incremental",
         schemaVersion: CATALOG_SYNC_SCHEMA_VERSION,

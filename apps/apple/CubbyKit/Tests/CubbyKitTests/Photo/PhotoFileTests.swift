@@ -123,6 +123,30 @@ struct PhotoFileEXIFTests {
         }
     }
 
+    @Test func equatableAndHashableIncludeExifMetadata() throws {
+        let url = URL(fileURLWithPath: "/tmp/synthetic-photo.jpg")
+        let capturedAt = Date(timeIntervalSince1970: 1_700_000_000)
+        let base = try PhotoFile(
+            url: url, filename: "synthetic-photo.jpg", contentType: "image/jpeg",
+            size: 100, width: 32, height: 24, capturedAt: capturedAt)
+        let withOffset = try PhotoFile(
+            url: url, filename: "synthetic-photo.jpg", contentType: "image/jpeg",
+            size: 100, width: 32, height: 24, capturedAt: capturedAt,
+            captureTimeZoneOffsetMinutes: -420)
+        let withCamera = try PhotoFile(
+            url: url, filename: "synthetic-photo.jpg", contentType: "image/jpeg",
+            size: 100, width: 32, height: 24, capturedAt: capturedAt,
+            camera: .init(make: "Synthetic", model: "Cam 1"))
+        let withGPS = try PhotoFile(
+            url: url, filename: "synthetic-photo.jpg", contentType: "image/jpeg",
+            size: 100, width: 32, height: 24, capturedAt: capturedAt,
+            gpsLocation: .init(latitude: 10, longitude: 20))
+        #expect(base != withOffset)
+        #expect(base != withCamera)
+        #expect(base != withGPS)
+        #expect(Set([base, withOffset, withCamera, withGPS]).count == 4)
+    }
+
     // An unpunctuated offset ("+0900") is deliberately still handled by
     // `captureTimeZoneOffsetMinutes(from:)` (mirroring the pre-existing `captureDate(from:)`
     // leniency), but real Exif `OffsetTimeOriginal` is a fixed 7-byte ASCII field

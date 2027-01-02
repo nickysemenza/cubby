@@ -12,7 +12,6 @@ const loadSpendingCategoryQualityRecords = qualityRecords(
   },
 );
 
-/** Bump when the rules or their declared scoring metadata change. */
 const SPENDING_CATEGORY_QUALITY_RULES_VERSION = 2;
 
 // Policy readers use this category's own expectation. `not_expected` is a

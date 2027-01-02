@@ -4,10 +4,6 @@ import type { GardenGuidesDocumentInput } from "@cubby/schemas/garden-guide";
  * Source-specific planting-window calendar data for the household's garden
  * guides. Kept as a TypeScript module (not JSON) so `satisfies` checks it at
  * compile time instead of parsing an unverified runtime JSON import.
- *
- * Every source/guide/window value here must stay byte-for-byte identical to
- * the original `apps/web/src/server/garden/planting-guides.json` it was
- * converted from.
  */
 export const plantingGuides = {
   schemaVersion: 1,
@@ -308,14 +304,6 @@ export const plantingGuides = {
           microclimate: "bay-area",
           method: "transplant",
           months: [2, 3, 4, 5, 6, 7, 8, 9],
-          monthPart: null,
-          notes: null,
-        },
-        {
-          sourceId: "sf-bay-gardening",
-          microclimate: "foggy",
-          method: "transplant",
-          months: [10],
           monthPart: null,
           notes: null,
         },

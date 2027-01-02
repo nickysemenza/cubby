@@ -22,14 +22,15 @@ interface ParseIngredientLinesOptions {
   requireName?: boolean;
 }
 
-export const primaryIngredientName = (
-  parsed: Pick<ReadonlyDeep<WIngredient>, "items">,
-): string => parsed.items[0]?.name ?? "";
+export const primaryIngredientName = (parsed: {
+  items: readonly { name: string }[];
+}): string => parsed.items[0]?.name ?? "";
 
 /** Alternate item names when the line expresses an "or" substitution. */
-export const alternateIngredientNames = (
-  parsed: Pick<ReadonlyDeep<WIngredient>, "items" | "items_relation">,
-): string[] =>
+export const alternateIngredientNames = (parsed: {
+  items: readonly { name: string }[];
+  items_relation?: string | null;
+}): string[] =>
   parsed.items_relation === "alternate"
     ? parsed.items
         .slice(1)

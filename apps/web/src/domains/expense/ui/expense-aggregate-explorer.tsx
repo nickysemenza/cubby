@@ -831,6 +831,21 @@ function ExpenseAnalyzeCrossTab({
     metric !== "count" || !hasAllocatedBuckets(data.columnDimension);
   const showColumnCountTotal =
     metric !== "count" || !hasAllocatedBuckets(data.rowDimension);
+  const marginalDrilldownFilter = (
+    otherAxis: ExpenseAnalyzeRowDimension | null,
+    axisFilter: Record<string, string>,
+  ) =>
+    hasExcludedBuckets(otherAxis) || (otherAxis === "month" && !exactGridFilter)
+      ? null
+      : expenseAnalyzeDrilldownFilter(
+          data,
+          projection,
+          {
+            ...(otherAxis === "month" ? exactGridFilter : {}),
+            ...axisFilter,
+          },
+          filters,
+        );
   const heatMax = useMemo(() => {
     const values = data.cells
       .map((cell) =>
@@ -979,22 +994,10 @@ function ExpenseAnalyzeCrossTab({
               }
               return (
                 <AnalyzeLedgerValue
-                  filter={
-                    hasExcludedBuckets(data.columnDimension) ||
-                    (data.columnDimension === "month" && !exactGridFilter)
-                      ? null
-                      : expenseAnalyzeDrilldownFilter(
-                          data,
-                          projection,
-                          {
-                            ...(data.columnDimension === "month"
-                              ? exactGridFilter
-                              : {}),
-                            ...row.data.filter,
-                          },
-                          filters,
-                        )
-                  }
+                  filter={marginalDrilldownFilter(
+                    data.columnDimension,
+                    row.data.filter,
+                  )}
                   label={`Open ${projection}-period Ledger rows for ${row.data.label}`}
                   onOpenLedger={onOpenLedger}
                   className={cn(
@@ -1023,22 +1026,10 @@ function ExpenseAnalyzeCrossTab({
                 <>
                   {showColumnCountTotal ? (
                     <AnalyzeLedgerValue
-                      filter={
-                        hasExcludedBuckets(data.rowDimension) ||
-                        (data.rowDimension === "month" && !exactGridFilter)
-                          ? null
-                          : expenseAnalyzeDrilldownFilter(
-                              data,
-                              projection,
-                              {
-                                ...(data.rowDimension === "month"
-                                  ? exactGridFilter
-                                  : {}),
-                                ...column.filter,
-                              },
-                              filters,
-                            )
-                      }
+                      filter={marginalDrilldownFilter(
+                        data.rowDimension,
+                        column.filter,
+                      )}
                       label={`Open ${projection}-period Ledger rows for ${column.label}`}
                       onOpenLedger={onOpenLedger}
                       className={cn("w-full text-right", toneOf(total))}

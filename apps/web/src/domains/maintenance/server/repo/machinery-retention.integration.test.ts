@@ -3101,7 +3101,7 @@ describe("machinery retention", () => {
 
     const attemptA = crypto.randomUUID();
     const attemptB = crypto.randomUUID();
-    const insertedEvents = await db
+    await db
       .insert(imageProcessingEvent)
       .values([
         // Kept: latest (only) execution.receipt for attemptB sits FIRST in index order,
@@ -3208,8 +3208,6 @@ describe("machinery retention", () => {
         "active:assigned",
       ].sort(),
     );
-    expect(insertedEvents).toHaveLength(8);
-
     // Also verify draining via runMachineryRetentionPage is strictly idempotent.
     const page = await runMachineryRetentionPage(ctx.db, {
       now,
@@ -3644,7 +3642,7 @@ describe("machinery retention", () => {
       actorId: ctx.actor.userId,
     });
 
-    // Protected active reclassification target (Blocker 4): Run.input->'emails'
+    // Protected active reclassification target: Run.input->'emails'
     // on a non-terminal Run MUST block compaction.
     const withActiveReclassifyTarget = await makeEmail(
       "keep-active-reclassify-target",
@@ -4767,7 +4765,7 @@ describe("machinery retention", () => {
       "research_next",
     ] as const;
 
-    const inserted = await db
+    await db
       .insert(runOperation)
       .values([
         ...legacyKinds.map((kind) => ({
@@ -4806,8 +4804,6 @@ describe("machinery retention", () => {
       .returning({
         operationId: runOperation.operationId,
       });
-    expect(inserted).toHaveLength(legacyKinds.length * 4);
-
     const outcome = await compactEndedRunOperations(ctx.db, { now });
     expect(outcome).toEqual({ affected: legacyKinds.length * 2, more: false });
 
@@ -5125,7 +5121,7 @@ describe("machinery retention", () => {
     ).toBe(true);
   });
 
-  it("P1 #1: re-resolves getDb(db) for every query so a background pool rotated across R2 I/O never gets reused", async () => {
+  it("re-resolves getDb(db) for every query so a background pool rotated across R2 I/O never gets reused", async () => {
     const db = getDb(ctx.db);
     const mem = createMemoryR2Bucket();
 
@@ -5201,6 +5197,13 @@ describe("machinery retention", () => {
       // and all batch R2 uploads share 1 single `withInvocationDbReleased`.
       expect(getDbSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
       expect(releaseSpy).toHaveBeenCalledTimes(1);
+      const releaseOrder = releaseSpy.mock.invocationCallOrder[0]!;
+      expect(
+        getDbSpy.mock.invocationCallOrder.some((order) => order < releaseOrder),
+      ).toBe(true);
+      expect(
+        getDbSpy.mock.invocationCallOrder.some((order) => order > releaseOrder),
+      ).toBe(true);
     } finally {
       getDbSpy.mockRestore();
       releaseSpy.mockRestore();
@@ -5220,7 +5223,7 @@ describe("machinery retention", () => {
     }
   });
 
-  it("P1 #2: Worker A cleans up only its own attempt keys when field 2 upload fails, leaving Worker B's committed R2 objects intact", async () => {
+  it("Worker A cleans up only its own attempt keys when field 2 upload fails, leaving Worker B's committed R2 objects intact", async () => {
     const db = getDb(ctx.db);
     const mem = createMemoryR2Bucket();
 
@@ -5492,5 +5495,68 @@ describe("machinery retention", () => {
       `)
     ).rows[0]!;
     expect(rowYAfterInvalid.changes).toEqual(rowYAfter.changes);
+  });
+
+  it("preserves partial counts and advances cursor to the contending phase on household gate refusal", async () => {
+    const now = new Date("2026-07-01T00:00:00Z");
+    const oldCreatedAt = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
+    const rawDb = getDb(ctx.db);
+    await rawDb.insert(answer).values({
+      inputHash: "synthetic-gate-refusal-hash",
+      feature: "semantic-query",
+      producer: "model",
+      promptVersion: "1",
+      model: "synthetic-model",
+      output: { ok: true },
+      createdAt: oldCreatedAt,
+    });
+
+    // Allow the first phase (answers) to run and drain, then simulate a household
+    // gate refusal on the next phase (aiUsage).
+    let calls = 0;
+    const origExecute = rawDb.execute.bind(rawDb);
+    const origTransaction = rawDb.transaction.bind(rawDb);
+    const gateError = () => {
+      const error = new Error("Synthetic household gate busy");
+      error.name = "QueuedHouseholdGateBusyError";
+      return error;
+    };
+    rawDb.execute = (async (...args: Parameters<typeof rawDb.execute>) => {
+      calls += 1;
+      // Phase 0 (answers) executes 1 batch (affected=1, more=false), then
+      // phase 1 (aiUsage) runs next and triggers the busy gate.
+      if (calls >= 2) throw gateError();
+      return origExecute(...args);
+    }) as typeof rawDb.execute;
+    rawDb.transaction = (async (
+      ...args: Parameters<typeof rawDb.transaction>
+    ) => {
+      if (calls >= 1) throw gateError();
+      return origTransaction(...args);
+    }) as typeof rawDb.transaction;
+
+    try {
+      const partial = await runMachineryRetentionPage(ctx.db, {
+        now,
+        continueOnError: true,
+        budgetMs: 30_000,
+      });
+      expect(partial.answersPruned).toBe(1);
+      expect(partial.more).toBe(true);
+      expect(partial.cursor).toEqual({ phase: "answerRaw" });
+
+      // Calling again directly at the contending phase with zero progress rethrows.
+      await expect(
+        runMachineryRetentionPage(ctx.db, {
+          now,
+          cursor: partial.cursor,
+          continueOnError: true,
+          budgetMs: 30_000,
+        }),
+      ).rejects.toThrow(/Synthetic household gate busy/);
+    } finally {
+      rawDb.execute = origExecute;
+      rawDb.transaction = origTransaction;
+    }
   });
 });

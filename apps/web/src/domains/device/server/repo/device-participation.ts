@@ -182,13 +182,24 @@ export async function registerDeviceInstall(
   const claimOwnerlessDevice = async (
     tx: RepositoryQueryClient,
     target: { deviceId: DeviceId; deviceOwnerId: LedgerPartyId | null },
-  ) => {
-    if (!owner || target.deviceOwnerId) return;
-    await tx
+  ): Promise<boolean> => {
+    if (!owner || target.deviceOwnerId) return true;
+    const claimed = await tx
       .update(device)
       .set({ ledgerPartyId: owner })
-      .where(and(eq(device.id, target.deviceId), isNull(device.ledgerPartyId)));
+      .where(and(eq(device.id, target.deviceId), isNull(device.ledgerPartyId)))
+      .returning({ id: device.id });
+    if (claimed.length === 0) {
+      const [current] = await tx
+        .select({ ledgerPartyId: device.ledgerPartyId })
+        .from(device)
+        .where(eq(device.id, target.deviceId))
+        .limit(1);
+      target.deviceOwnerId = current?.ledgerPartyId ?? null;
+      return current?.ledgerPartyId === owner;
+    }
     target.deviceOwnerId = owner;
+    return true;
   };
 
   const refresh = async (
@@ -298,8 +309,19 @@ export async function registerDeviceInstall(
           let machineKeyAdded = false;
 
           if (resolvedParent) {
-            await claimOwnerlessDevice(savepoint, resolvedParent);
-          } else {
+            const claimed = await claimOwnerlessDevice(
+              savepoint,
+              resolvedParent,
+            );
+            if (!claimed) {
+              // Another member claimed this ownerless Device concurrently;
+              // leave the machine key with that owner and create our own Device.
+              resolvedParent = null;
+              parent = null;
+              keyForNewDevice = null;
+            }
+          }
+          if (!resolvedParent) {
             const createdDevice = await insertPayloadWithIdentity(
               savepoint,
               device,

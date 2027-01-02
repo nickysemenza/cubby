@@ -1,7 +1,5 @@
-import { displayImagesField } from "@cubby/schemas/display-images";
 import type { Entity } from "@cubby/schemas/entity";
 import { isAuditableEntity } from "@cubby/schemas/entity-manifest";
-import { fieldEnvelopeFor, fieldValueOf } from "@cubby/schemas/field-envelope";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 
 import {
@@ -16,10 +14,7 @@ import {
   useDockedEditorHost,
 } from "~/entity/editing/docked-editor-guard";
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
-import {
-  detailEntities,
-  type DetailEntity,
-} from "~/entity/model/detail-contracts";
+import { isDetailEntity } from "~/entity/entity-query";
 import { setInspectedRecord } from "~/entity/preview/inspected-record";
 import { QuerySection } from "~/ui/primitives/query-section";
 
@@ -29,6 +24,7 @@ import {
   supportsEntityGraph,
 } from "../relationships/entity-relations";
 import { EntityRelationshipPreview } from "../relationships/entity-relationship-preview";
+import { recordCoverImage } from "./entity-peek";
 import { EntityInspectorFrame, type InspectorTab } from "./inspector-frame";
 import { InspectorRecord } from "./inspector-record";
 
@@ -40,16 +36,6 @@ type EntityWorkbenchInspectorProps = {
   /** The name the list row already holds, shown until the record loads. */
   seedName?: string;
 };
-
-const recordEntities = new Set<Entity>(detailEntities);
-const isDetailEntity = (entity: Entity): entity is DetailEntity =>
-  recordEntities.has(entity);
-function recordImages(record: unknown) {
-  const envelope = fieldEnvelopeFor(record, "displayImages");
-  return envelope
-    ? (displayImagesField.nullable().parse(fieldValueOf(envelope)) ?? [])
-    : [];
-}
 
 /** The inspector shares record fields and mutations without mounting the full route. */
 export function EntityWorkbenchInspector({
@@ -109,10 +95,9 @@ function EntityWorkbenchInspectorContent({
   const sheet = isDetailEntity(entity);
   const hasRelations = !sheet && supportsEntityGraph(entity);
   const hasActivity = !sheet && isAuditableEntity(entity);
-  const recordImage = recordImages(resolvedRecord)[0] ?? undefined;
   const displayImage = useEntityDisplayImage(
     { entityKind: entity, entityId: id },
-    recordImage,
+    recordCoverImage(resolvedRecord),
   );
 
   return (

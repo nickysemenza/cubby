@@ -26,8 +26,6 @@ import {
 } from "~/server/generic/web-fetch/service/readable-markdown";
 import { htmlWasm } from "~/server/wasm-html";
 
-export type { BrowserRunBinding } from "~/server/generic/web-fetch/service/browser-run";
-
 const MAX_PAGE_MARKDOWN_CHARS = 80_000;
 const DEFAULT_PAGE_MARKDOWN_DIRECT_TIMEOUT_MS = 5_000;
 /**

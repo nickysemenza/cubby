@@ -74,11 +74,7 @@ afterEach(() => {
 it("renders one flat grid for single-photo owners, groups 2+ owners, caps at 12 with Show all, and preserves full viewer order", async () => {
   await page.viewport(1280, 900);
   harness = createBrowserTestHarness();
-  restore = overrideOperationDispatch(async (operation) => {
-    if (operation === "entityMedia.displayImages")
-      return { ok: true, data: {} };
-    return { ok: true, data: {} };
-  });
+  restore = overrideOperationDispatch(async () => ({ ok: true, data: {} }));
   const images = buildImages();
 
   const { container } = render(

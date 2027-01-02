@@ -211,6 +211,92 @@ test("scheduled update activates after its own evidence poll drains", async () =
   }
 });
 
+async function seedUpdaterMock(
+  harness: Harness,
+  options: {
+    runShortcode: string;
+    key: "__updaterNativeCalls" | "__diskUpdateCalls";
+    response:
+      | { kind: "staged"; changed: boolean }
+      | { kind: "disk"; installedVersion: string };
+    trackReloads?: boolean;
+  },
+) {
+  await harness.worker.evaluate(async (opts) => {
+    await chrome.alarms.clear("cubby-tasks");
+    await chrome.storage.session.set({
+      activeRuns: [
+        {
+          runShortcode: opts.runShortcode,
+          runUrl: `https://cubby.example/runs/${opts.runShortcode}`,
+          targetLabel: "Synthetic active run",
+          startedAt: Date.now(),
+        },
+      ],
+    });
+    const state = globalThis as Record<string, unknown>;
+    const calls: Array<{ host: string; cmd: string }> = [];
+    state[opts.key] = calls;
+    if (opts.trackReloads) {
+      state.__diskUpdateReloads = 0;
+      Object.defineProperty(chrome.runtime, "reload", {
+        configurable: true,
+        value: () => {
+          state.__diskUpdateReloads =
+            ((state.__diskUpdateReloads as number | undefined) ?? 0) + 1;
+        },
+      });
+    }
+    Object.defineProperty(chrome.runtime, "sendNativeMessage", {
+      configurable: true,
+      value: (
+        host: string,
+        request: { cmd: string },
+        done: (value: unknown) => void,
+      ) => {
+        calls.push({ host, cmd: request.cmd });
+        if (opts.response.kind === "disk") {
+          done({
+            ok: true,
+            status: "nothing_staged",
+            installedVersion: opts.response.installedVersion,
+          });
+          return;
+        }
+        if (request.cmd === "check" || request.cmd === "status") {
+          done({
+            ok: true,
+            stagedVersion:
+              opts.response.changed && request.cmd === "status"
+                ? "99.0.0.2"
+                : "99.0.0.1",
+          });
+        } else {
+          done({ ok: false });
+        }
+      },
+    });
+  }, options);
+
+  return {
+    nativeCalls: () =>
+      harness.worker.evaluate(
+        (key) =>
+          ((globalThis as Record<string, unknown>)[key] as
+            | Array<{ host: string; cmd: string }>
+            | undefined) ?? [],
+        options.key,
+      ),
+    reloadCount: () =>
+      harness.worker.evaluate(
+        () =>
+          ((globalThis as Record<string, unknown>).__diskUpdateReloads as
+            | number
+            | undefined) ?? 0,
+      ),
+  };
+}
+
 for (const replaced of [false, true]) {
   test(
     replaced
@@ -227,56 +313,11 @@ for (const replaced of [false, true]) {
         });
         const options = await connect(harness);
         await options.close();
-        await harness.worker.evaluate(async (changed) => {
-          await chrome.alarms.clear("cubby-tasks");
-          await chrome.storage.session.set({
-            activeRuns: [
-              {
-                runShortcode: "RUN-AAAA",
-                runUrl: "https://cubby.example/runs/RUN-AAAA",
-                targetLabel: "Synthetic active run",
-                startedAt: Date.now(),
-              },
-            ],
-          });
-          const calls: Array<{ host: string; cmd: string }> = [];
-          (
-            globalThis as typeof globalThis & {
-              __updaterNativeCalls?: Array<{ host: string; cmd: string }>;
-            }
-          ).__updaterNativeCalls = calls;
-          Object.defineProperty(chrome.runtime, "sendNativeMessage", {
-            configurable: true,
-            value: (
-              host: string,
-              request: { cmd: string },
-              done: (value: unknown) => void,
-            ) => {
-              calls.push({ host, cmd: request.cmd });
-              if (request.cmd === "check" || request.cmd === "status") {
-                done({
-                  ok: true,
-                  stagedVersion:
-                    changed && request.cmd === "status"
-                      ? "99.0.0.2"
-                      : "99.0.0.1",
-                });
-              } else {
-                done({ ok: false });
-              }
-            },
-          });
-        }, replaced);
-
-        const nativeCalls = () =>
-          harness.worker.evaluate(
-            () =>
-              (
-                globalThis as typeof globalThis & {
-                  __updaterNativeCalls?: Array<{ host: string; cmd: string }>;
-                }
-              ).__updaterNativeCalls ?? [],
-          );
+        const { nativeCalls } = await seedUpdaterMock(harness, {
+          runShortcode: "RUN-AAAA",
+          key: "__updaterNativeCalls",
+          response: { kind: "staged", changed: replaced },
+        });
 
         await fireAlarm(harness, "cubby-config");
         await expect
@@ -359,65 +400,12 @@ test("uses baked running version and reloads on deferred already-activated disk 
       data: { version: "2.71.0" },
     });
 
-    await harness.worker.evaluate(async () => {
-      await chrome.alarms.clear("cubby-tasks");
-      await chrome.storage.session.set({
-        activeRuns: [
-          {
-            runShortcode: "RUN-BBBB",
-            runUrl: "https://cubby.example/runs/RUN-BBBB",
-            targetLabel: "Synthetic active run",
-            startedAt: Date.now(),
-          },
-        ],
-      });
-      const state = globalThis as typeof globalThis & {
-        __diskUpdateCalls?: Array<{ host: string; cmd: string }>;
-        __diskUpdateReloads?: number;
-      };
-      state.__diskUpdateCalls = [];
-      state.__diskUpdateReloads = 0;
-      Object.defineProperty(chrome.runtime, "reload", {
-        configurable: true,
-        value: () => {
-          state.__diskUpdateReloads = (state.__diskUpdateReloads ?? 0) + 1;
-        },
-      });
-      Object.defineProperty(chrome.runtime, "sendNativeMessage", {
-        configurable: true,
-        value: (
-          host: string,
-          request: { cmd: string },
-          done: (value: unknown) => void,
-        ) => {
-          state.__diskUpdateCalls!.push({ host, cmd: request.cmd });
-          done({
-            ok: true,
-            status: "nothing_staged",
-            installedVersion: "99.0.0.1",
-          });
-        },
-      });
+    const { nativeCalls, reloadCount } = await seedUpdaterMock(harness, {
+      runShortcode: "RUN-BBBB",
+      key: "__diskUpdateCalls",
+      response: { kind: "disk", installedVersion: "99.0.0.1" },
+      trackReloads: true,
     });
-
-    const nativeCalls = () =>
-      harness.worker.evaluate(
-        () =>
-          (
-            globalThis as typeof globalThis & {
-              __diskUpdateCalls?: Array<{ host: string; cmd: string }>;
-            }
-          ).__diskUpdateCalls ?? [],
-      );
-    const reloadCount = () =>
-      harness.worker.evaluate(
-        () =>
-          (
-            globalThis as typeof globalThis & {
-              __diskUpdateReloads?: number;
-            }
-          ).__diskUpdateReloads ?? 0,
-      );
 
     await fireAlarm(harness, "cubby-config");
     await expect

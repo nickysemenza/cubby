@@ -57,6 +57,18 @@ export function readAvailableCommands(row: unknown): RunCommand[] {
   return parsed.success ? (parsed.data.availableCommands ?? []) : [];
 }
 
+function resolveRowCommand(row: unknown, verb: RunRowCommand) {
+  const parsed = rowCommandFields.safeParse(row);
+  const command = parsed.success
+    ? parsed.data.availableCommands?.find((item) => item.id === verb)
+    : undefined;
+  const refusal =
+    (parsed.success ? parsed.data.commandRefusals?.[verb] : undefined) ??
+    serverActionState(row, verb)?.reason ??
+    null;
+  return { command, refusal };
+}
+
 function findAvailableCommand(
   row: unknown,
   id: RunCommandId,
@@ -65,11 +77,7 @@ function findAvailableCommand(
 }
 
 function refusalReasonFor(row: unknown, verb: RunRowCommand): string | null {
-  const parsed = rowCommandFields.safeParse(row);
-  if (parsed.success && parsed.data.commandRefusals?.[verb]) {
-    return parsed.data.commandRefusals[verb];
-  }
-  return serverActionState(row, verb)?.reason ?? null;
+  return resolveRowCommand(row, verb).refusal;
 }
 
 const REVISION_CHANGED_MESSAGE =
@@ -748,18 +756,11 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
       if (rows.length === 0) return { status: "available" };
       let firstTone: RunCommand["tone"] | undefined;
       for (let index = 0; index < rows.length; index += 1) {
-        const row = rows[index]!;
-        const parsed = rowCommandFields.safeParse(row);
-        const command = parsed.success
-          ? parsed.data.availableCommands?.find((item) => item.id === verb)
-          : undefined;
+        const { command, refusal: reason } = resolveRowCommand(
+          rows[index]!,
+          verb,
+        );
         if (!command) {
-          const reason =
-            (parsed.success
-              ? parsed.data.commandRefusals?.[verb]
-              : undefined) ??
-            serverActionState(row, verb)?.reason ??
-            null;
           return reason ? { status: "disabled", reason } : { status: "hidden" };
         }
         if (index === 0) firstTone = command.tone;

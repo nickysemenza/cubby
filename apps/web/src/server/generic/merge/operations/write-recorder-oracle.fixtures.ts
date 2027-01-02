@@ -344,7 +344,7 @@ export async function snapshotAllPublicTables(
  * Exact whole-database diff for REFUSED undos: EVERY table (including receipts,
  * audit rows, decisions, snapshots, and timestamps) must be bit-for-bit identical.
  */
-export function diffExactWholeDatabase(
+function collectTableDiffs(
   before: NativeDatabaseSnapshot,
   after: NativeDatabaseSnapshot,
 ): TableDiff[] {
@@ -367,6 +367,13 @@ export function diffExactWholeDatabase(
     });
   }
   return diffs;
+}
+
+export function diffExactWholeDatabase(
+  before: NativeDatabaseSnapshot,
+  after: NativeDatabaseSnapshot,
+): TableDiff[] {
+  return collectTableDiffs(before, after);
 }
 
 function diffSortedArrays(
@@ -458,25 +465,11 @@ export function diffDatabaseSnapshots(
     expectedUndonePairs?: readonly ExpectedUndonePair[];
   } = {},
 ): DatabaseDiffReport {
-  const allTables = new Set([...before.tables.keys(), ...after.tables.keys()]);
   const unexplained: TableDiff[] = [];
   const explained: TableDiff[] = [];
 
-  for (const tableName of [...allTables].sort()) {
-    const b = before.tables.get(tableName) ?? [];
-    const a = after.tables.get(tableName) ?? [];
-    if (b.length === a.length && b.every((val, idx) => val === a[idx])) {
-      continue;
-    }
-    const { added, removed } = diffSortedArrays(b, a);
-    if (added.length === 0 && removed.length === 0) continue;
-    const diff: TableDiff = {
-      tableName,
-      addedCount: added.length,
-      removedCount: removed.length,
-      sampleAdded: added.slice(0, 2),
-      sampleRemoved: removed.slice(0, 2),
-    };
+  for (const diff of collectTableDiffs(before, after)) {
+    const { tableName } = diff;
     const allowedReason = EXPECTED_POST_UNDO_DIFF_REASONS.get(tableName);
     if (allowedReason) {
       explained.push({ ...diff, reason: allowedReason });

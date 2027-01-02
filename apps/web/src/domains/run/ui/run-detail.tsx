@@ -38,43 +38,50 @@ const facetByRun = new Map<string, string | null>();
 const facetListeners = new Set<() => void>();
 const familyByRun = new Map<string, SuggestionFamily>();
 
-function useRunFamily(runId: string) {
-  const family = useSyncExternalStore(
-    (listener) => {
-      facetListeners.add(listener);
-      return () => facetListeners.delete(listener);
-    },
-    () => familyByRun.get(runId) ?? null,
+function subscribeFacet(listener: () => void) {
+  facetListeners.add(listener);
+  return () => facetListeners.delete(listener);
+}
+
+function notifyFacetListeners() {
+  for (const listener of facetListeners) listener();
+}
+
+function useRunStoredSelection<T>(
+  store: Map<string, T>,
+  runId: string,
+  write: (runId: string, next: T) => void,
+) {
+  const value = useSyncExternalStore(
+    subscribeFacet,
+    () => store.get(runId) ?? null,
     () => null,
   );
-  const setFamily = useCallback(
-    (next: SuggestionFamily) => {
-      familyByRun.set(runId, next);
-      facetByRun.set(runId, null);
-      for (const listener of facetListeners) listener();
+  const setValue = useCallback(
+    (next: T) => {
+      write(runId, next);
+      notifyFacetListeners();
     },
-    [runId],
+    [runId, write],
   );
-  return [family, setFamily] as const;
+  return [value, setValue] as const;
+}
+
+const setRunFamilyValue = (runId: string, next: SuggestionFamily) => {
+  familyByRun.set(runId, next);
+  facetByRun.set(runId, null);
+};
+
+const setRunFacetValue = (runId: string, next: string | null) => {
+  facetByRun.set(runId, next);
+};
+
+function useRunFamily(runId: string) {
+  return useRunStoredSelection(familyByRun, runId, setRunFamilyValue);
 }
 
 function useRunFacet(runId: string) {
-  const facet = useSyncExternalStore(
-    (listener) => {
-      facetListeners.add(listener);
-      return () => facetListeners.delete(listener);
-    },
-    () => facetByRun.get(runId) ?? null,
-    () => null,
-  );
-  const setFacet = useCallback(
-    (next: string | null) => {
-      facetByRun.set(runId, next);
-      for (const listener of facetListeners) listener();
-    },
-    [runId],
-  );
-  return [facet, setFacet] as const;
+  return useRunStoredSelection(facetByRun, runId, setRunFacetValue);
 }
 
 const scrollTo = (id: string) =>

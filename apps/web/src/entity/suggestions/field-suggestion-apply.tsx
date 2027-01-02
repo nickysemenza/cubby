@@ -17,7 +17,10 @@ import {
   useEntitySuggestionsQuery,
 } from "./field-suggestion";
 import { FieldSuggestionHint } from "./field-suggestion-hint";
-import { GUESS_GROUP } from "./use-auto-field-suggestion";
+import {
+  formatConfidencePercent,
+  GUESS_GROUP,
+} from "./use-auto-field-suggestion";
 
 /** Parsed while disabled; never fetched. */
 const INACTIVE = {
@@ -33,7 +36,7 @@ type GuessRow = { id: string; confidence: number | null };
 const chip = (confidence: number | null) => {
   if (confidence === null)
     return { text: "Review", spoken: "Cubby’s guess, review only" };
-  const percent = `${Math.round(confidence * 100)}%`;
+  const percent = formatConfidencePercent(confidence);
   return { text: percent, spoken: `Cubby's guess, ${percent} sure` };
 };
 

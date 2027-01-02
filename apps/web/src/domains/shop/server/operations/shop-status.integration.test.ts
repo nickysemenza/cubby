@@ -4,7 +4,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { testUserId } from "@cubby/schemas/testing";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, expect, it } from "vite-plus/test";
 
@@ -654,5 +654,47 @@ it("reviews new Shop scans, preserves admitted retries, and resumes on the next 
     await expect(
       startShopSync(ctx.db, ctx.actor, alphaParty.id, "tracking", true),
     ).resolves.not.toBeNull();
+  });
+});
+
+it("preserves non-Z timezone offsets in shopSourcePauseReview retryAt deadlines", async () => {
+  const { db, alphaParty } = await createMemberPair("synthetic-shop-offset");
+  const context = requireActor(
+    createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
+  );
+  const account = stub("synthetic-offset@example.test", 0, 0, 0);
+  const env = fromPartial<Env>({
+    EXTERNAL_ACCOUNT: { getByName: () => account },
+  });
+  await withCfEnv(env, async () => {
+    const admitted = await startShopSync(
+      ctx.db,
+      ctx.actor,
+      alphaParty.id,
+      "incremental",
+      true,
+    );
+    const waitingUntil = "2027-02-01T12:00:00-08:00";
+    await db
+      .update(runTable)
+      .set({ progress: { attempt: 1, waitingUntil } })
+      .where(eq(runTable.id, admitted!));
+
+    const withWaiting = await shopSourcePauseReview(context, {});
+    expect(withWaiting.scans).toContainEqual(
+      expect.objectContaining({ retryAt: waitingUntil }),
+    );
+
+    const deferredUntil = "2027-02-02T09:30:00+02:00";
+    await db
+      .update(runTable)
+      .set({ progress: sql`${JSON.stringify({ deferredUntil })}::jsonb` })
+      .where(eq(runTable.id, admitted!));
+
+    const withDeferred = await shopSourcePauseReview(context, {});
+    expect(withDeferred.scans).toContainEqual(
+      expect.objectContaining({ retryAt: deferredUntil }),
+    );
+    expect(withDeferred.revision).not.toBe(withWaiting.revision);
   });
 });

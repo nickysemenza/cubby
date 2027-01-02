@@ -496,11 +496,6 @@ export function RunModelBreakdown({
         rows={tableRows}
         rowsLabel="Recorded tokens & charges"
         total={null}
-        meta={
-          ranked.length > shown.length
-            ? `${formatCount(shown.length)} of ${formatCount(ranked.length)} model / feature groups`
-            : undefined
-        }
         legend={
           <ChartInlineLegend
             className="pt-0 text-2xs"

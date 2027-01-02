@@ -15,7 +15,7 @@ import type {
  * equipment, page — rides in the jsonb because nothing queries it.
  *
  * `meta.url` never round-trips through here: it is derived from
- * `sourceType`/`sourceUrl`/`sourceLabel` on read (see `dbRecipeToTopLevelShape`) and written
+ * `sourceType`/`sourceUrl`/`sourceLabel` on read (see `dbRecipeToTopLevel`) and written
  * through `recipeSourceToColumns` on write. Storing it here too would give
  * provenance two sources of truth.
  */
@@ -65,7 +65,7 @@ export const recipeMetaToColumns = (
   const stored: RecipeStoredMeta = {
     times: storedTimesFromMeta(times),
     equipment: equipment.length > 0 ? equipment : null,
-    page: isBlank(meta?.page) ? null : (meta?.page ?? null),
+    page: meta?.page?.trim() ? meta.page : null,
   };
   // Collapse an all-empty payload to a NULL column rather than storing a jsonb
   // object of nulls, so "has no metadata" is one representation, not two.

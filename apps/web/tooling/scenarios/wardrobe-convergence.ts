@@ -261,21 +261,28 @@ function assertAfterMerge(
   assertStatementSettlement(facts);
 }
 
-async function verifyJoinedProductInBrowser(input: {
-  origin: string;
-  artifacts: string;
-  productId: string;
-}) {
+async function withRecordedSimPage(
+  origin: string,
+  videoPath: string,
+  label: string,
+  run: (
+    page: Awaited<
+      ReturnType<Awaited<ReturnType<typeof chromium.launch>>["newContext"]>
+    >["newPage"] extends () => Promise<infer P>
+      ? P
+      : never,
+  ) => Promise<void>,
+) {
   const api = await request.newContext({
-    baseURL: input.origin,
-    extraHTTPHeaders: { Origin: input.origin },
+    baseURL: origin,
+    extraHTTPHeaders: { Origin: origin },
   });
   try {
     const login = await api.post("/api/auth/sign-in/email", {
       data: { email: "sim@cubby.localhost", password: "cubby-sim-local-only" },
     });
     if (!login.ok())
-      throw new Error(`Joined item sign-in failed: ${await login.text()}`);
+      throw new Error(`${label} sign-in failed: ${await login.text()}`);
     const state = await api.storageState();
     state.cookies = state.cookies.filter(
       (cookie) => !cookie.name.endsWith("session_data"),
@@ -287,35 +294,14 @@ async function verifyJoinedProductInBrowser(input: {
         viewport: { width: 1280, height: 900 },
       });
       const page = await context.newPage();
-      const videoPath = `${input.artifacts}/joined-product.mp4`;
       const recorder = await attachRecorder(page, { path: videoPath });
       try {
-        await page.goto(`${input.origin}/products/${input.productId}`);
-        await expect(
-          page.getByRole("heading", { name: purchaseName, level: 1 }),
-        ).toBeVisible();
-        await expect(
-          page.getByText("2 own photos", { exact: true }),
-        ).toBeVisible();
-        await expect(
-          page.getByText("Inventory recorded", { exact: true }),
-        ).toBeVisible();
-        await expect(
-          page.locator('[data-ledger-slot="secondary"]').filter({
-            hasText: /^Statement matched$/,
-          }),
-        ).toBeVisible();
-        await page.screenshot({
-          path: `${input.artifacts}/joined-product.png`,
-          fullPage: true,
-        });
+        await run(page);
       } finally {
         try {
           await recorder.stop();
           await recorder.finalized;
-          console.log(
-            `[headless-wardrobe-e2e] Joined item video: ${videoPath}`,
-          );
+          console.log(`[headless-wardrobe-e2e] ${label} video: ${videoPath}`);
         } finally {
           await context.close();
         }
@@ -328,73 +314,103 @@ async function verifyJoinedProductInBrowser(input: {
   }
 }
 
+async function verifyJoinedProductInBrowser(input: {
+  origin: string;
+  artifacts: string;
+  productId: string;
+}) {
+  await withRecordedSimPage(
+    input.origin,
+    `${input.artifacts}/joined-product.mp4`,
+    "Joined item",
+    async (page) => {
+      await page.goto(`${input.origin}/products/${input.productId}`);
+      await expect(
+        page.getByRole("heading", { name: purchaseName, level: 1 }),
+      ).toBeVisible();
+      await expect(
+        page.getByText("2 own photos", { exact: true }),
+      ).toBeVisible();
+      await expect(
+        page.getByText("Inventory recorded", { exact: true }),
+      ).toBeVisible();
+      await expect(
+        page.locator('[data-ledger-slot="secondary"]').filter({
+          hasText: /^Statement matched$/,
+        }),
+      ).toBeVisible();
+      await page.screenshot({
+        path: `${input.artifacts}/joined-product.png`,
+        fullPage: true,
+      });
+    },
+  );
+}
+
 async function reviewLateChargeInBrowser(input: {
   origin: string;
   artifacts: string;
   purchaseId: string;
 }) {
-  const api = await request.newContext({
-    baseURL: input.origin,
-    extraHTTPHeaders: { Origin: input.origin },
-  });
-  try {
-    const login = await api.post("/api/auth/sign-in/email", {
-      data: { email: "sim@cubby.localhost", password: "cubby-sim-local-only" },
-    });
-    if (!login.ok())
-      throw new Error(`Late charge sign-in failed: ${await login.text()}`);
-    const state = await api.storageState();
-    state.cookies = state.cookies.filter(
-      (cookie) => !cookie.name.endsWith("session_data"),
-    );
-    const browser = await chromium.launch();
-    try {
-      const context = await browser.newContext({
-        storageState: state,
-        viewport: { width: 1280, height: 900 },
+  await withRecordedSimPage(
+    input.origin,
+    `${input.artifacts}/late-charge-review.mp4`,
+    "Late charge review",
+    async (page) => {
+      await page.goto(`${input.origin}/purchases/${input.purchaseId}`);
+      await page
+        .getByRole("button", { name: "More actions", exact: true })
+        .click();
+      await page
+        .getByRole("button", { name: "Match statement activity" })
+        .click();
+      const dialog = page.getByRole("dialog", {
+        name: "Match statement activity",
       });
-      const page = await context.newPage();
-      const videoPath = `${input.artifacts}/late-charge-review.mp4`;
-      const recorder = await attachRecorder(page, { path: videoPath });
-      try {
-        await page.goto(`${input.origin}/purchases/${input.purchaseId}`);
-        await page
-          .getByRole("button", { name: "More actions", exact: true })
-          .click();
-        await page
-          .getByRole("button", { name: "Match statement activity" })
-          .click();
-        const dialog = page.getByRole("dialog", {
-          name: "Match statement activity",
-        });
-        const charge = dialog.getByRole("button", {
-          name: /Synthetic Outfitters/i,
-        });
-        await expect(charge).toBeVisible({ timeout: 30_000 });
-        await charge.click();
-        await dialog.getByRole("button", { name: "Save allocation" }).click();
-        await expect(dialog).toHaveCount(0);
-        await expect(
-          page.getByRole("button", { name: "Match statement activity" }),
-        ).toBeVisible();
-      } finally {
-        try {
-          await recorder.stop();
-          await recorder.finalized;
-          console.log(
-            `[headless-wardrobe-e2e] Late charge review video: ${videoPath}`,
-          );
-        } finally {
-          await context.close();
-        }
-      }
-    } finally {
-      await browser.close();
-    }
-  } finally {
-    await api.dispose();
-  }
+      const charge = dialog.getByRole("button", {
+        name: /Synthetic Outfitters/i,
+      });
+      await expect(charge).toBeVisible({ timeout: 30_000 });
+      await charge.click();
+      await dialog.getByRole("button", { name: "Save allocation" }).click();
+      await expect(dialog).toHaveCount(0);
+      await expect(
+        page.getByRole("button", { name: "Match statement activity" }),
+      ).toBeVisible();
+    },
+  );
 }
+
+const SYNTHETIC_STATEMENT_ROWS = [
+  {
+    providerTransactionId: "synthetic-statement-1",
+    providerAccountId: "synthetic-wardrobe-visa",
+    providerData: {
+      id: "synthetic-statement-1",
+      account_id: "synthetic-wardrobe-visa",
+    },
+    accountDescriptor: "Fixture Visa (...4242)",
+    statementDate: "2026-09-21",
+    providerAmount: -29.99,
+    merchant: "Synthetic Outfitters",
+    rawDescription: "SYNTHETIC OUTFITTERS ORDER 1",
+    sourceCategory: "Clothing",
+  },
+  {
+    providerTransactionId: "synthetic-statement-2",
+    providerAccountId: "synthetic-wardrobe-visa",
+    providerData: {
+      id: "synthetic-statement-2",
+      account_id: "synthetic-wardrobe-visa",
+    },
+    accountDescriptor: "Fixture Visa (...4242)",
+    statementDate: "2026-09-22",
+    providerAmount: 50,
+    merchant: "Fixture Bank",
+    rawDescription: "SYNTHETIC CARD PAYMENT",
+    sourceCategory: "Credit Card Payment",
+  },
+] as const;
 
 async function recordSyntheticStatement(
   pool: Pool,
@@ -432,36 +448,7 @@ async function recordSyntheticStatement(
       dateKind: "unknown",
       rowCountDeclared: 2,
     },
-    rows: [
-      {
-        providerTransactionId: "synthetic-statement-1",
-        providerAccountId: "synthetic-wardrobe-visa",
-        providerData: {
-          id: "synthetic-statement-1",
-          account_id: "synthetic-wardrobe-visa",
-        },
-        accountDescriptor: "Fixture Visa (...4242)",
-        statementDate: "2026-09-21",
-        providerAmount: -29.99,
-        merchant: "Synthetic Outfitters",
-        rawDescription: "SYNTHETIC OUTFITTERS ORDER 1",
-        sourceCategory: "Clothing",
-      },
-      {
-        providerTransactionId: "synthetic-statement-2",
-        providerAccountId: "synthetic-wardrobe-visa",
-        providerData: {
-          id: "synthetic-statement-2",
-          account_id: "synthetic-wardrobe-visa",
-        },
-        accountDescriptor: "Fixture Visa (...4242)",
-        statementDate: "2026-09-22",
-        providerAmount: 50,
-        merchant: "Fixture Bank",
-        rawDescription: "SYNTHETIC CARD PAYMENT",
-        sourceCategory: "Credit Card Payment",
-      },
-    ],
+    rows: SYNTHETIC_STATEMENT_ROWS,
     complete: false,
   });
   const actor = buildActorContext(testUserId(userId), "mcp");
@@ -520,31 +507,43 @@ async function recordSyntheticStatement(
   return transaction.id;
 }
 
-async function importSyntheticPurchase(
-  pool: Pool,
+async function prepareAndCommitSyntheticOrder(
   kernel: KernelContext,
-  photoProduct: { id: string; shortcode: string },
-): Promise<{ id: string; shortcode: string }> {
+  options: {
+    operationKey: string;
+    label: string;
+    resolution: { kind: "new" } | { kind: "existing"; productId: string };
+    externalKey?: string;
+    checksum?: string;
+    evidenceChecksum?: string;
+    amount?: number;
+    beforeCommit?: () => Promise<void>;
+  },
+) {
   const evidence = await readSyntheticRetailerEvidence();
   const callPurchase = makeMcpCaller(kernel);
-  const prepareOperationId = "prepare:synthetic-wardrobe-order";
+  const stableOrderId = `synthetic-wardrobe-order${options.operationKey}`;
+  const prepareOperationId = `prepare:${stableOrderId}`;
+  const amount = options.amount ?? evidence.product.offers.price;
+  const grandTotal = options.amount ?? evidence.order.price;
   const prepared = preparePurchaseImportOut.parse(
     await callPurchase("purchase_import.prepare", {
       _runExecution: {
         operationId: prepareOperationId,
-        itemOperationIds: ["prepare-item:synthetic-wardrobe-order"],
+        itemOperationIds: [`prepare-item:${stableOrderId}`],
       },
       orders: [
         {
-          stableOrderId: "synthetic-wardrobe-order",
-          itemOperationId: "prepare-item:synthetic-wardrobe-order",
+          stableOrderId,
+          itemOperationId: `prepare-item:${stableOrderId}`,
           vendor: { name: evidence.order.seller.name },
           source: {
             kind: "vendor_export",
-            externalKey: evidence.orderUrl,
-            checksum: evidence.sourceChecksum,
+            externalKey: options.externalKey ?? evidence.orderUrl,
+            checksum: options.checksum ?? evidence.sourceChecksum,
           },
-          evidenceChecksum: evidence.evidenceChecksum,
+          evidenceChecksum:
+            options.evidenceChecksum ?? evidence.evidenceChecksum,
           extractionRevision: "synthetic-html@1",
           extraction: {
             status: "ready",
@@ -553,18 +552,18 @@ async function importSyntheticPurchase(
               orderedAt: evidence.order.orderDate,
               merchant: evidence.order.seller.name,
               currency: evidence.order.priceCurrency,
-              printedGrandTotal: evidence.order.price,
+              printedGrandTotal: grandTotal,
               lines: [
                 {
                   title: evidence.product.name,
-                  amount: evidence.product.offers.price,
+                  amount,
                   lineKind: "principal",
                   productUrl: evidence.product.url,
                 },
               ],
               payments: [
                 {
-                  amount: evidence.order.price,
+                  amount: grandTotal,
                   chargedAt: evidence.order.orderDate,
                   cardLastFour: evidence.order.paymentMethodId,
                 },
@@ -573,7 +572,7 @@ async function importSyntheticPurchase(
                 evidence.order.orderStatus.endsWith("OrderDelivered"),
             },
           },
-          lineIds: ["synthetic-wardrobe-order:line-1"],
+          lineIds: [`${stableOrderId}:line-1`],
           primaryDocumentImageId: null,
           screenshotImageId: null,
         },
@@ -581,30 +580,45 @@ async function importSyntheticPurchase(
     }),
   );
   if (prepared.orders.length !== 1)
-    throw new Error("Purchase preparation did not return the synthetic order");
-  const beforeCommit = await pool.query<{ count: string }>(
-    `SELECT count(*)::text AS count FROM "Purchase" WHERE "orderId" = $1 AND "deletedAt" IS NULL`,
-    [orderId],
-  );
-  if (beforeCommit.rows[0]?.count !== "0")
-    throw new Error("Purchase preparation wrote an order before commit");
-  const committed = commitPurchaseImportOut.parse(
+    throw new Error(`${options.label} did not return the synthetic order`);
+  if (options.beforeCommit) await options.beforeCommit();
+  return commitPurchaseImportOut.parse(
     await callPurchase("purchase_import.commit", {
       _runExecution: {
         run: prepared.runId,
-        operationId: "commit:synthetic-wardrobe-order",
+        operationId: `commit:${stableOrderId}`,
       },
       prepareOperationId,
       defaultTrade: "other",
       resolutions: [
         {
-          stableOrderId: "synthetic-wardrobe-order",
-          stableLineId: "synthetic-wardrobe-order:line-1",
-          resolution: { kind: "new" },
+          stableOrderId,
+          stableLineId: `${stableOrderId}:line-1`,
+          resolution: options.resolution,
         },
       ],
     }),
   );
+}
+
+async function importSyntheticPurchase(
+  pool: Pool,
+  kernel: KernelContext,
+  photoProduct: { id: string; shortcode: string },
+): Promise<{ id: string; shortcode: string }> {
+  const committed = await prepareAndCommitSyntheticOrder(kernel, {
+    operationKey: "",
+    label: "Purchase preparation",
+    resolution: { kind: "new" },
+    beforeCommit: async () => {
+      const beforeCommit = await pool.query<{ count: string }>(
+        `SELECT count(*)::text AS count FROM "Purchase" WHERE "orderId" = $1 AND "deletedAt" IS NULL`,
+        [orderId],
+      );
+      if (beforeCommit.rows[0]?.count !== "0")
+        throw new Error("Purchase preparation wrote an order before commit");
+    },
+  });
   if (
     !["created", "updated", "replayed"].includes(
       committed.items[0]?.outcome ?? "",
@@ -644,88 +658,19 @@ async function reimportInNewRunAndAssertNoOp(
   photoProduct: { id: string; shortcode: string },
   purchaseProduct: { id: string; shortcode: string },
 ): Promise<void> {
-  const evidence = await readSyntheticRetailerEvidence();
   const before = await readConvergenceFacts(
     pool,
     photoProduct.shortcode,
     purchaseProduct.shortcode,
   );
-  const callPurchase = makeMcpCaller(kernel);
-  const prepareOperationId = "prepare:synthetic-wardrobe-order-reimport";
-  const prepared = preparePurchaseImportOut.parse(
-    await callPurchase("purchase_import.prepare", {
-      _runExecution: {
-        operationId: prepareOperationId,
-        itemOperationIds: ["prepare-item:synthetic-wardrobe-order-reimport"],
-      },
-      orders: [
-        {
-          stableOrderId: "synthetic-wardrobe-order-reimport",
-          itemOperationId: "prepare-item:synthetic-wardrobe-order-reimport",
-          vendor: { name: evidence.order.seller.name },
-          source: {
-            kind: "vendor_export",
-            externalKey: evidence.orderUrl,
-            checksum: evidence.sourceChecksum,
-          },
-          evidenceChecksum: evidence.evidenceChecksum,
-          extractionRevision: "synthetic-html@1",
-          extraction: {
-            status: "ready",
-            candidate: {
-              orderId: evidence.order.orderNumber,
-              orderedAt: evidence.order.orderDate,
-              merchant: evidence.order.seller.name,
-              currency: evidence.order.priceCurrency,
-              printedGrandTotal: evidence.order.price,
-              lines: [
-                {
-                  title: evidence.product.name,
-                  amount: evidence.product.offers.price,
-                  lineKind: "principal",
-                  productUrl: evidence.product.url,
-                },
-              ],
-              payments: [
-                {
-                  amount: evidence.order.price,
-                  chargedAt: evidence.order.orderDate,
-                  cardLastFour: evidence.order.paymentMethodId,
-                },
-              ],
-              allShipmentsDelivered:
-                evidence.order.orderStatus.endsWith("OrderDelivered"),
-            },
-          },
-          lineIds: ["synthetic-wardrobe-order-reimport:line-1"],
-          primaryDocumentImageId: null,
-          screenshotImageId: null,
-        },
-      ],
-    }),
-  );
-  if (prepared.orders.length !== 1)
-    throw new Error("Re-import preparation did not return the synthetic order");
-  const committed = commitPurchaseImportOut.parse(
-    await callPurchase("purchase_import.commit", {
-      _runExecution: {
-        run: prepared.runId,
-        operationId: "commit:synthetic-wardrobe-order-reimport",
-      },
-      prepareOperationId,
-      defaultTrade: "other",
-      resolutions: [
-        {
-          stableOrderId: "synthetic-wardrobe-order-reimport",
-          stableLineId: "synthetic-wardrobe-order-reimport:line-1",
-          resolution: {
-            kind: "existing",
-            productId: purchaseProduct.shortcode,
-          },
-        },
-      ],
-    }),
-  );
+  const committed = await prepareAndCommitSyntheticOrder(kernel, {
+    operationKey: "-reimport",
+    label: "Re-import preparation",
+    resolution: {
+      kind: "existing",
+      productId: purchaseProduct.shortcode,
+    },
+  });
   if (committed.items[0]?.outcome !== "replayed")
     throw new Error(
       `Re-importing identical evidence was not a pure replay: ${JSON.stringify(committed.items)}`,
@@ -768,34 +713,7 @@ async function recordOverlappingStatementAndDecoy(
 ): Promise<{ id: string }> {
   const actor = buildActorContext(testUserId(userId), "mcp");
   const overlapAndDecoyRows = [
-    {
-      providerTransactionId: "synthetic-statement-1",
-      providerAccountId: "synthetic-wardrobe-visa",
-      providerData: {
-        id: "synthetic-statement-1",
-        account_id: "synthetic-wardrobe-visa",
-      },
-      sourceCategory: "Clothing",
-      accountDescriptor: "Fixture Visa (...4242)",
-      statementDate: "2026-09-21",
-      providerAmount: -29.99,
-      merchant: "Synthetic Outfitters",
-      rawDescription: "SYNTHETIC OUTFITTERS ORDER 1",
-    },
-    {
-      accountDescriptor: "Fixture Visa (...4242)",
-      providerTransactionId: "synthetic-statement-2",
-      providerAccountId: "synthetic-wardrobe-visa",
-      providerData: {
-        id: "synthetic-statement-2",
-        account_id: "synthetic-wardrobe-visa",
-      },
-      sourceCategory: "Credit Card Payment",
-      statementDate: "2026-09-22",
-      providerAmount: 50,
-      merchant: "Fixture Bank",
-      rawDescription: "SYNTHETIC CARD PAYMENT",
-    },
+    ...SYNTHETIC_STATEMENT_ROWS,
     {
       accountDescriptor: "Fixture Visa (...4242)",
       providerTransactionId: "synthetic-statement-decoy",
@@ -897,89 +815,22 @@ async function commitDuplicateOrderHistoryCapture(
   purchaseProduct: { shortcode: string },
 ) {
   const evidence = await readSyntheticRetailerEvidence();
-  const callPurchase = makeMcpCaller(kernel);
-  const conflictingAmount = evidence.product.offers.price + 1;
   const duplicateExternalKey = `${evidence.orderUrl}#duplicate-order-history-capture`;
   const duplicateChecksum = createHash("sha256")
     .update(duplicateExternalKey)
     .digest("hex");
-  const prepareOperationId = "prepare:synthetic-wardrobe-order-duplicate";
-  const prepared = preparePurchaseImportOut.parse(
-    await callPurchase("purchase_import.prepare", {
-      _runExecution: {
-        operationId: prepareOperationId,
-        itemOperationIds: ["prepare-item:synthetic-wardrobe-order-duplicate"],
-      },
-      orders: [
-        {
-          stableOrderId: "synthetic-wardrobe-order-duplicate",
-          itemOperationId: "prepare-item:synthetic-wardrobe-order-duplicate",
-          vendor: { name: evidence.order.seller.name },
-          source: {
-            kind: "vendor_export",
-            externalKey: duplicateExternalKey,
-            checksum: duplicateChecksum,
-          },
-          evidenceChecksum: duplicateChecksum,
-          extractionRevision: "synthetic-html@1",
-          extraction: {
-            status: "ready",
-            candidate: {
-              orderId: evidence.order.orderNumber,
-              orderedAt: evidence.order.orderDate,
-              merchant: evidence.order.seller.name,
-              currency: evidence.order.priceCurrency,
-              printedGrandTotal: conflictingAmount,
-              lines: [
-                {
-                  title: evidence.product.name,
-                  amount: conflictingAmount,
-                  lineKind: "principal",
-                  productUrl: evidence.product.url,
-                },
-              ],
-              payments: [
-                {
-                  amount: conflictingAmount,
-                  chargedAt: evidence.order.orderDate,
-                  cardLastFour: evidence.order.paymentMethodId,
-                },
-              ],
-              allShipmentsDelivered:
-                evidence.order.orderStatus.endsWith("OrderDelivered"),
-            },
-          },
-          lineIds: ["synthetic-wardrobe-order-duplicate:line-1"],
-          primaryDocumentImageId: null,
-          screenshotImageId: null,
-        },
-      ],
-    }),
-  );
-  if (prepared.orders.length !== 1)
-    throw new Error(
-      "Duplicate order-history preparation did not return the synthetic order",
-    );
-  const committed = commitPurchaseImportOut.parse(
-    await callPurchase("purchase_import.commit", {
-      _runExecution: {
-        run: prepared.runId,
-        operationId: "commit:synthetic-wardrobe-order-duplicate",
-      },
-      prepareOperationId,
-      defaultTrade: "other",
-      resolutions: [
-        {
-          stableOrderId: "synthetic-wardrobe-order-duplicate",
-          stableLineId: "synthetic-wardrobe-order-duplicate:line-1",
-          resolution: {
-            kind: "existing",
-            productId: purchaseProduct.shortcode,
-          },
-        },
-      ],
-    }),
-  );
+  const committed = await prepareAndCommitSyntheticOrder(kernel, {
+    operationKey: "-duplicate",
+    label: "Duplicate order-history preparation",
+    externalKey: duplicateExternalKey,
+    checksum: duplicateChecksum,
+    evidenceChecksum: duplicateChecksum,
+    amount: evidence.product.offers.price + 1,
+    resolution: {
+      kind: "existing",
+      productId: purchaseProduct.shortcode,
+    },
+  });
   if (
     committed.items[0]?.outcome !== "conflict" ||
     (committed.items[0]?.findingCount ?? 0) < 1

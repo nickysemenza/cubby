@@ -197,7 +197,6 @@ export default defineEntity(
           "completedAt",
         ],
         rail: [{ field: "createdAt" }],
-        // The thumbnail borrows the Image the job processes; quality is the job's own checks.
 
         savedViews: [
           {
@@ -532,13 +531,11 @@ export default defineEntity(
         {
           columnId: "kind",
           deriveSchema: true,
-          options: kindOptions,
         },
         {
           columnId: "state",
           deriveSchema: true,
           derived: true,
-          options: stateOptions,
         },
         {
           columnId: "imageId",

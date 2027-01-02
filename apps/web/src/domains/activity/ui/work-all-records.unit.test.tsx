@@ -182,6 +182,8 @@ function mountAllRecords(options?: {
   initial?: WorkAllRecordsSearch;
   usdaAvailable?: boolean;
   emptyEntityList?: boolean;
+  usdaDetailFail?: boolean;
+  privateBrowseItems?: WorkRecordBrowseOut["items"];
   onOpenInQueue?: (target: { entity: string; id: string }) => void;
 }) {
   harness = createBrowserTestHarness();
@@ -256,7 +258,23 @@ function mountAllRecords(options?: {
           data: makeCounts({ usdaAvailable: options?.usdaAvailable }),
         };
       case "workRecords.browse": {
-        const { pageIndex = 0 } = (input ?? {}) as { pageIndex?: number };
+        const req = (input ?? {}) as {
+          pageIndex?: number;
+          type?: string;
+          query?: string;
+        };
+        const pageIndex = req.pageIndex ?? 0;
+        if (options?.privateBrowseItems && req.type && req.query) {
+          return {
+            ok: true,
+            data: {
+              ...browseOut,
+              items: options.privateBrowseItems,
+              pageIndex,
+              hasNextPage: false,
+            },
+          };
+        }
         return {
           ok: true,
           data: {
@@ -265,6 +283,18 @@ function mountAllRecords(options?: {
             hasNextPage: pageIndex === 0,
           },
         };
+      }
+      case "usda-food.detail": {
+        if (options?.usdaDetailFail) {
+          return {
+            ok: false,
+            error: {
+              code: "INTERNAL",
+              message: "Synthetic USDA detail failure",
+            },
+          };
+        }
+        return { ok: true, data: mockLinkedUsdaRow };
       }
       case "entity.list": {
         const req = input as {
@@ -700,5 +730,69 @@ describe("WorkAllRecords UI", () => {
         ),
       ).toBe(true);
     });
+  });
+
+  it("ignores non-exact browse matches when peeking a private record without a rowItem", async () => {
+    const missingRunId = testShortcode("run", "all-records-missing-run");
+    const otherRunId = testShortcode("run", "all-records-other-run");
+    mountAllRecords({
+      initial: { peekRecord: `run:${missingRunId}` },
+      privateBrowseItems: [
+        {
+          entity: "run",
+          id: otherRunId,
+          name: "Synthetic unrelated run",
+          qualifier: null,
+          keyFact: "Dec 29",
+          displayImage: null,
+          dataQuality: blankRunQuality,
+        },
+      ],
+    });
+
+    const panel = await screen.findByRole("complementary", {
+      name: "Record details",
+    });
+    await waitFor(() => {
+      expect(within(panel).queryByText("Synthetic unrelated run")).toBeNull();
+    });
+    expect(within(panel).getByRole("heading", { name: "Run" })).toBeTruthy();
+  });
+
+  it("skips usda-food.detail when rowItem is present and surfaces errors when absent", async () => {
+    const { calls } = mountAllRecords();
+    const usdaButton = await screen.findByRole("button", {
+      name: /Synthetic rolled oats/,
+    });
+    fireEvent.click(usdaButton);
+
+    const panel = await screen.findByRole("complementary", {
+      name: "Record details",
+    });
+    await within(panel).findByRole("heading", {
+      name: "Synthetic rolled oats",
+    });
+    expect(calls.some((call) => call.operation === "usda-food.detail")).toBe(
+      false,
+    );
+
+    restore?.();
+    harness?.dispose();
+
+    mountAllRecords({
+      initial: { peekRecord: "usda-food:900999" },
+      usdaDetailFail: true,
+    });
+    const errPanel = await screen.findByRole("complementary", {
+      name: "Record details",
+    });
+    await waitFor(() => {
+      expect(
+        within(errPanel).queryByText(/Not linked to a Cubby product/i),
+      ).toBeNull();
+    });
+    expect(
+      await within(errPanel).findByText(/Synthetic USDA detail failure/i),
+    ).toBeTruthy();
   });
 });

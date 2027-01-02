@@ -1,5 +1,9 @@
 import { systemActor } from "@cubby/schemas/context";
-import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type ProductId,
+} from "@cubby/schemas/identifiers";
 
 import {
   existingNeedsYouDedupeKeys,
@@ -147,12 +151,7 @@ function readSweepCursor(
   after: string | null | undefined,
 ): DuplicateSweepCursor {
   if (!after?.startsWith("2~")) {
-    const legacy = /^(auto|review):.*product:([^|]+)\|product:(.+)$/u.exec(
-      after ?? "",
-    );
-    return {
-      pairAfter: legacy ? `${legacy[1]}:${legacy[2]}:${legacy[3]}` : null,
-    };
+    return { pairAfter: null };
   }
   const [, left, right, photo, purchase, pairAfter] = after.split("~");
   return {
@@ -365,6 +364,27 @@ export async function convergePhotoPurchaseDuplicatesPage(
     }
     return { keep, lose, answer };
   };
+  const recordMergeBlockers = async (
+    keepId: ProductId,
+    loseId: ProductId,
+  ): Promise<boolean> => {
+    let blockers: string[];
+    try {
+      const preview = await previewMergeProducts(db, {
+        keepId,
+        mergeIds: [loseId],
+      });
+      blockers = preview.blockers.map((item) => item.label);
+    } catch (error) {
+      blockers = [mergeRefusalMessage(error)];
+    }
+    if (blockers.length > 0) {
+      result.skippedBlocked += 1;
+      blockers.forEach(noteReason);
+      return true;
+    }
+    return false;
+  };
   const keyOf = (pair: DuplicatePair) =>
     productPairDedupeKey(pair.photoProduct.id, pair.purchaseProduct.id);
   const scanPairs = (
@@ -406,21 +426,7 @@ export async function convergePhotoPurchaseDuplicatesPage(
       continue;
     }
     previews += 1;
-    let blockers: string[];
-    try {
-      const preview = await previewMergeProducts(db, {
-        keepId: keep.id,
-        mergeIds: [lose.id],
-      });
-      blockers = preview.blockers.map((item) => item.label);
-    } catch (error) {
-      blockers = [mergeRefusalMessage(error)];
-    }
-    if (blockers.length > 0) {
-      result.skippedBlocked += 1;
-      blockers.forEach(noteReason);
-      continue;
-    }
+    if (await recordMergeBlockers(keep.id, lose.id)) continue;
     if (!dryRun) {
       try {
         await mergeProducts(
@@ -498,17 +504,18 @@ export async function convergePhotoPurchaseDuplicatesPage(
     result.merged += 1;
   }
   result.remaining += mergeCandidates.length - index;
-  const reviewEligible = scanPairs(
-    "review",
-    reviewQueue.filter(isReviewQuestionPair),
-  );
-  const unasked = await unaskedDedupeKeys(
-    db,
-    reviewEligible.map(({ pair }) => keyOf(pair)),
-  );
-  const candidates = reviewEligible.filter(({ pair }) =>
-    unasked.has(keyOf(pair)),
-  );
+  let candidates: ReturnType<typeof scanPairs> = [];
+  if (maxQuestions > 0) {
+    const reviewEligible = scanPairs(
+      "review",
+      reviewQueue.filter(isReviewQuestionPair),
+    );
+    const unasked = await unaskedDedupeKeys(
+      db,
+      reviewEligible.map(({ pair }) => keyOf(pair)),
+    );
+    candidates = reviewEligible.filter(({ pair }) => unasked.has(keyOf(pair)));
+  }
   if (result.remaining > 0) {
     result.nextAfter = sweepCursor({ ...cursor, pairAfter: lastScanned });
     result.remaining += candidates.length;
@@ -540,21 +547,7 @@ export async function convergePhotoPurchaseDuplicatesPage(
     if (answer?.kind === "same") continue;
     // A card whose "Same" answer could never merge only adds noise.
     previews += 1;
-    let blockers: string[];
-    try {
-      const preview = await previewMergeProducts(db, {
-        keepId: keep.id,
-        mergeIds: [lose.id],
-      });
-      blockers = preview.blockers.map((item) => item.label);
-    } catch (error) {
-      blockers = [mergeRefusalMessage(error)];
-    }
-    if (blockers.length > 0) {
-      result.skippedBlocked += 1;
-      blockers.forEach(noteReason);
-      continue;
-    }
+    if (await recordMergeBlockers(keep.id, lose.id)) continue;
     opened.add(dedupeKey);
     if (!dryRun)
       await upsertNeedsYouQuestion(db, {

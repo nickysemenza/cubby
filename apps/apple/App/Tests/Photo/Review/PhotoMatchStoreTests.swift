@@ -595,6 +595,64 @@ struct PhotoMatchStoreTests {
         #expect(untouchedBox.state == untouchedState)
     }
 
+    @Test func queuedRegistrationDrainsAfterInFlightBatchIsInvalidated() async throws {
+        let latch = FirstPauseLatch()
+        defer { latch.release() }
+        let store = PhotoMatchStore(registrationPause: { @MainActor in await latch.pause() })
+        defer { store.reset() }
+        await store.refresh(
+            client: try client(
+                index: index([("IMG-A", "0000000000000000"), ("IMG-B", "ffffffffffffffff")])))
+
+        let queryA = HashQuery(perceptualHash: .init(value: 0), aspectRatio: 1)
+        let queryB = HashQuery(perceptualHash: .init(value: .max), aspectRatio: 1)
+        await store.register(id: "photo-a", query: queryA)
+        await latch.waitUntilEntered()
+
+        // Release the pause and yield once so the batch snapshots `photo-a` and enters `Self.match`.
+        latch.release()
+        await Task.yield()
+        try #require(!store.hasKnownResult(for: "photo-a"))
+
+        // Invalidate `photo-a` while its batch is in flight and queue `photo-b` behind it.
+        store.invalidateMatches(for: ["photo-a"])
+        await store.register(id: "photo-b", query: queryB)
+        await store.registrationsDrained()
+
+        #expect(!store.hasKnownResult(for: "photo-a"))
+        #expect(store.hasKnownResult(for: "photo-b"))
+        #expect(store.storedCandidates(for: "photo-b").map(\.id) == [ImageCode("IMG-B")])
+        #expect(store.cellStateBox(for: "photo-b").state.matchState == .strong)
+    }
+
+    @Test func queuedRegistrationDrainsAfterInFlightPhotoIsReregisteredWithNewHash() async throws {
+        let latch = FirstPauseLatch()
+        defer { latch.release() }
+        let store = PhotoMatchStore(registrationPause: { @MainActor in await latch.pause() })
+        defer { store.reset() }
+        await store.refresh(
+            client: try client(
+                index: index([("IMG-A", "0000000000000000"), ("IMG-B", "ffffffffffffffff")])))
+
+        let queryA = HashQuery(perceptualHash: .init(value: 0), aspectRatio: 1)
+        let queryB = HashQuery(perceptualHash: .init(value: .max), aspectRatio: 1)
+        await store.register(id: "photo-a", query: queryA)
+        await latch.waitUntilEntered()
+
+        // Release the pause and yield once so the batch snapshots `photo-a` with `queryA` and enters `Self.match`.
+        latch.release()
+        await Task.yield()
+        try #require(!store.hasKnownResult(for: "photo-a"))
+
+        // Re-register `photo-a` with a new hash while the first match is in flight.
+        await store.register(id: "photo-a", query: queryB)
+        await store.registrationsDrained()
+
+        #expect(store.hasKnownResult(for: "photo-a"))
+        #expect(store.storedCandidates(for: "photo-a").map(\.id) == [ImageCode("IMG-B")])
+        #expect(store.cellStateBox(for: "photo-a").state.matchState == .strong)
+    }
+
     private static func respond(_ json: String) {
         StubURLProtocol<Self>.handler.withLock { $0 = { _ in (200, Data(json.utf8)) } }
     }
@@ -630,4 +688,36 @@ struct PhotoMatchStoreTests {
     }
 }
 
-/// The synchronized response belongs only to this serialized suite; it never reaches a network.
+@MainActor
+private final class FirstPauseLatch {
+    private var paused = false
+    private var entered = false
+    private var released = false
+    private var onEnter: CheckedContinuation<Void, Never>?
+    private var onRelease: CheckedContinuation<Void, Never>?
+
+    func pause() async {
+        guard !paused else { return }
+        paused = true
+        entered = true
+        onEnter?.resume()
+        onEnter = nil
+        guard !released else { return }
+        await withCheckedContinuation { continuation in
+            onRelease = continuation
+        }
+    }
+
+    func waitUntilEntered() async {
+        guard !entered else { return }
+        await withCheckedContinuation { continuation in
+            onEnter = continuation
+        }
+    }
+
+    func release() {
+        released = true
+        onRelease?.resume()
+        onRelease = nil
+    }
+}

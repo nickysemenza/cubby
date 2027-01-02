@@ -165,6 +165,87 @@ describe("EntityMergeDialog impact preview", () => {
     const confirm = screen.getByRole("button", { name: /^Merge/ });
     expect(confirm).not.toBeDisabled();
   });
+
+  it("fixed mode: clears selected candidates when dismissed via Cancel and reopened", async () => {
+    const keeper = entityReadFixture(entityFieldEnvelopeSchemas.vendor.output, {
+      id: testShortcode("vendor", "VND-6K7M"),
+      name: "Acme Supply",
+      purchaseCount: 3,
+      spend: 120,
+      fields: {
+        purchaseCount: fieldValueFixture(
+          entityFieldEnvelopeSchemas.vendor.output.shape.fields.shape
+            .purchaseCount,
+          3,
+        ),
+      },
+    });
+    const candidate = entityReadFixture(
+      entityFieldEnvelopeSchemas.vendor.output,
+      {
+        id: testShortcode("vendor", "VND-6K7N"),
+        name: "Acme Supply Co",
+        purchaseCount: 1,
+        spend: 40,
+        fields: {
+          purchaseCount: fieldValueFixture(
+            entityFieldEnvelopeSchemas.vendor.output.shape.fields.shape
+              .purchaseCount,
+            1,
+          ),
+        },
+      },
+    );
+    const config = mergeConfigFor("vendor");
+    if (!config?.candidateQuery) {
+      throw new Error("vendor merge config must declare a candidateQuery");
+    }
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { staleTime: Infinity, retry: false } },
+    });
+    queryClient.setQueryData(config.candidateQuery(keeper).queryKey, {
+      items: [candidate],
+    });
+
+    const onOpenChange = vi.fn();
+    const props = {
+      entity: "vendor" as const,
+      onOpenChange,
+      onConfirm: vi.fn(),
+      isPending: false,
+      keeper,
+      impactPreviewOperations: {
+        connections: entityGraph.connections.withTransport(() =>
+          Promise.resolve({ id: candidate.id, kind: "vendor", groups: [] }),
+        ),
+      },
+    };
+    const view = renderWithClient(
+      <EntityMergeDialog {...props} open />,
+      queryClient,
+    );
+
+    const checkbox = await screen.findByRole("checkbox");
+    fireEvent.click(checkbox);
+    expect(screen.getByRole("button", { name: /^Merge/ })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <EntityMergeDialog {...props} open={false} />
+      </QueryClientProvider>,
+    );
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <EntityMergeDialog {...props} open />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByRole("checkbox")).not.toBeChecked();
+    expect(screen.getByRole("button", { name: /^Merge/ })).toBeDisabled();
+  });
 });
 
 describe("EntityMergeDialog generic kernel merge", () => {

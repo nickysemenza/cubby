@@ -6,6 +6,26 @@ import CubbyPhotoServices
 import CubbyRecordUI
 import SwiftUI
 
+extension PhotoChooserRowDiagnostic {
+    static func caption(rank: Int?, combined: Double?, lane: String) -> String {
+        let rankText = rank.map { "#\($0 + 1)" } ?? "—"
+        let combinedText = combined.map { String(format: "%.2f", $0) } ?? "—"
+        return "\(rankText) · \(combinedText) · \(lane)"
+    }
+
+    static func rows(
+        _ rows: [EntityRow],
+        rank: (Int, EntityRow) -> Int,
+        combined: (EntityRow) -> Double?,
+        lane: (EntityRow) -> String
+    ) -> [PhotoChooserRowDiagnostic] {
+        rows.enumerated().map { index, row in
+            PhotoChooserRowDiagnostic(
+                id: row.id, rank: rank(index, row), combined: combined(row), lane: lane(row))
+        }
+    }
+}
+
 struct PhotoEntityChooser: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.developerOverlays) private var developerOverlays
@@ -147,11 +167,11 @@ struct PhotoEntityChooser: View {
 
     /// Developer overlays: rank/score/lane for every currently loaded row.
     private var rankingDiagnostics: [PhotoChooserRowDiagnostic] {
-        loadedRows.enumerated().map { index, row in
-            PhotoChooserRowDiagnostic(
-                id: row.id, rank: rankOrder[row.id] ?? index,
-                combined: rankScores[row.id]?.combined, lane: lane(for: row))
-        }
+        PhotoChooserRowDiagnostic.rows(
+            loadedRows,
+            rank: { index, row in rankOrder[row.id] ?? index },
+            combined: { rankScores[$0.id]?.combined },
+            lane: { lane(for: $0) })
     }
 
     private var rankingInputID: String {
@@ -372,9 +392,8 @@ struct PhotoEntityChooser: View {
 
     /// "#2 · 0.74 · date" — rank position, combined score, and lane (developer overlays).
     private func rankDiagnosticCaption(for row: EntityRow) -> String {
-        let rank = rankOrder[row.id].map { "#\($0 + 1)" } ?? "—"
-        let combined = rankScores[row.id].map { String(format: "%.2f", $0.combined) } ?? "—"
-        return "\(rank) · \(combined) · \(lane(for: row))"
+        PhotoChooserRowDiagnostic.caption(
+            rank: rankOrder[row.id], combined: rankScores[row.id]?.combined, lane: lane(for: row))
     }
 
     /// A leading, always-visible (never hidden, regardless of loading/search/empty state) "New

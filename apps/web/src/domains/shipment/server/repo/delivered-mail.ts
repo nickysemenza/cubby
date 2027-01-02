@@ -18,6 +18,7 @@ import {
 } from "~/domains/mail/server/repo/retained-mail";
 import { mailReadContent } from "~/domains/purchase-import/server/repo/gmail/read-content";
 import {
+  deliveryStateFor,
   loadShipmentDeliveryStates,
   orderShipmentIds,
   orderShipmentIdsBatch,
@@ -234,11 +235,6 @@ const deliveredTargetKey = (item: PendingDeliveredOrderMail) =>
 const mailAndPartyKey = (orderMailId: string, ledgerPartyId: string) =>
   `${orderMailId.toLowerCase()}:${ledgerPartyId.toLowerCase()}`;
 
-const deliveryStateFor = (
-  states: ReadonlyMap<string, ShipmentDeliveryState>,
-  id: string,
-) => states.get(id) ?? states.get(id.toLowerCase());
-
 /**
  * Batch-preflights a page of pending `delivered` order Emails in constant O(1)
  * queries without hydrating R2 bodies, returning only pairs that currently
@@ -381,7 +377,7 @@ export async function resolveDeliveredOrderMailEvidence(
       ? options.precomputed.states
       : await loadShipmentDeliveryStates(db, reached.shipmentIds);
   const hasOpen = reached.shipmentIds.some(
-    (id) => states.get(id)?.lifecycle === "active",
+    (id) => deliveryStateFor(states, id)?.lifecycle === "active",
   );
   if (!hasOpen) return null;
 

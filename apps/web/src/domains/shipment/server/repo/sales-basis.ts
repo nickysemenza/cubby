@@ -29,6 +29,25 @@ const sameQuantity = (left: number, right: number) =>
   Math.abs(left - right) <=
   Number.EPSILON * Math.max(Math.abs(left), Math.abs(right)) * 8;
 
+const sameUnitCost = (
+  left: { paidMinor: number; acquired: number },
+  paidMinor: number,
+  acquired: number,
+) => {
+  if (
+    Number.isSafeInteger(left.paidMinor) &&
+    Number.isSafeInteger(left.acquired) &&
+    Number.isSafeInteger(paidMinor) &&
+    Number.isSafeInteger(acquired)
+  ) {
+    return (
+      BigInt(left.paidMinor) * BigInt(acquired) ===
+      BigInt(paidMinor) * BigInt(left.acquired)
+    );
+  }
+  return sameQuantity(left.paidMinor * acquired, paidMinor * left.acquired);
+};
+
 function removeDuplicateDiscards<T extends SaleStockMovement>(rows: T[]) {
   // Each sale explains at most one matching zero-cost discard on this date.
   const outstanding = new Map<string, number>();
@@ -120,13 +139,10 @@ export function saleMovementBasis(movements: readonly SaleStockMovement[]) {
           };
         } else if (
           stock.priced &&
-          stock.priced.paidMinor / stock.priced.acquired === paid / row.quantity
+          sameUnitCost(stock.priced, paid, row.quantity)
         ) {
-          const remainingMinor =
-            (stock.priced.paidMinor * stock.quantity) / stock.priced.acquired;
           stock.priced = {
-            acquired: stock.quantity + row.quantity,
-            paidMinor: remainingMinor + paid,
+            ...stock.priced,
             lines: [...stock.priced.lines, row.expense],
           };
         } else {

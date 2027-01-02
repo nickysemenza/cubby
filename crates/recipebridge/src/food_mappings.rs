@@ -808,6 +808,31 @@ fn mentions_package_unit(pair: &(Measure, Measure)) -> bool {
     pair.0.unit().normalize() == Unit::Each || pair.1.unit().normalize() == Unit::Each
 }
 
+/// Validate a non-negative finite dollar price, normalizing `-0.0` to `0.0`.
+pub(crate) fn non_negative_dollars(price: f64) -> Option<f64> {
+    (price.is_finite() && price >= 0.0).then_some(if price == 0.0 { 0.0 } else { price })
+}
+
+/// Whether `amount` is a valid non-money physical measure for a price edge:
+/// non-blank unit, non-`Money` kind, and finite positive lower/upper bounds.
+pub(crate) fn is_valid_priced_amount(amount: &Measure) -> bool {
+    amount.kind() != MeasureKind::Money
+        && !amount.unit().to_str().trim().is_empty()
+        && amount.value().is_finite()
+        && amount.value() > 0.0
+        && amount
+            .upper_value()
+            .is_none_or(|upper| upper.is_finite() && upper > 0.0)
+}
+
+/// Validate a `(physical amount, dollar price)` edge, rejecting non-finite or
+/// non-positive amounts, blank units, money-to-money edges, and negative or
+/// non-finite prices (`$0` is valid, `-0.0` normalized to `0.0`).
+pub(crate) fn valid_price_edge(amount: Measure, price: f64) -> Option<(Measure, f64)> {
+    let dollars = non_negative_dollars(price)?;
+    is_valid_priced_amount(&amount).then_some((amount, dollars))
+}
+
 /// Extract a valid stored money row oriented as `(amount, money)` when exactly
 /// one side is `MeasureKind::Money`. Returns `None` for non-money pairs,
 /// money-to-money pairs, or non-finite / out-of-range bounds.
@@ -822,20 +847,25 @@ pub(crate) fn stored_money_edge(pair: (Measure, Measure)) -> Option<(Measure, Me
     } else {
         (pair.1, pair.0)
     };
-    if amount.unit().to_str().trim().is_empty()
-        || !amount.value().is_finite()
-        || amount.value() <= 0.0
-        || amount
-            .upper_value()
-            .is_some_and(|upper| !upper.is_finite() || upper <= 0.0)
-        || !money.value().is_finite()
-        || money.value() < 0.0
-        || money
-            .upper_value()
-            .is_some_and(|upper| !upper.is_finite() || upper < 0.0)
-    {
+    if !is_valid_priced_amount(&amount) {
         return None;
     }
+    let lower = non_negative_dollars(money.value())?;
+    let upper = match money.upper_value() {
+        Some(u) => Some(non_negative_dollars(u)?),
+        None => None,
+    };
+    let money = if money.value().is_sign_negative()
+        || money.upper_value().is_some_and(f64::is_sign_negative)
+    {
+        let unit = money.unit().to_str();
+        match upper {
+            Some(upper) => Measure::with_range(&unit, lower, upper),
+            None => Measure::new(&unit, lower),
+        }
+    } else {
+        money
+    };
     Some((amount, money))
 }
 
@@ -1660,7 +1690,6 @@ mod tests {
         );
     }
 
-    /// A portions-only food, for asserting the synthesized portion `a` unit.
     #[test]
     fn named_options_preserve_sizes_and_drop_conflicts() {
         let mut food = food_with_portions(vec![
@@ -1696,6 +1725,7 @@ mod tests {
         assert!(named_food_portions(&food).is_empty());
     }
 
+    /// A portions-only food, for asserting the synthesized portion `a` unit.
     fn food_with_portions(portions: Vec<WFoodPortion>) -> WFoodInput {
         WFoodInput {
             fdc_id: 170393,
@@ -1938,11 +1968,6 @@ mod tests {
             price,
             count,
             estimated,
-        };
-        let amount = |value: f64, unit: &str| WAmount {
-            value,
-            unit: unit.to_string(),
-            upper_value: None,
         };
 
         // 1. Real $3/each + estimated $16/lb (no weight mapping):

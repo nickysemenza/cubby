@@ -51,6 +51,21 @@ describe("food and recipe edit Undo vertical slice", () => {
     recipeCosting: new RecipeCostingService(ctx.db, noopUsdaClient),
   });
 
+  const makeFailingServices = (
+    realServices: ReturnType<typeof costingServices>,
+    message: string,
+  ) => ({
+    recipeCosting: {
+      recompute: async () => {
+        throw new Error(message);
+      },
+      computeTotalsWithDecisions:
+        realServices.recipeCosting.computeTotalsWithDecisions.bind(
+          realServices.recipeCosting,
+        ),
+    },
+  });
+
   it("proves 380 -> 370 -> 150 g (555) -> Undo -> 570 while preserving portion, manual food, stock, coaching, and merge-undo isolation", async () => {
     const eater = await insertFieldsFixture(ctx.db, "ledgerParty", {
       name: "Synthetic Eater",
@@ -877,17 +892,10 @@ describe("food and recipe edit Undo vertical slice", () => {
     if (receipt.status !== "undoable") throw new Error("expected undoable");
 
     // Simulate post-commit recalculation failure.
-    const failingServices = {
-      recipeCosting: {
-        recompute: async () => {
-          throw new Error("Synthetic recalculation outage");
-        },
-        computeTotalsWithDecisions:
-          realServices.recipeCosting.computeTotalsWithDecisions.bind(
-            realServices.recipeCosting,
-          ),
-      },
-    };
+    const failingServices = makeFailingServices(
+      realServices,
+      "Synthetic recalculation outage",
+    );
     const undone = await undoFoodEditReceipt(
       ctx.db,
       { subject, receiptId: receipt.receiptId },
@@ -1130,17 +1138,10 @@ describe("food and recipe edit Undo vertical slice", () => {
       .set({ decisions: null })
       .where(eq(mealRecipe.id, prepC.id));
 
-    const failingServices = {
-      recipeCosting: {
-        recompute: async () => {
-          throw new Error("Synthetic outage on relink undo");
-        },
-        computeTotalsWithDecisions:
-          realServices.recipeCosting.computeTotalsWithDecisions.bind(
-            realServices.recipeCosting,
-          ),
-      },
-    };
+    const failingServices = makeFailingServices(
+      realServices,
+      "Synthetic outage on relink undo",
+    );
     const undoneBC = await undoFoodEditReceipt(
       ctx.db,
       { subject, receiptId: relinkBC.receiptId },
@@ -1169,6 +1170,95 @@ describe("food and recipe edit Undo vertical slice", () => {
     expect(retried).toMatchObject({
       recomputedRecipes: 1,
       recalculation: { status: "fresh", pendingRecipeCount: 0 },
+    });
+  });
+
+  it("ignores stale MealRecipe rows whose parent Recipe is soft-deleted", async () => {
+    const grain = await insertFieldsFixture(ctx.db, "ingredient", {
+      name: "Synthetic Deleted-Parent Grain",
+    });
+    const pack = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic Deleted-Parent Pack",
+      ingredientId: grain.id,
+      labelNutrition: {
+        servingGrams: 100,
+        nutrients: { kcal: 300 },
+        source: null,
+      },
+    });
+    const packCode = parseShortcodeFor("product", pack.shortcode);
+    const subject = { kind: "product", productId: packCode } as const;
+
+    const createdRecipe = await createRecipe(
+      ctx.db,
+      {
+        name: "Synthetic Soon-Deleted Recipe",
+        sections: [
+          {
+            name: "Main",
+            ingredients: [
+              {
+                type: "ingredient",
+                ingredientId: grain.shortcode,
+                recipeId: null,
+                amounts: [{ value: 100, unit: "g" }],
+                rawLine: "100 g synthetic grain",
+                optional: false,
+              },
+            ],
+            instructions: [{ instruction: "Cook." }],
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    const [recipeRow] = await getDb(ctx.db)
+      .select({ id: recipe.id })
+      .from(recipe)
+      .where(eq(recipe.shortcode, createdRecipe.id));
+    const snapshot = await readRecipeUndoSnapshot(ctx.db, recipeRow!.id);
+    const lineId = snapshot!.sections[0]!.ingredients[0]!.id;
+
+    const mealRow = await insertFieldsFixture(ctx.db, "meal", {
+      date: "2027-01-10",
+      mealType: "dinner",
+    });
+    await insertAndReturn(ctx.db, mealRecipe, {
+      mealId: mealRow.id,
+      recipeId: recipeRow!.id,
+      scale: 1,
+      decisions: { [lineId]: { productId: packCode } },
+      decisionTotals: null,
+      decisionTotalsComputedAt: null,
+    });
+
+    // Soft-delete the parent Recipe while leaving the stale MealRecipe row behind.
+    await getDb(ctx.db)
+      .update(recipe)
+      .set({ deletedAt: new Date() })
+      .where(eq(recipe.id, recipeRow!.id));
+
+    await updateProduct(
+      ctx.db,
+      pack.id,
+      {
+        labelNutrition: {
+          servingGrams: 100,
+          nutrients: { kcal: 320 },
+          source: null,
+        },
+      },
+      ctx.actor,
+    );
+
+    const status = await inspectLatestFoodEditUndo(ctx.db, subject);
+    expect(status).toMatchObject({
+      status: "undoable",
+      recalculation: {
+        status: "fresh",
+        pendingRecipeCount: 0,
+        pendingMealRecipeCount: 0,
+      },
     });
   });
 });

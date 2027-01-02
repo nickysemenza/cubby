@@ -426,4 +426,35 @@ describe("MCP usage Analytics Engine reads", () => {
     });
     expect(page3.nextCursor).toBeNull();
   });
+
+  it("tie-breaks lastRelease deterministically when two releases share the same lastUsedAt second", async () => {
+    const loadDirectory = directoryLoader([], []);
+    const runWithOrder = async (releases: [string, string]) => {
+      const fetchMock = vi.fn<typeof fetch>(async (_input, init) => {
+        const sql = String(init?.body ?? "");
+        if (sql.includes("GROUP BY toolName, release")) {
+          return Response.json({
+            data: releases.map((release) => ({
+              toolName: "entity_read",
+              release,
+              calls: 1,
+              firstUsedAt: "2026-12-04 10:00:00",
+              lastUsedAt: "2026-12-04 10:00:00",
+            })),
+          });
+        }
+        return Response.json({ data: [] });
+      });
+      return getMcpUsageAggregateData(
+        dummyDb,
+        { window: 30 },
+        { token: "synthetic-token", fetch: fetchMock, loadDirectory },
+      );
+    };
+
+    const forward = await runWithOrder(["aaa111", "zzz999"]);
+    const reverse = await runWithOrder(["zzz999", "aaa111"]);
+    expect(forward.lifetimeTools[0]?.lastRelease).toBe("zzz999");
+    expect(reverse.lifetimeTools[0]?.lastRelease).toBe("zzz999");
+  });
 });

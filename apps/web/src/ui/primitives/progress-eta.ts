@@ -126,7 +126,7 @@ function formatShortEta(seconds: number): string {
 
 /**
  * Compact muted status note for `ProgressMeter`: active count, ETA, and elapsed
- * time (e.g. `4 active · ~18 s left · 0:24`).
+ * time (e.g. `4 in flight · ~18 s left · 0:24`).
  */
 export function formatCountedProgressNote(
   progress: CountedProgressState,

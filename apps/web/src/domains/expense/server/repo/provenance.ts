@@ -6,9 +6,17 @@ import {
   type ProvenanceLayerTier,
   type ProvenancePartyShare,
 } from "@cubby/schemas/field-explanation";
-import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { and, eq, inArray } from "drizzle-orm";
+import {
+  parseEntityId,
+  type SpendingCategoryId,
+} from "@cubby/schemas/identifiers";
+import { and, eq, inArray, sql } from "drizzle-orm";
 
+import { effectiveExpenseSpendingCategorySql } from "~/domains/expense/server/repo/expense-category-resolution";
+import {
+  findSolePaymentAccount,
+  loadLedgerPartiesById,
+} from "~/domains/expense/server/repo/report-summary";
 import {
   loadExpenseAllocations,
   type ExpenseAllocationRow,
@@ -146,6 +154,7 @@ function buildExpenseCoreFacts(input: {
     productShortcode: string | null;
     productName: string | null;
     purchaseShortcode: string | null;
+    explicitSpendingCategoryId: SpendingCategoryId | null;
     spendingCategoryShortcode: string | null;
     spendingCategoryName: string | null;
   };
@@ -181,6 +190,7 @@ function buildExpenseCoreFacts(input: {
       ? "manual"
       : "order";
   const categoryLayer: ProvenanceLayerKey =
+    expenseRow.explicitSpendingCategoryId !== null &&
     latestDecisionByField.get("spendingCategoryId")?.actorKind === "member"
       ? "manual"
       : "policy";
@@ -496,16 +506,11 @@ function buildFunderPolicySources(
   return { soloPurchaserSource, notChargedSource };
 }
 
-export async function loadExpenseProvenance(
+async function loadExpenseProvenanceInputs(
   context: Pick<EntityKernelContext, "db" | "actorContext">,
-  internalId: string,
-  subject: EntityRef,
-  latestDecisionByField: ReadonlyMap<string, DecisionRow>,
-): Promise<EntityProvenanceContribution> {
-  const client = unwrapDb(context.db);
-  const expenseUuid = parseEntityId("expense", internalId);
-  const code = subject.entityId;
-
+  client: ReturnType<typeof unwrapDb>,
+  expenseUuid: ReturnType<typeof parseEntityId<"expense">>,
+) {
   const [expenseRow] = await client
     .select({
       id: expense.id,
@@ -517,8 +522,8 @@ export async function loadExpenseProvenance(
       productName: product.name,
       purchaseId: expense.purchaseId,
       purchaseShortcode: purchase.shortcode,
-      spendingCategoryShortcode: spendingCategory.shortcode,
-      spendingCategoryName: spendingCategory.name,
+      explicitSpendingCategoryId: expense.spendingCategoryId,
+      effectiveSpendingCategoryId: sql<SpendingCategoryId | null>`${effectiveExpenseSpendingCategorySql('"Expense"')}`,
     })
     .from(expense)
     .leftJoin(
@@ -528,13 +533,6 @@ export async function loadExpenseProvenance(
     .leftJoin(
       purchase,
       and(eq(purchase.id, expense.purchaseId), notDeleted(purchase)),
-    )
-    .leftJoin(
-      spendingCategory,
-      and(
-        eq(spendingCategory.id, expense.spendingCategoryId),
-        notDeleted(spendingCategory),
-      ),
     )
     .where(and(eq(expense.id, expenseUuid), notDeleted(expense)))
     .limit(1);
@@ -547,6 +545,7 @@ export async function loadExpenseProvenance(
     settlements,
     observations,
     linkedCopies,
+    resolvedSpendingCategoryRows,
   ] = await Promise.all([
     loadAttributionsForExpenses(context.db, [expenseUuid]),
     loadExpenseAllocations(context.db, {
@@ -581,39 +580,30 @@ export async function loadExpenseProvenance(
         ),
       )
       .limit(10),
-  ]);
-
-  const effectivePartyIds = [
-    ...new Set(
-      effectiveAllocations.flatMap((row) =>
-        row.ledgerPartyId ? [row.ledgerPartyId] : [],
-      ),
-    ),
-  ];
-  const effectivePartyRows =
-    effectivePartyIds.length > 0
-      ? await client
+    expenseRow?.effectiveSpendingCategoryId
+      ? client
           .select({
-            id: ledgerParty.id,
-            shortcode: ledgerParty.shortcode,
-            name: ledgerParty.name,
+            shortcode: spendingCategory.shortcode,
+            name: spendingCategory.name,
           })
-          .from(ledgerParty)
+          .from(spendingCategory)
           .where(
             and(
-              inArray(ledgerParty.id, effectivePartyIds),
-              notDeleted(ledgerParty),
+              eq(spendingCategory.id, expenseRow.effectiveSpendingCategoryId),
+              notDeleted(spendingCategory),
             ),
           )
-      : [];
-  const effectiveParties = new Map(
-    effectivePartyRows.map((row) => [
-      row.id,
-      {
-        shortcode: parseShortcodeFor("ledgerParty", row.shortcode),
-        name: row.name,
-      },
-    ]),
+          .limit(1)
+      : Promise.resolve([]),
+  ]);
+  const resolvedSpendingCategory = resolvedSpendingCategoryRows[0];
+
+  const effectivePartyIds = effectiveAllocations.flatMap((row) =>
+    row.ledgerPartyId ? [row.ledgerPartyId] : [],
+  );
+  const effectiveParties = await loadLedgerPartiesById(
+    client,
+    effectivePartyIds,
   );
 
   const ownershipTraces =
@@ -623,6 +613,43 @@ export async function loadExpenseProvenance(
   const settlement = expenseRow?.purchaseId
     ? settlements.get(expenseRow.purchaseId)
     : undefined;
+
+  return {
+    expenseRow,
+    attributions,
+    effectiveAllocations,
+    purchasers,
+    settlement,
+    observations,
+    linkedCopies,
+    resolvedSpendingCategory,
+    effectiveParties,
+    ownershipTraces,
+  };
+}
+
+export async function loadExpenseProvenance(
+  context: Pick<EntityKernelContext, "db" | "actorContext">,
+  internalId: string,
+  subject: EntityRef,
+  latestDecisionByField: ReadonlyMap<string, DecisionRow>,
+): Promise<EntityProvenanceContribution> {
+  const client = unwrapDb(context.db);
+  const expenseUuid = parseEntityId("expense", internalId);
+  const code = subject.entityId;
+
+  const {
+    expenseRow,
+    attributions,
+    effectiveAllocations,
+    purchasers,
+    settlement,
+    observations,
+    linkedCopies,
+    resolvedSpendingCategory,
+    effectiveParties,
+    ownershipTraces,
+  } = await loadExpenseProvenanceInputs(context, client, expenseUuid);
   const purchaserInfo = expenseRow?.purchaseId
     ? purchasers.get(expenseRow.purchaseId)
     : undefined;
@@ -631,7 +658,12 @@ export async function loadExpenseProvenance(
     ? buildExpenseCoreFacts({
         code,
         subject,
-        expenseRow,
+        expenseRow: {
+          ...expenseRow,
+          spendingCategoryShortcode:
+            resolvedSpendingCategory?.shortcode ?? null,
+          spendingCategoryName: resolvedSpendingCategory?.name ?? null,
+        },
         settlement,
         linkedCopies,
         latestDecisionByField,
@@ -689,20 +721,9 @@ export async function loadExpenseProvenance(
     effectiveBeneficiaryRows.find((row) => row.basis !== "recorded")?.basis ??
     null;
 
-  const distinctSettlementAccounts = new Map<
-    string,
-    { accountShortcode: string; accountName: string }
-  >();
-  for (const txRow of settlement?.transactions ?? []) {
-    distinctSettlementAccounts.set(txRow.accountShortcode, {
-      accountShortcode: txRow.accountShortcode,
-      accountName: txRow.accountName,
-    });
-  }
-  const soleSettlementAccount =
-    distinctSettlementAccounts.size === 1
-      ? [...distinctSettlementAccounts.values()][0]!
-      : null;
+  const soleSettlementAccount = findSolePaymentAccount(
+    settlement?.transactions ?? [],
+  );
 
   const beneficiarySource: {
     tier: ProvenanceLayerTier;

@@ -116,6 +116,9 @@ function makeInMemoryCoachingRepo() {
     async getReplayRevision() {
       return "fixture-revision";
     },
+    async getReplayState() {
+      return null;
+    },
     async resolveMember(
       actor: ActorContext,
       memberShortcode?: LedgerPartyShortcode,
@@ -353,7 +356,18 @@ function makeInMemoryCoachingRepo() {
           confidence: s.confidence,
           inputFingerprint: s.inputFingerprint,
           revision: null,
-          payload: null,
+          payload: {
+            needsReview: s.needsReview,
+            reviewReason: s.reviewReason,
+            eatenFoodCount: s.eatenFoodCount,
+            plannedFoodCount: s.plannedFoodCount,
+            skippedFoodCount: s.skippedFoodCount,
+            expenditureStatus: s.expenditureStatus,
+            lastExpenditureUpdateDate: s.lastExpenditureUpdateDate,
+            updateBreakdown: s.updateBreakdown,
+            wasInnovationClipped: s.wasInnovationClipped,
+            benchmarks: s.benchmarks,
+          },
           computedAt: now,
           createdAt: existing?.createdAt ?? now,
           updatedAt: now,
@@ -1393,15 +1407,17 @@ describe("coaching incremental replay", () => {
       asOfDate: "2026-05-31",
       rangeDays: 30,
     });
+    expect(fx.store.dailyStateWrites).toEqual(
+      enumeratePlainDates("2026-05-01", "2026-05-31"),
+    );
     fx.hydrations.length = 0;
+    fx.store.dailyStateWrites.length = 0;
     const range = { from: "2026-05-10", to: "2026-05-12" };
     expect((await fx.service.recompute(fx.owner, range)).recomputedDays).toBe(
       3,
     );
     expect(fx.hydrations).toEqual([range]);
-    expect(fx.store.dailyStateWrites).toEqual(
-      enumeratePlainDates(range.from, range.to),
-    );
+    expect(fx.store.dailyStateWrites).toEqual([]);
   });
 
   it("returns the same state for a day whatever chart range asked for it", async () => {

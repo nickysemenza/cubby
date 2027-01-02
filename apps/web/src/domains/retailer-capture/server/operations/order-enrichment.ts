@@ -102,7 +102,8 @@ export async function isRecordedInFull(
     paid?.status === "posted" &&
     paid.amountMinor !== null &&
     paid.chargeMinor === paid.amountMinor &&
-    matchesPrintedAmount(order.total ?? 0, paid.amountMinor) &&
+    order.total !== null &&
+    matchesPrintedAmount(order.total, paid.amountMinor) &&
     (!card || !paid.known.length || paid.known.includes(card))
   );
 }

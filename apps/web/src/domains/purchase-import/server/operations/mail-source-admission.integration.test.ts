@@ -74,6 +74,24 @@ type Answers = {
   relation?: "same_purchase" | "different" | "uncertain";
 };
 
+function choiceAnswer(index: number) {
+  return {
+    answers: {
+      selection: {
+        type: "choice" as const,
+        choice: `c${index}`,
+        confidence: 0.97,
+        probabilities: Object.fromEntries(
+          [0, 1, 2].map((option) => [
+            `c${option}`,
+            option === index ? 0.97 : 0.015,
+          ]),
+        ),
+      },
+    },
+  };
+}
+
 /** Answers the declared mail decisions; choice order follows each feature's roster. */
 function decisions(answers: Answers) {
   return vi.fn<DecisionPort>(async (input) => {
@@ -85,22 +103,7 @@ function decisions(answers: Answers) {
       : ["recipient", "third_party", "uncertain"].indexOf(
           answers.attribution ?? "uncertain",
         );
-    const choice = `c${index}`;
-    return {
-      answers: {
-        selection: {
-          type: "choice",
-          choice,
-          confidence: 0.97,
-          probabilities: Object.fromEntries(
-            [0, 1, 2].map((option) => [
-              `c${option}`,
-              option === index ? 0.97 : 0.015,
-            ]),
-          ),
-        },
-      },
-    };
+    return choiceAnswer(index);
   });
 }
 
@@ -119,21 +122,7 @@ function sharedIdentifierDecisions() {
           ? 0
           : 2
         : 0;
-    return {
-      answers: {
-        selection: {
-          type: "choice",
-          choice: `c${index}`,
-          confidence: 0.97,
-          probabilities: Object.fromEntries(
-            [0, 1, 2].map((option) => [
-              `c${option}`,
-              option === index ? 0.97 : 0.015,
-            ]),
-          ),
-        },
-      },
-    };
+    return choiceAnswer(index);
   });
 }
 

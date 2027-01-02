@@ -1,4 +1,3 @@
-import type { ProjectId } from "@cubby/schemas/identifiers";
 /**
  * The WBS renderer's page reader: same filters as the project list, but the
  * unit of pagination is a **root of the filtered forest** rather than a row.
@@ -25,6 +24,7 @@ import type { ProjectId } from "@cubby/schemas/identifiers";
  * this table ever grew orders of magnitude, the root selection is the part that
  * would need to become a recursive CTE.
  */
+import type { ProjectId } from "@cubby/schemas/identifiers";
 import {
   buildTakeSkip,
   type PaginationParams,

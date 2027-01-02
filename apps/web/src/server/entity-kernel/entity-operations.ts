@@ -105,6 +105,61 @@ import {
   writesRecordEmoji,
 } from "./update-rows";
 
+function readSavedMutationReceiptFields(
+  db: Parameters<typeof readMutationReceiptFields>[0],
+  binding: {
+    entity: Parameters<typeof readMutationReceiptFields>[1];
+    repository: {
+      scaffold?: NonNullable<
+        Parameters<typeof readMutationReceiptFields>[4]
+      >["scaffold"];
+    };
+  },
+  entityId: Parameters<typeof readMutationReceiptFields>[2],
+  requestedFields: readonly string[],
+  id: string,
+  columns: Readonly<Record<string, unknown>> | undefined,
+) {
+  return readMutationReceiptFields(
+    db,
+    binding.entity,
+    entityId,
+    requestedFields,
+    {
+      scaffold: binding.repository.scaffold,
+      saved: { id, columns },
+    },
+  );
+}
+
+const projectResponseFields = (
+  item: z.infer<typeof entityMutationItem>,
+  responseFields: readonly string[] | undefined,
+): z.infer<typeof entityMutationItem> =>
+  responseFields
+    ? {
+        id: item.id,
+        ...Object.fromEntries(
+          Object.entries(item).filter(
+            ([key]) => key !== "id" && responseFields.includes(key),
+          ),
+        ),
+      }
+    : item;
+
+const normalizeRepositoryInput = <S extends ParseableSchema>(
+  entity: EntityKernelEntity,
+  schema: S,
+  input: unknown,
+): z.output<S> =>
+  parseSchema(
+    schema,
+    repositoryRecordInput(
+      entity,
+      parseSchema(schema, normalizeRecordEmoji(entity, input)),
+    ),
+  );
+
 type EntityListInput<TFilters = unknown> = {
   filters: TFilters;
   sort?: { orderBy: string; direction: "asc" | "desc" }[];
@@ -475,16 +530,7 @@ const buildUpdateOperation =
             saved: { id: shortcode, columns: savedColumns },
           },
         );
-        const output = responseFields
-          ? {
-              id: afterReceipt.item.id,
-              ...Object.fromEntries(
-                Object.entries(afterReceipt.item).filter(
-                  ([key]) => key !== "id" && responseFields.includes(key),
-                ),
-              ),
-            }
-          : afterReceipt.item;
+        const output = projectResponseFields(afterReceipt.item, responseFields);
         return { output };
       };
       try {
@@ -561,12 +607,6 @@ const buildUpdateOperation =
                       submittedFields,
                     )
                   : null;
-                const previousEmoji = await recordEmojiBeforeUpdate(
-                  writeContext.db,
-                  binding.entity,
-                  idString,
-                  validatedData,
-                );
                 const patches = await resolveCollectionPatches(
                   writeContext,
                   binding,
@@ -584,6 +624,15 @@ const buildUpdateOperation =
                       })
                     : repositoryData,
                 );
+                // Read the surviving row's emoji after `run` (which strips the
+                // emoji field from repositoryData) so folded/redirected updates
+                // compare against `result.entityId` rather than the input row.
+                const previousEmoji = await recordEmojiBeforeUpdate(
+                  writeContext.db,
+                  binding.entity,
+                  result.output.id,
+                  validatedData,
+                );
                 const writtenEmoji = await writeRecordEmoji(
                   writeContext.db,
                   writeContext.actorContext,
@@ -600,38 +649,25 @@ const buildUpdateOperation =
                   previousEmoji,
                   writtenEmoji,
                 );
-                const requestedFields = submittedFields.filter(
-                  (key) => key !== "id",
-                );
-                const afterReceipt = await readMutationReceiptFields(
+                const afterReceipt = await readSavedMutationReceiptFields(
                   writeContext.db,
-                  binding.entity,
+                  binding,
                   result.entityId,
                   requestedFields,
-                  {
-                    scaffold: binding.repository.scaffold,
-                    saved: {
-                      id: result.output.id,
-                      columns: result.savedColumns,
-                    },
-                  },
+                  result.output.id,
+                  result.savedColumns,
                 );
                 const resolvedBefore =
                   before ??
                   (canDeferBefore && result.beforeColumns
                     ? (
-                        await readMutationReceiptFields(
+                        await readSavedMutationReceiptFields(
                           writeContext.db,
-                          binding.entity,
+                          binding,
                           result.entityId,
                           requestedFields,
-                          {
-                            scaffold: binding.repository.scaffold,
-                            saved: {
-                              id: result.output.id,
-                              columns: result.beforeColumns,
-                            },
-                          },
+                          result.output.id,
+                          result.beforeColumns,
                         )
                       ).item
                     : null);
@@ -644,17 +680,10 @@ const buildUpdateOperation =
                       afterReceipt.item,
                     )
                   : [];
-                const output = responseFields
-                  ? {
-                      id: afterReceipt.item.id,
-                      ...Object.fromEntries(
-                        Object.entries(afterReceipt.item).filter(
-                          ([key]) =>
-                            key !== "id" && responseFields.includes(key),
-                        ),
-                      ),
-                    }
-                  : afterReceipt.item;
+                const output = projectResponseFields(
+                  afterReceipt.item,
+                  responseFields,
+                );
                 return {
                   ...result,
                   unapplied,
@@ -793,16 +822,7 @@ const buildEntityOperations = <
       kernelOwned: false as const,
       id: parsedId,
       patch: merged,
-      data: parseSchema(
-        updateSchema,
-        repositoryRecordInput(
-          binding.entity,
-          parseSchema(
-            updateSchema,
-            normalizeRecordEmoji(binding.entity, merged),
-          ),
-        ),
-      ),
+      data: normalizeRepositoryInput(binding.entity, updateSchema, merged),
     };
   };
   type RepositoryUpdate = Extract<
@@ -948,16 +968,8 @@ const buildEntityOperations = <
       );
       const page = {
         ...rawPage,
-        data: withGroupFolds(
-          withDisplayImages(
-            withChildCounts(
-              rawPage.data.map((row) =>
-                binding.schemas.repositoryList.parse(row),
-              ),
-              rawPage.data,
-            ),
-            rawPage.data,
-          ),
+        data: withDisplayImages(
+          rawPage.data.map((row) => binding.schemas.repositoryList.parse(row)),
           rawPage.data,
         ),
       };
@@ -978,8 +990,8 @@ const buildEntityOperations = <
         ...buildPaginatedResponse(
           pagination,
           withGroupFolds(
-            withChildCounts(enveloped, mediaPage.data),
-            mediaPage.data,
+            withChildCounts(enveloped, rawPage.data),
+            rawPage.data,
           ),
           mediaPage.count,
           listPageMeta(binding.entity, mediaPage),
@@ -1031,29 +1043,18 @@ const buildEntityOperations = <
             const requestedFields = submittedFields.filter(
               (key) => key !== "id",
             );
-            const afterReceipt = await readMutationReceiptFields(
+            const afterReceipt = await readSavedMutationReceiptFields(
               writeContext.db,
-              binding.entity,
+              binding,
               result.entityId,
               requestedFields,
-              {
-                scaffold: binding.repository.scaffold,
-                saved: {
-                  id: result.output.id,
-                  columns: result.savedColumns,
-                },
-              },
+              result.output.id,
+              result.savedColumns,
             );
-            const output = responseFields
-              ? {
-                  id: afterReceipt.item.id,
-                  ...Object.fromEntries(
-                    Object.entries(afterReceipt.item).filter(
-                      ([key]) => key !== "id" && responseFields.includes(key),
-                    ),
-                  ),
-                }
-              : afterReceipt.item;
+            const output = projectResponseFields(
+              afterReceipt.item,
+              responseFields,
+            );
             return {
               ...result,
               unapplied: unappliedFields(
@@ -1304,16 +1305,7 @@ const buildEntityOperations = <
             id,
             submitted,
             patch: record.parse(
-              parseSchema(
-                updateSchema,
-                repositoryRecordInput(
-                  binding.entity,
-                  parseSchema(
-                    updateSchema,
-                    normalizeRecordEmoji(binding.entity, submitted),
-                  ),
-                ),
-              ),
+              normalizeRepositoryInput(binding.entity, updateSchema, submitted),
             ),
           });
         } catch (error) {

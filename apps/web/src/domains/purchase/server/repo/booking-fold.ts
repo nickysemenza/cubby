@@ -2,6 +2,7 @@ import type { ExpenseId, PurchaseId } from "@cubby/schemas/identifiers";
 import { and, eq, inArray } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 
+import { absBigInt } from "~/domains/purchase/server/policy/duplicates";
 import {
   carryPoints,
   pointsConflict,
@@ -218,8 +219,8 @@ const isSettledUsd = (side: FxHeader) =>
 
 const withinFxBand = (estimate: bigint | null, settled: bigint | null) => {
   if (estimate === null || settled === null) return true;
-  const gap = estimate > settled ? estimate - settled : settled - estimate;
-  const base = settled < 0n ? -settled : settled;
+  const gap = absBigInt(estimate - settled);
+  const base = absBigInt(settled);
   return gap * 100n <= base * FX_FOLD_TOLERANCE_PERCENT;
 };
 
@@ -468,8 +469,7 @@ export function planFold(
     0n,
   );
   const charge = statedTotal ?? incurredSum(lines);
-  const abs = (amount: bigint) => (amount < 0n ? -amount : amount);
-  if (abs(allocated) > abs(charge))
+  if (absBigInt(allocated) > absBigInt(charge))
     reasons.push("The combined bank allocations exceed the retained charge.");
 
   const retirement =

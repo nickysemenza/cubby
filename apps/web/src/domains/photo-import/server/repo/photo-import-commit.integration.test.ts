@@ -752,9 +752,14 @@ describe("photo import transaction", () => {
       reconciliation = reconcilePhotoImport(ctx.db, {
         imageIds: [staged.shortcode],
       });
-      // Let the reconciliation request reach its row lock while this
-      // transaction still owns it, then model commit's final activation.
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await expect
+        .poll(async () => {
+          const waiting = await getDb(ctx.db).execute<{ blocked: boolean }>(
+            sql`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query ILIKE '%"Image"%') AS blocked`,
+          );
+          return waiting.rows[0]?.blocked;
+        })
+        .toBe(true);
       await transaction
         .update(image)
         .set({ status: "UPLOADED" })

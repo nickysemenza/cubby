@@ -5,10 +5,6 @@ import type {
   RecipeShortcode,
 } from "@cubby/schemas/identifiers";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
-/**
- * Recipe analytics and query operations.
- * Ingredient co-occurrence, tags, and other analytics.
- */
 import type {
   IngredientCooccurrence,
   IngredientEdge,
@@ -36,10 +32,6 @@ import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { getRelationalDb } from "~/server/db/relational";
 import { cookbook, meal, mealRecipe, recipe } from "~/server/db/schema";
 
-/**
- * Get ingredient co-occurrence data for building a network graph.
- * Returns ingredients as nodes and edges between ingredients that appear together in recipes.
- */
 export const getIngredientCooccurrence = async (
   db: Database,
   minEdgeWeight: number = 2,
@@ -52,9 +44,7 @@ export const getIngredientCooccurrence = async (
       RAW: (table: PgTable) => relationalSql(table, notDeleted(recipe)),
     },
     orderBy: (table: PgTable) =>
-      [desc(recipe.updatedAt)]
-        .flat()
-        .map((value) => relationalSql(table, value)),
+      [desc(recipe.updatedAt)].map((value) => relationalSql(table, value)),
     limit: 500,
     with: {
       sections: {
@@ -383,25 +373,32 @@ export const getIngredientUsage = async (
     },
   });
 
-  const recipeCount = new Map<IngredientId, number>();
-  const ingredientsById = new Map<
+  const ingredientUsage = new Map<
     IngredientId,
     {
       shortcode: string;
       name: string;
       aliases: string[];
       usuallyOnHand: boolean;
+      recipeCount: number;
     }
   >();
   for (const r of recipes) {
-    const ids = new Set<IngredientId>();
+    const seen = new Map<
+      IngredientId,
+      {
+        shortcode: string;
+        name: string;
+        aliases: string[];
+        usuallyOnHand: boolean;
+      }
+    >();
     for (const section of r.sections) {
       for (const si of section.ingredients) {
         const ing = si.ingredient;
         // Live ingredients only — skip sub-recipe lines + deleted rows.
-        if (ing && !ing.deletedAt) {
-          ids.add(ing.id);
-          ingredientsById.set(ing.id, {
+        if (ing && !ing.deletedAt && !seen.has(ing.id)) {
+          seen.set(ing.id, {
             shortcode: ing.shortcode,
             name: ing.name,
             aliases: ing.aliases ?? [],
@@ -410,23 +407,25 @@ export const getIngredientUsage = async (
         }
       }
     }
-    for (const id of ids) {
-      recipeCount.set(id, (recipeCount.get(id) ?? 0) + 1);
+    for (const [id, info] of seen) {
+      const prev = ingredientUsage.get(id);
+      if (prev) {
+        prev.recipeCount += 1;
+      } else {
+        ingredientUsage.set(id, { ...info, recipeCount: 1 });
+      }
     }
   }
 
-  const rows = [...recipeCount.entries()]
-    .map(([ingredientId, count]) => {
-      const info = ingredientsById.get(ingredientId);
-      return {
-        ingredientId: parseShortcodeFor("ingredient", info?.shortcode ?? ""),
-        name: info?.name ?? "Unknown",
-        aliases: info?.aliases ?? [],
-        usuallyOnHand: info?.usuallyOnHand ?? false,
-        recipeCount: count,
-        sharePercent: recipeSharePercent(count, recipes.length),
-      };
-    })
+  const rows = [...ingredientUsage.values()]
+    .map((info) => ({
+      ingredientId: parseShortcodeFor("ingredient", info.shortcode),
+      name: info.name,
+      aliases: info.aliases,
+      usuallyOnHand: info.usuallyOnHand,
+      recipeCount: info.recipeCount,
+      sharePercent: recipeSharePercent(info.recipeCount, recipes.length),
+    }))
     .sort((a, b) => b.recipeCount - a.recipeCount);
 
   return { rows, totalRecipes: recipes.length };

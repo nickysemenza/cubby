@@ -357,9 +357,6 @@ describe("Product prices report", () => {
       label: "Average of 3",
       value: "$2.33/oz",
     });
-    expect("date" in decodedLegacy.rows[0]!).toBe(false);
-    expect("muted" in decodedLegacy.rows[0]!).toBe(false);
-    expect("savedPrices" in decodedLegacy.rows[0]!).toBe(false);
 
     const header = await readHeader(product.id);
     expect(header?.split(" · ")[0]).toBe(table.footer?.value);

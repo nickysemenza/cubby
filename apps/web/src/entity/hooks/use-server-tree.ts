@@ -75,12 +75,15 @@ export function useServerTree<E extends ListEntity>(
   // Discover parents breadth-first through the reads that have landed: a
   // loaded row the server counts children for adds that parent's read.
   const parentIds: string[] = [];
+  const visitedParents = new Set<string>();
   const queue = [
     queryClient.getQueryData<EntityListRecord<E>[]>(keyFor(null)) ?? [],
   ];
   for (let rows = queue.shift(); rows; rows = queue.shift())
     for (const row of rows) {
-      if (serverTreeChildCount(row) === 0) continue;
+      if (serverTreeChildCount(row) === 0 || visitedParents.has(row.id))
+        continue;
+      visitedParents.add(row.id);
       parentIds.push(row.id);
       const nested = queryClient.getQueryData<EntityListRecord<E>[]>(
         keyFor(row.id),
@@ -99,16 +102,24 @@ export function useServerTree<E extends ListEntity>(
       });
       const visit = (
         rows: readonly EntityListRecord<E>[],
+        ancestors: ReadonlySet<string>,
       ): ServerTreeRow<EntityListRecord<E>>[] =>
         rows.map((row) => {
-          const nested = children.get(row.id);
-          return { ...row, subRows: nested ? visit(nested) : undefined };
+          const nested = ancestors.has(row.id)
+            ? undefined
+            : children.get(row.id);
+          return {
+            ...row,
+            subRows: nested
+              ? visit(nested, new Set([...ancestors, row.id]))
+              : undefined,
+          };
         });
       const roots = results[0]?.data;
       const failed = results.filter((result) => result.error);
       const pending = results.some((result) => !result.data && !result.error);
       return {
-        tree: roots && !pending ? visit(roots) : null,
+        tree: roots && !pending ? visit(roots, new Set()) : null,
         pending,
         error: failed[0]?.error ?? null,
         retry: () => {

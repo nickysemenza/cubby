@@ -23,6 +23,7 @@ import {
   type SourceTransactionRecordDispositionReason,
 } from "@cubby/schemas/source-transaction-record-fields";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
+import { minorToMoney } from "@cubby/schemas/values/money";
 import {
   and,
   desc,
@@ -120,6 +121,7 @@ import {
 } from "~/domains/transaction-import/server/policy/statement-effective-movement";
 import { independentBankEvents } from "~/domains/transaction-import/server/repo/statement-evidence";
 import { shiftPlainDate } from "~/lib/household-date";
+import { formatCurrency } from "~/lib/number-format";
 import {
   duplicateJudgeSubject,
   p2pCounterpartySubject,
@@ -685,8 +687,7 @@ type BankReconcilePageRows = {
   merchantHistory: Map<string, MerchantHistoryEntry[]>;
 };
 
-const absMinor = (amount: bigint): string =>
-  (amount < 0n ? -amount : amount).toString();
+const absMinor = (amount: bigint): string => absBig(amount).toString();
 
 const withinDates = (date: string | null, min: string, max: string) =>
   date !== null && date >= min && date <= max;
@@ -2447,7 +2448,7 @@ const absBig = (value: bigint) => (value < 0n ? -value : value);
 
 /** Formats a nonnegative amount in minor units. */
 const formatDollars = (cents: bigint) =>
-  `$${(cents / 100n).toString()}.${(cents % 100n).toString().padStart(2, "0")}`;
+  formatCurrency(minorToMoney(cents), 2, { fixedCents: true });
 
 /**
  * Descriptor shown in an assumed-booking card: prefers `rawDescription` when
@@ -3172,13 +3173,11 @@ async function attachOrCreateBankTransaction(
   }
 
   // Book-always: the safest kind at `assumed`; nothing waits on a member.
-  let assumed = false;
   if (
     plan.createKind.kind === "hold" &&
     bookAlways &&
     !options?.requireHistoricalAttach
   ) {
-    assumed = true;
     const hasPriorPurchase =
       needsPriorMerchantPurchaseForFallback({
         effectiveAmount: input.effectiveAmount,
@@ -3210,31 +3209,32 @@ async function attachOrCreateBankTransaction(
     transactionKind: plan.createKind.transactionKind,
   });
 
-  const signal = assumed
-    ? assumedBookingSignal({
-        clusterKey: context.clusterKey,
-        transaction: {
-          id: created.transactionId,
-          shortcode: created.transactionShortcode,
-        },
-        transactionKind: created.transactionKind,
-        effectiveAmount: input.effectiveAmount,
-        descriptor: assumedSignalDescriptor(
-          record.merchant,
-          input.observationDescription,
-        ),
-        accountName: resolvedAccount.name,
-        p2pApp: context.p2pApp,
-        hasP2pDetails: context.p2pApp
-          ? p2pRowHasCounterpartyAndMemo({
-              merchant: record.merchant,
-              rawDescription: input.observationDescription,
-              p2pApp: context.p2pApp,
-            })
-          : false,
-        memberPartyId: resolvedAccount.ledgerPartyId ?? null,
-      })
-    : null;
+  const signal =
+    proofTier === "assumed"
+      ? assumedBookingSignal({
+          clusterKey: context.clusterKey,
+          transaction: {
+            id: created.transactionId,
+            shortcode: created.transactionShortcode,
+          },
+          transactionKind: created.transactionKind,
+          effectiveAmount: input.effectiveAmount,
+          descriptor: assumedSignalDescriptor(
+            record.merchant,
+            input.observationDescription,
+          ),
+          accountName: resolvedAccount.name,
+          p2pApp: context.p2pApp,
+          hasP2pDetails: context.p2pApp
+            ? p2pRowHasCounterpartyAndMemo({
+                merchant: record.merchant,
+                rawDescription: input.observationDescription,
+                p2pApp: context.p2pApp,
+              })
+            : false,
+          memberPartyId: resolvedAccount.ledgerPartyId ?? null,
+        })
+      : null;
   const signals = signal ? [signal] : [];
   if (!options?.skipDownstream) await openBookingSignals(tx, signals);
   return { ...created, signals };

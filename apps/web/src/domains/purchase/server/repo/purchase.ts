@@ -1074,31 +1074,10 @@ export async function loadPurchaseSettlements(
   );
 }
 
-/** Sync purchase documents transactionally with explicit ordering; defer R2 deletion until commit. */
-const syncPurchaseImages = async (
-  tx: DrizzleTransaction,
-  id: PurchaseId,
-  pendingImageIds: string[] | undefined,
-  removeImageIds: string[] | undefined,
-  imageOrder: string[] | undefined,
-): Promise<string[]> => {
-  const { detachedImageKeys } = await syncEntityImages(
-    tx,
-    "purchase",
-    galleryBinding("purchase"),
-    id,
-    { pendingImageIds, removeImageIds, imageOrder },
-  );
-  return detachedImageKeys;
-};
-
-const reconciliationSql = (): SQL =>
-  purchaseReconciliationVerdictSql({
-    purchaseId,
-    stated: sql`${purchase.statedTotal}`,
-    sourceCurrency: sql`${purchase.sourceCurrency}`,
-    sourceStated: sql`${purchase.sourceStatedTotalMinor}`,
-  });
+const expenseStatusSql = (countSql: SQL, unpricedSql: SQL): SQL => sql`CASE
+  WHEN ${countSql} = 0 THEN ${purchaseExpenseStatus.enum.empty}::text
+  WHEN ${unpricedSql} > 0 THEN ${purchaseExpenseStatus.enum.unpriced}::text
+  ELSE ${purchaseExpenseStatus.enum.priced}::text END`;
 
 // Helper columns typed from `related(...).value` read back as unknown.
 const helperText = z.string().nullable();
@@ -1116,19 +1095,19 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
     vendorId: { sql: purchaseVendorName, nulls: "high" },
     pricedExpenseTotal: purchaseSnapshotOrLiveSql(
       purchaseId,
-      sql`CASE WHEN prs."expenseCount" > prs."unpricedExpenseCount" THEN (prs."pricedExpenseTotalCents"::numeric / 100) END`,
-      sql`CASE WHEN ${purchaseExpenseCount} > ${purchaseUnpricedExpenseCount} THEN ${purchaseSettleableExpenseTotal} END`,
+      sql`CASE WHEN prs."expenseCount" > prs."unpricedExpenseCount" AND (
+        prs."pricedExpenseTotalCents" <> 0
+        OR ${incurredExpenseCount(purchaseId)} > ${unpricedIncurredExpenseCount(purchaseId)}
+      ) THEN (prs."pricedExpenseTotalCents"::numeric / 100) END`,
+      sql`CASE WHEN ${incurredExpenseCount(purchaseId)} > ${unpricedIncurredExpenseCount(purchaseId)} THEN ${purchaseSettleableExpenseTotal} END`,
     ),
     expenseStatus: purchaseSnapshotOrLiveSql(
       purchaseId,
-      sql`CASE
-        WHEN prs."expenseCount" = 0 THEN ${purchaseExpenseStatus.enum.empty}::text
-        WHEN prs."unpricedExpenseCount" > 0 THEN ${purchaseExpenseStatus.enum.unpriced}::text
-        ELSE ${purchaseExpenseStatus.enum.priced}::text END`,
-      sql`CASE
-        WHEN ${purchaseExpenseCount} = 0 THEN ${purchaseExpenseStatus.enum.empty}::text
-        WHEN ${purchaseUnpricedExpenseCount} > 0 THEN ${purchaseExpenseStatus.enum.unpriced}::text
-        ELSE ${purchaseExpenseStatus.enum.priced}::text END`,
+      expenseStatusSql(
+        sql`prs."expenseCount"`,
+        sql`prs."unpricedExpenseCount"`,
+      ),
+      expenseStatusSql(purchaseExpenseCount, purchaseUnpricedExpenseCount),
     ),
     hasDocuments: sql`${purchaseDocumentCount} > 0`,
     financialReconciliation: {
@@ -1139,7 +1118,12 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
       sql: purchaseSnapshotOrLiveSql(
         purchaseId,
         sql`NULLIF(prs."reconciliationStatus", ${WAIVED_RECONCILIATION_SENTINEL})`,
-        reconciliationSql(),
+        purchaseReconciliationVerdictSql({
+          purchaseId,
+          stated: sql`${purchase.statedTotal}`,
+          sourceCurrency: sql`${purchase.sourceCurrency}`,
+          sourceStated: sql`${purchase.sourceStatedTotalMinor}`,
+        }),
       ),
       projection: "binding",
     },
@@ -1518,19 +1502,49 @@ export const createPurchase = defineMutationWriter({
   },
 });
 
+type OptionalShortcodeEntity =
+  | "product"
+  | "project"
+  | "outing"
+  | "spendingCategory"
+  | "vendorAccount"
+  | "financialAccount";
+
 /** Optional shortcodes resolved in one statement, in input order. */
-const resolveOptional = async <
-  E extends "product" | "project" | "outing" | "spendingCategory",
->(
+async function resolveOptional<E extends OptionalShortcodeEntity>(
   db: Database | DrizzleTransaction,
   entity: E,
   codes: readonly (string | null | undefined)[],
-) => {
-  const present = codes.filter((code): code is string => Boolean(code));
+  mode: "preserveUndefined",
+): Promise<
+  Array<
+    Awaited<ReturnType<typeof resolveAllOrThrow<E>>>[number] | null | undefined
+  >
+>;
+async function resolveOptional<E extends OptionalShortcodeEntity>(
+  db: Database | DrizzleTransaction,
+  entity: E,
+  codes: readonly (string | null | undefined)[],
+  mode?: "nullOnMissing",
+): Promise<
+  Array<Awaited<ReturnType<typeof resolveAllOrThrow<E>>>[number] | null>
+>;
+async function resolveOptional<E extends OptionalShortcodeEntity>(
+  db: Database | DrizzleTransaction,
+  entity: E,
+  codes: readonly (string | null | undefined)[],
+  mode: "nullOnMissing" | "preserveUndefined" = "nullOnMissing",
+) {
+  const present =
+    mode === "preserveUndefined"
+      ? codes.filter((code): code is string => code != null)
+      : codes.filter((code): code is string => Boolean(code));
   const ids = await resolveAllOrThrow(db, entity, present);
   let index = 0;
-  return codes.map((code) => (code ? ids[index++]! : null));
-};
+  return mode === "preserveUndefined"
+    ? codes.map((code) => (code == null ? code : ids[index++]!))
+    : codes.map((code) => (code ? ids[index++]! : null));
+}
 
 type PurchaseReferences = {
   vendorId: VendorId;
@@ -1706,13 +1720,9 @@ async function createPurchaseRow(
   );
   // Claim the uploaded documents in the insert transaction.
   if (data.pendingImageIds !== undefined)
-    await syncPurchaseImages(
-      tx,
-      row.id,
-      data.pendingImageIds,
-      undefined,
-      undefined,
-    );
+    await syncEntityImages(tx, "purchase", galleryBinding("purchase"), row.id, {
+      pendingImageIds: data.pendingImageIds,
+    });
   if (followsFx(row)) await snapForeignPurchasesFxAfterCommit(tx, [row.id]);
   // An order Email can arrive before its Purchase exists.
   if (row.orderId)
@@ -2209,13 +2219,17 @@ export const updatePurchase = defineMutationWriter({
         data.removeImageIds !== undefined ||
         data.imageOrder !== undefined
       ) {
-        detachedImageKeys = await syncPurchaseImages(
+        ({ detachedImageKeys } = await syncEntityImages(
           tx,
+          "purchase",
+          galleryBinding("purchase"),
           id,
-          data.pendingImageIds,
-          data.removeImageIds,
-          data.imageOrder,
-        );
+          {
+            pendingImageIds: data.pendingImageIds,
+            removeImageIds: data.removeImageIds,
+            imageOrder: data.imageOrder,
+          },
+        ));
       }
 
       const statedTotal =
@@ -2381,29 +2395,11 @@ async function writeIndependentPurchaseUpdates(
     "purchase",
     edits.map(({ id }) => id),
   );
-  const resolveReferences = async <
-    E extends
-      | "vendorAccount"
-      | "project"
-      | "outing"
-      | "spendingCategory"
-      | "financialAccount",
-  >(
-    entity: E,
-    codes: readonly (string | null | undefined)[],
-  ) => {
-    const ids = await resolveAllOrThrow(
-      tx,
-      entity,
-      codes.filter((code) => code != null),
-    );
-    let index = 0;
-    return codes.map((code) => (code == null ? code : ids[index++]!));
-  };
-
-  const accounts = await resolveReferences(
+  const accounts = await resolveOptional(
+    tx,
     "vendorAccount",
     edits.map(({ data }) => data.vendorAccountId),
+    "preserveUndefined",
   );
   await assertVendorAccountsMatchVendors(
     tx,
@@ -2420,21 +2416,29 @@ async function writeIndependentPurchaseUpdates(
     tx,
     edits.map(({ data }) => data.purchaserOverrideId),
   );
-  const projects = await resolveReferences(
+  const projects = await resolveOptional(
+    tx,
     "project",
     edits.map(({ data }) => data.defaultProjectId),
+    "preserveUndefined",
   );
-  const outings = await resolveReferences(
+  const outings = await resolveOptional(
+    tx,
     "outing",
     edits.map(({ data }) => data.defaultOutingId),
+    "preserveUndefined",
   );
-  const pointsAccounts = await resolveReferences(
+  const pointsAccounts = await resolveOptional(
+    tx,
     "financialAccount",
     edits.map(({ data }) => data.pointsAccountId),
+    "preserveUndefined",
   );
-  const categories = await resolveReferences(
+  const categories = await resolveOptional(
+    tx,
     "spendingCategory",
     edits.map(({ data }) => data.spendingCategoryId),
+    "preserveUndefined",
   );
   await assertAssignableSpendingCategories(tx, categories);
 

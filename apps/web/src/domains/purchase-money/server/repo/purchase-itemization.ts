@@ -377,6 +377,8 @@ const receiptSchema = z.object({
   purchaseBefore,
   /** The sibling store the Purchase was at, when this moved it. */
   movedFromVendorId: z.string().optional(),
+  /** Allocations whose `confirmsMerchant` was downgraded when moving to a sibling store. */
+  downgradedAllocationIds: z.array(z.string()).optional(),
   retiredExpenseIds: z.array(z.string()),
   retiredAttributionIds: z.array(z.string()),
   createdExpenseIds: z.array(z.string()),
@@ -667,6 +669,35 @@ export const itemizationWrite = (
 
 const same = (left: unknown, right: unknown) =>
   digestValue({ value: left }) === digestValue({ value: right });
+
+/**
+ * When a Purchase moves to a sibling store, re-verifying attached bank
+ * allocations may downgrade `confirmsMerchant` from `true` to `false`.
+ * Returns those allocation IDs, or `null` if anything else changed.
+ */
+function downgradedConfirmations(
+  before: ItemizationGraph["allocations"],
+  after: ItemizationGraph["allocations"],
+  movedFromVendorId: string | undefined,
+): string[] | null {
+  if (same(before, after)) return [];
+  if (!movedFromVendorId || before.length !== after.length) return null;
+  const downgraded: string[] = [];
+  for (const [index, priorRow] of before.entries()) {
+    const nextRow = after[index]!;
+    if (same(priorRow, nextRow)) continue;
+    if (
+      priorRow.confirmsMerchant === true &&
+      nextRow.confirmsMerchant === false &&
+      same({ ...priorRow, confirmsMerchant: false }, nextRow)
+    ) {
+      downgraded.push(priorRow.id);
+      continue;
+    }
+    return null;
+  }
+  return downgraded;
+}
 const without = <T extends { id: string }>(
   rows: readonly T[],
   ids: ReadonlySet<string>,
@@ -1098,18 +1129,23 @@ export async function recordItemization(
     observationId: input.observationId,
     store: matchedStore,
   });
+  const downgradedAllocationIds = downgradedConfirmations(
+    before.allocations,
+    after.allocations,
+    movedFromVendorId,
+  );
   const fixed = (graph: ItemizationGraph) =>
     Object.entries(graph.purchase).filter(
       ([key]) =>
         !ENRICHED_FIELDS.has(key) && !(movedFromVendorId && key === "vendorId"),
     );
   if (
+    !downgradedAllocationIds ||
     !same(fixed(before), fixed(after)) ||
     !same(
       without(before.expenses, retired),
       without(after.expenses, created),
     ) ||
-    !same(before.allocations, after.allocations) ||
     !same(before.transactions, after.transactions) ||
     !same(before.shipments, after.shipments) ||
     !same(before.attachments, after.attachments) ||
@@ -1143,6 +1179,7 @@ export async function recordItemization(
     ),
     purchaseBefore: purchaseBefore.parse(before.purchase),
     movedFromVendorId,
+    ...(downgradedAllocationIds.length ? { downgradedAllocationIds } : {}),
     retiredExpenseIds: [...retired],
     retiredAttributionIds: before.attributions.flatMap((entry) =>
       retired.has(entry.expenseId) ? [entry.id] : [],
@@ -1476,6 +1513,270 @@ const unpaid = (graph: ItemizationGraph): ItemizationGraph => ({
   transactions: [],
 });
 
+async function restoreItemizationExpensesAndAllocations(
+  tx: Database,
+  actor: ActorContext,
+  receipt: ItemizationReceipt,
+  partIds: readonly PurchaseId[],
+  retired: readonly ExpenseId[],
+  now: Date,
+): Promise<void> {
+  const q = repositoryQueries(tx);
+  const created = receipt.createdExpenseIds.map((id) =>
+    parseEntityId("expense", id),
+  );
+  if (created.length) {
+    await q
+      .update(expense)
+      .set({ deletedAt: now, updatedAt: now })
+      .where(inArray(expense.id, created));
+    await softDeleteEntityRows(tx, "expense", created, now);
+  }
+  await restoreFoldedPurchases(tx, {
+    purchaseIds: [...partIds],
+    redirects: [],
+    expenseIds: [...retired],
+    now,
+  });
+  if (receipt.joined) {
+    await q
+      .update(expense)
+      .set({ cost: BigInt(receipt.joined.costMinor) })
+      .where(
+        eq(expense.id, parseEntityId("expense", receipt.joined.placeholderId)),
+      );
+    const updates = receipt.joined.allocations.map((entry) => ({
+      ...entry,
+      purchaseId: parseEntityId("purchase", entry.purchaseId),
+    }));
+    await restoreSettlementAllocations(tx, { updates }, actor);
+  }
+  if (receipt.addedAllocationId) {
+    await restoreSettlementAllocations(
+      tx,
+      { removeAllocationIds: [receipt.addedAllocationId] },
+      actor,
+    );
+  }
+  if (receipt.retiredAttributionIds.length) {
+    await q
+      .update(expenseAttribution)
+      .set({ deletedAt: null, updatedAt: now })
+      .where(
+        sql`${expenseAttribution.id}::text = ANY(${textArrayParam(receipt.retiredAttributionIds)})`,
+      );
+  }
+  if (receipt.createdAliasIds.length) {
+    await q
+      .update(entityExternalId)
+      .set({ deletedAt: now, updatedAt: now })
+      .where(inArray(entityExternalId.id, receipt.createdAliasIds));
+  }
+}
+
+async function restoreItemizationPurchaseRow(
+  tx: Database,
+  actor: ActorContext,
+  purchaseId: PurchaseId,
+  receipt: ItemizationReceipt,
+  now: Date,
+): Promise<VendorId | null> {
+  const was = receipt.purchaseBefore;
+  const formerVendorId = await lockFormerStore(tx, receipt);
+  await updatePurchaseRowWithOrderIdentity(tx, purchaseId, {
+    ...(formerVendorId && { vendorId: formerVendorId }),
+    orderId: was.orderId,
+    statedTotal:
+      was.statedTotalMinor === null ? null : BigInt(was.statedTotalMinor),
+    vendorAccountId: was.vendorAccountId
+      ? parseEntityId("vendorAccount", was.vendorAccountId)
+      : null,
+    date: was.date,
+    purchaserOverrideId: was.purchaserOverrideId
+      ? parseEntityId("ledgerParty", was.purchaserOverrideId)
+      : null,
+    notes: was.notes,
+    spendingCategoryId:
+      was.spendingCategoryId == null
+        ? was.spendingCategoryId
+        : parseEntityId("spendingCategory", was.spendingCategoryId),
+    spendingCategoryOrigin: was.spendingCategoryOrigin,
+    updatedAt: now,
+  });
+  const restoreAllocationIds = (receipt.downgradedAllocationIds ?? []).filter(
+    (allocationId) => allocationId !== receipt.addedAllocationId,
+  );
+  if (restoreAllocationIds.length) {
+    await restoreSettlementAllocations(
+      tx,
+      {
+        updates: restoreAllocationIds.map((allocationId) => ({
+          allocationId,
+          confirmsMerchant: true,
+        })),
+      },
+      actor,
+    );
+  }
+  return formerVendorId;
+}
+
+async function restoreItemizationObservationsAndReviews(
+  tx: Database,
+  actor: ActorContext,
+  purchaseId: PurchaseId,
+  receipt: ItemizationReceipt,
+  current: ItemizationGraph,
+): Promise<string | null> {
+  const q = repositoryQueries(tx);
+  let holdDigest: string | null = null;
+  const linkedTo = receipt.observationWasLinked ? purchaseId : null;
+  const [unbound] = await q
+    .update(sourceOrderObservation)
+    .set({ purchaseId: linkedTo })
+    .where(eq(sourceOrderObservation.id, receipt.observationId))
+    .returning();
+  if (unbound) {
+    const heldEvidence = await holdUndoneEvidence(tx, unbound);
+    const { observation } = heldEvidence;
+    ({ holdDigest } = heldEvidence);
+    await recordUndoneOrder(tx, actor, observation.extraction.candidate, {
+      purchaseId,
+      receiptRef: receipt.receiptRef,
+      vendorId: receipt.effectiveVendorId,
+      ledgerPartyId: observation.ledgerPartyId,
+      totalMinor: z
+        .number()
+        .nullable()
+        .parse(current.purchase.statedTotalMinor),
+      date: z.string().nullable().parse(current.purchase.date),
+    });
+    await syncObservationFactKeys(tx, observation, {
+      effectiveVendorId: parseEntityId("vendor", receipt.effectiveVendorId),
+      purchaseId: linkedTo,
+    });
+  }
+  for (const { id, was: held, question } of receipt.heldCopies) {
+    await q
+      .update(sourceOrderObservation)
+      .set({
+        ...held,
+        purchaseId: held.purchaseId
+          ? parseEntityId("purchase", held.purchaseId)
+          : null,
+      })
+      .where(sql`${sourceOrderObservation.id} = ${id}::uuid`);
+    if (question) await reopenNeedsYouQuestion(tx, question);
+  }
+  for (const question of receipt.closedQuestions) {
+    await reopenNeedsYouQuestion(tx, question);
+  }
+  await reopenImportReviews(tx, receipt.closedReviews);
+  return holdDigest;
+}
+
+async function recordUndoneDecisionsAndReconcileEmails(
+  tx: Database,
+  actor: ActorContext,
+  purchaseId: PurchaseId,
+  receipt: ItemizationReceipt,
+  retired: readonly ExpenseId[],
+  holdDigest: string | null,
+) {
+  const q = repositoryQueries(tx);
+  const by = decisionActor(actor);
+  await q.insert(decision).values([
+    ...receipt.decisionsBefore.map((state) => ({
+      channel: "assignment" as const,
+      subject: state.subject,
+      slot: state.slot,
+      field: state.slot,
+      kind: state.kind ?? ("release" as const),
+      value: state.value,
+      ...by,
+      ...state.by,
+    })),
+    ...retired.map((id) => ({
+      channel: "assignment" as const,
+      subject: `expense:${id}`,
+      slot: FIELD,
+      field: FIELD,
+      kind: "set" as const,
+      value: { undoneReceiptRef: receipt.receiptRef },
+      ...by,
+    })),
+    undoneMark(actor, purchaseId, {
+      receiptRef: receipt.receiptRef,
+      holdDigest,
+    }),
+  ]);
+  if (receipt.createdMailEventIds?.length) {
+    await q
+      .delete(orderMailEvent)
+      .where(
+        sql`${orderMailEvent.id} = ANY(${uuidArrayParam(receipt.createdMailEventIds)})`,
+      );
+  }
+  const emailIds = new Set(
+    receipt.decisionsBefore.flatMap(({ subject }) =>
+      subject.startsWith("email:") ? [subject.slice("email:".length)] : [],
+    ),
+  );
+  const allReceiptMails = [
+    ...(receipt.mail ? [receipt.mail] : []),
+    ...(receipt.extraMails ?? []),
+  ];
+  for (const entry of allReceiptMails) emailIds.add(entry.emailId);
+  for (const emailId of emailIds) await reconcileEmail(tx, emailId);
+  return allReceiptMails;
+}
+
+async function finalizeUndoneItemization(
+  tx: Database,
+  actor: ActorContext,
+  purchaseId: PurchaseId,
+  receipt: ItemizationReceipt,
+  current: ItemizationGraph,
+  partIds: readonly PurchaseId[],
+  formerVendorId: VendorId | null,
+  now: Date,
+): Promise<void> {
+  if (receipt.createdPurchase) {
+    // The graph above covers what hangs on its lines, but not all of these.
+    if (await hasUnsupportedDonorDependencies(tx, [purchaseId], [])) {
+      constraintViolation(
+        "A utility bill, shipment, stock, or another record is linked to this purchase. Unlink it first, then undo.",
+      );
+    }
+    await dismissNeedsYouForRecord(tx, "purchase", purchaseId);
+    await softDeletePurchasesWithOrderIdentity(tx, [purchaseId], now);
+    await softDeleteEntityRows(tx, "purchase", [purchaseId], now);
+  }
+  await withTransaction(tx, (inner) =>
+    refreshPurchaseReadSnapshots(inner, [purchaseId, ...partIds]),
+  );
+  await logAuditEntry(tx, actor, {
+    entityKind: "purchase",
+    entityId: purchaseId,
+    action: "update",
+    changes: {
+      ...(receipt.addedAllocationId && {
+        allocationAdded: { from: receipt.addedAllocationId, to: null },
+      }),
+      itemizationUndone: { from: receipt.receiptRef, to: null },
+      ...(formerVendorId && {
+        vendorId: {
+          from: z.string().parse(current.purchase.vendorId),
+          to: formerVendorId,
+        },
+      }),
+      ...(receipt.createdPurchase && {
+        deletedAt: { from: null, to: now.toISOString() },
+      }),
+    },
+  });
+}
+
 /**
  * Put the placeholder back exactly as it stood. Refuses when anything that
  * hangs off the Purchase changed since, but for the charge that then paid
@@ -1496,12 +1797,12 @@ export async function undoPurchaseItemization(
     const found = receipts.find(
       (entry) => entry.receipt.receiptRef === input.receiptRef,
     );
-    if (!found)
+    if (!found) {
       return constraintViolation("This purchase has no such itemization.");
+    }
     if (found.undone) return { replayed: true };
     const { receipt } = found;
-    const { joined } = receipt;
-    const partIds = (joined?.partIds ?? []).map((id) =>
+    const partIds = (receipt.joined?.partIds ?? []).map((id) =>
       parseEntityId("purchase", id),
     );
     const load = () =>
@@ -1520,170 +1821,46 @@ export async function undoPurchaseItemization(
     if (
       !(isAsLeft(current) || paidSince) ||
       receipt.heldCopies.some((copy, at) => copy.afterDigest !== copies[at])
-    )
+    ) {
       return constraintViolation(
         "The purchase, its items, payments or sources changed after the itemization. Undo or review those changes first.",
       );
+    }
 
-    const q = repositoryQueries(tx);
     const now = new Date();
-    const ids = (values: readonly string[]) =>
-      values.map((id) => parseEntityId("expense", id));
-    const created = ids(receipt.createdExpenseIds);
-    const retired = ids(receipt.retiredExpenseIds);
-    if (created.length) {
-      await q
-        .update(expense)
-        .set({ deletedAt: now, updatedAt: now })
-        .where(inArray(expense.id, created));
-      await softDeleteEntityRows(tx, "expense", created, now);
-    }
-    await restoreFoldedPurchases(tx, {
-      purchaseIds: partIds,
-      redirects: [],
-      expenseIds: retired,
-      now,
-    });
-    if (joined) {
-      await q
-        .update(expense)
-        .set({ cost: BigInt(joined.costMinor) })
-        .where(eq(expense.id, parseEntityId("expense", joined.placeholderId)));
-      const updates = joined.allocations.map((entry) => ({
-        ...entry,
-        purchaseId: parseEntityId("purchase", entry.purchaseId),
-      }));
-      await restoreSettlementAllocations(tx, { updates }, actor);
-    }
-    if (receipt.addedAllocationId)
-      await restoreSettlementAllocations(
-        tx,
-        { removeAllocationIds: [receipt.addedAllocationId] },
-        actor,
-      );
-    if (receipt.retiredAttributionIds.length)
-      await q
-        .update(expenseAttribution)
-        .set({ deletedAt: null, updatedAt: now })
-        .where(
-          sql`${expenseAttribution.id}::text = ANY(${textArrayParam(receipt.retiredAttributionIds)})`,
-        );
-    if (receipt.createdAliasIds.length)
-      await q
-        .update(entityExternalId)
-        .set({ deletedAt: now, updatedAt: now })
-        .where(inArray(entityExternalId.id, receipt.createdAliasIds));
-
-    const was = receipt.purchaseBefore;
-    const formerVendorId = await lockFormerStore(tx, receipt);
-    await updatePurchaseRowWithOrderIdentity(tx, purchaseId, {
-      ...(formerVendorId && { vendorId: formerVendorId }),
-      orderId: was.orderId,
-      statedTotal:
-        was.statedTotalMinor === null ? null : BigInt(was.statedTotalMinor),
-      vendorAccountId: was.vendorAccountId
-        ? parseEntityId("vendorAccount", was.vendorAccountId)
-        : null,
-      date: was.date,
-      purchaserOverrideId: was.purchaserOverrideId
-        ? parseEntityId("ledgerParty", was.purchaserOverrideId)
-        : null,
-      notes: was.notes,
-      spendingCategoryId:
-        was.spendingCategoryId == null
-          ? was.spendingCategoryId
-          : parseEntityId("spendingCategory", was.spendingCategoryId),
-      spendingCategoryOrigin: was.spendingCategoryOrigin,
-      updatedAt: now,
-    });
-
-    let holdDigest: string | null = null;
-    const linkedTo = receipt.observationWasLinked ? purchaseId : null;
-    const [unbound] = await q
-      .update(sourceOrderObservation)
-      .set({ purchaseId: linkedTo })
-      .where(eq(sourceOrderObservation.id, receipt.observationId))
-      .returning();
-    if (unbound) {
-      const heldEvidence = await holdUndoneEvidence(tx, unbound);
-      const { observation } = heldEvidence;
-      ({ holdDigest } = heldEvidence);
-      await recordUndoneOrder(tx, actor, observation.extraction.candidate, {
-        purchaseId,
-        receiptRef: receipt.receiptRef,
-        vendorId: receipt.effectiveVendorId,
-        ledgerPartyId: observation.ledgerPartyId,
-        totalMinor: z
-          .number()
-          .nullable()
-          .parse(current.purchase.statedTotalMinor),
-        date: z.string().nullable().parse(current.purchase.date),
-      });
-      await syncObservationFactKeys(tx, observation, {
-        effectiveVendorId: parseEntityId("vendor", receipt.effectiveVendorId),
-        purchaseId: linkedTo,
-      });
-    }
-    for (const { id, was: held, question } of receipt.heldCopies) {
-      await q
-        .update(sourceOrderObservation)
-        .set({
-          ...held,
-          purchaseId: held.purchaseId
-            ? parseEntityId("purchase", held.purchaseId)
-            : null,
-        })
-        .where(sql`${sourceOrderObservation.id} = ${id}::uuid`);
-      if (question) await reopenNeedsYouQuestion(tx, question);
-    }
-    for (const question of receipt.closedQuestions)
-      await reopenNeedsYouQuestion(tx, question);
-    await reopenImportReviews(tx, receipt.closedReviews);
-
-    const by = decisionActor(actor);
-    await q.insert(decision).values([
-      ...receipt.decisionsBefore.map((state) => ({
-        channel: "assignment" as const,
-        subject: state.subject,
-        slot: state.slot,
-        field: state.slot,
-        kind: state.kind ?? ("release" as const),
-        value: state.value,
-        ...by,
-        ...state.by,
-      })),
-      ...retired.map((id) => ({
-        channel: "assignment" as const,
-        subject: `expense:${id}`,
-        slot: FIELD,
-        field: FIELD,
-        kind: "set" as const,
-        value: { undoneReceiptRef: receipt.receiptRef },
-        ...by,
-      })),
-      undoneMark(actor, purchaseId, {
-        receiptRef: receipt.receiptRef,
-        holdDigest,
-      }),
-    ]);
-    if (receipt.createdMailEventIds?.length) {
-      await q
-        .delete(orderMailEvent)
-        .where(
-          sql`${orderMailEvent.id} = ANY(${uuidArrayParam(receipt.createdMailEventIds)})`,
-        );
-    }
-    const emailIds = new Set(
-      receipt.decisionsBefore.flatMap(({ subject }) =>
-        subject.startsWith("email:") ? [subject.slice("email:".length)] : [],
-      ),
+    const retired = receipt.retiredExpenseIds.map((id) =>
+      parseEntityId("expense", id),
     );
-    const allReceiptMails = [
-      ...(receipt.mail ? [receipt.mail] : []),
-      ...(receipt.extraMails ?? []),
-    ];
-    for (const entry of allReceiptMails) emailIds.add(entry.emailId);
-    for (const emailId of emailIds) await reconcileEmail(tx, emailId);
+    await restoreItemizationExpensesAndAllocations(
+      tx,
+      actor,
+      receipt,
+      partIds,
+      retired,
+      now,
+    );
+    const formerVendorId = await restoreItemizationPurchaseRow(
+      tx,
+      actor,
+      purchaseId,
+      receipt,
+      now,
+    );
+    const holdDigest = await restoreItemizationObservationsAndReviews(
+      tx,
+      actor,
+      purchaseId,
+      receipt,
+      current,
+    );
+    const allReceiptMails = await recordUndoneDecisionsAndReconcileEmails(
+      tx,
+      actor,
+      purchaseId,
+      receipt,
+      retired,
+      holdDigest,
+    );
 
     const restored = await load();
     if (
@@ -1692,54 +1869,33 @@ export async function undoPurchaseItemization(
         new Set(receipt.retiredExpenseIds),
         receipt.mail?.reuseExistingOrder ? receipt.mail.emailId : undefined,
       ) !== receipt.beforeDigest
-    )
+    ) {
       return constraintViolation(
         "The itemization could not be put back exactly, so nothing was undone.",
       );
+    }
     for (const entry of allReceiptMails) {
-      if (entry.imported || entry.status === emailStatus.enum.unsettled)
+      if (entry.imported || entry.status === emailStatus.enum.unsettled) {
         await askAboutUndoneMail(
           tx,
           actor,
           entry,
-          purchaseId,
+          receipt.createdPurchase ? null : purchaseId,
           current.decisions,
         );
+      }
     }
 
-    if (receipt.createdPurchase) {
-      // The graph above covers what hangs on its lines, but not all of these.
-      if (await hasUnsupportedDonorDependencies(tx, [purchaseId], []))
-        return constraintViolation(
-          "A utility bill, shipment, stock, or another record is linked to this purchase. Unlink it first, then undo.",
-        );
-      await dismissNeedsYouForRecord(tx, "purchase", purchaseId);
-      await softDeletePurchasesWithOrderIdentity(tx, [purchaseId], now);
-      await softDeleteEntityRows(tx, "purchase", [purchaseId], now);
-    }
-    await withTransaction(tx, (inner) =>
-      refreshPurchaseReadSnapshots(inner, [purchaseId, ...partIds]),
+    await finalizeUndoneItemization(
+      tx,
+      actor,
+      purchaseId,
+      receipt,
+      current,
+      partIds,
+      formerVendorId,
+      now,
     );
-    await logAuditEntry(tx, actor, {
-      entityKind: "purchase",
-      entityId: purchaseId,
-      action: "update",
-      changes: {
-        ...(receipt.addedAllocationId && {
-          allocationAdded: { from: receipt.addedAllocationId, to: null },
-        }),
-        itemizationUndone: { from: receipt.receiptRef, to: null },
-        ...(formerVendorId && {
-          vendorId: {
-            from: z.string().parse(current.purchase.vendorId),
-            to: formerVendorId,
-          },
-        }),
-        ...(receipt.createdPurchase && {
-          deletedAt: { from: null, to: now.toISOString() },
-        }),
-      },
-    });
     return { replayed: false };
   });
 }

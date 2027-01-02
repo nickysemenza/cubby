@@ -92,13 +92,16 @@ function isDroppedConnection(
   allowBareSocketErrors: boolean,
 ): boolean {
   return (
-    findDatabaseCause(error, ({ code, message }) =>
-      (allowBareSocketErrors &&
-        code !== undefined &&
-        DROPPED_SOCKET_CODES.has(code)) ||
-      DROPPED_CONNECTION_MESSAGE.test(message ?? "")
-        ? true
-        : null,
+    findDatabaseCause(
+      error,
+      ({ code, message }) =>
+        (allowBareSocketErrors &&
+          code !== undefined &&
+          DROPPED_SOCKET_CODES.has(code)) ||
+        DROPPED_CONNECTION_MESSAGE.test(message ?? "")
+          ? true
+          : null,
+      true,
     ) === true
   );
 }
@@ -139,8 +142,11 @@ function isPgTransactionTimeout(code: string | undefined): boolean {
 
 function hasTransactionTimeoutMessage(error: UnparsedDatabaseError): boolean {
   return (
-    findDatabaseCause(error, ({ message }) =>
-      TRANSACTION_TIMEOUT_MESSAGE.test(message ?? "") ? true : null,
+    findDatabaseCause(
+      error,
+      ({ message }) =>
+        TRANSACTION_TIMEOUT_MESSAGE.test(message ?? "") ? true : null,
+      true,
     ) === true
   );
 }
@@ -289,7 +295,7 @@ export function canRetryTransientDatabaseRead(
   );
 }
 
-function isGateRefusal(value: unknown): value is Error {
+export function isGateRefusal(value: unknown): value is Error {
   return (
     value instanceof Error &&
     (value.name === "HouseholdWriteBusyError" ||

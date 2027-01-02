@@ -269,48 +269,46 @@ export function SwitchReadinessSection({
           aria-label={`${overview.member.name} independent switch readiness checklist`}
           className="divide-y divide-border border-y border-border"
         >
-          {assessment.items.map((item) => (
-            <li key={item.key} className="py-2.5">
-              <Row align="start" gap="sm">
-                <RecordDot
-                  state={dotStateForReadiness(item.status)}
-                  label={
-                    item.status === "ready"
-                      ? "Ready"
-                      : item.status === "attention"
-                        ? "Needs attention"
-                        : "Optional"
-                  }
-                />
-                <div className="min-w-0 flex-1">
-                  <Row justify="between" align="center" gap="sm" wrap>
-                    <span className="text-sm font-medium text-foreground">
-                      {item.label}
-                    </span>
-                    <Badge
-                      variant={
-                        item.status === "ready"
-                          ? "secondary"
-                          : item.status === "attention"
-                            ? "warning"
-                            : "outline"
-                      }
-                      size="xs"
-                    >
-                      {item.status === "ready"
-                        ? "Ready"
-                        : item.status === "attention"
-                          ? "Needs attention"
-                          : "Optional"}
-                    </Badge>
-                  </Row>
-                  <Description size="xs" className="mt-0.5">
-                    {item.detail}
-                  </Description>
-                </div>
-              </Row>
-            </li>
-          ))}
+          {assessment.items.map((item) => {
+            const statusLabel =
+              item.status === "ready"
+                ? "Ready"
+                : item.status === "attention"
+                  ? "Needs attention"
+                  : "Optional";
+            return (
+              <li key={item.key} className="py-2.5">
+                <Row align="start" gap="sm">
+                  <RecordDot
+                    state={dotStateForReadiness(item.status)}
+                    label={statusLabel}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <Row justify="between" align="center" gap="sm" wrap>
+                      <span className="text-sm font-medium text-foreground">
+                        {item.label}
+                      </span>
+                      <Badge
+                        variant={
+                          item.status === "ready"
+                            ? "secondary"
+                            : item.status === "attention"
+                              ? "warning"
+                              : "outline"
+                        }
+                        size="xs"
+                      >
+                        {statusLabel}
+                      </Badge>
+                    </Row>
+                    <Description size="xs" className="mt-0.5">
+                      {item.detail}
+                    </Description>
+                  </div>
+                </Row>
+              </li>
+            );
+          })}
         </ul>
 
         <Row justify="between" align="center" gap="sm" wrap>

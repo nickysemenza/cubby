@@ -13,22 +13,7 @@ describe("buildRunHealth externalGate enrichment", () => {
 
     const health = buildRunHealth(
       {
-        passes: [
-          {
-            name: "run.execute",
-            key: "run-1",
-            stage: "waiting",
-            cursor: null,
-            claimToken: null,
-            claimDeadline: null,
-            availableAt: null,
-            waitCause: "rate_limit",
-            attempts: 1,
-            maxAttempts: 5,
-            durationHistory: [],
-            lastError: null,
-          },
-        ],
+        passes: [],
         waitingOn: {
           cause: "rate_limit",
           until: null,

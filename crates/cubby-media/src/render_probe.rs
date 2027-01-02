@@ -114,13 +114,11 @@ fn probe_png(bytes: &[u8]) -> Result<Probe, String> {
     } else {
         u64::from(height)
     };
-    let channels = match reader.output_color_type().0 {
-        png::ColorType::Grayscale => 1,
-        png::ColorType::GrayscaleAlpha => 2,
-        png::ColorType::Rgb => 3,
-        png::ColorType::Rgba => 4,
-        png::ColorType::Indexed => return Err("PNG palette was not expanded".into()),
-    };
+    let color_type = reader.output_color_type().0;
+    if color_type == png::ColorType::Indexed {
+        return Err("PNG palette was not expanded".into());
+    }
+    let channels = color_type.samples();
     let mut seen = channels % 2 == 1;
     // Stop at the last expected row: reading on would judge trailing data,
     // an extra scanline or the zlib trailer, which browsers ignore.
@@ -207,18 +205,7 @@ fn unrenderable(error: ImageError) -> Result<Probe, String> {
 /// per sample, padded to whole MCUs, for every component. `None` when the
 /// frame header cannot be found.
 fn jpeg_coefficient_bytes(bytes: &[u8]) -> Option<u64> {
-    let mut at = 2;
-    loop {
-        if *bytes.get(at)? != 0xFF {
-            return None;
-        }
-        let marker = *bytes.get(at + 1)?;
-        if marker == 0xFF {
-            at += 1;
-            continue;
-        }
-        let length = usize::from(u16::from_be_bytes(*bytes.get(at + 2..at + 4)?.as_array()?));
-        let segment = bytes.get(at + 4..at + 2 + length)?;
+    for (marker, segment) in crate::image_inspect::jpeg_header_segments(bytes) {
         // SOF0–SOF15, less DHT (C4), JPG (C8) and DAC (CC).
         if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
             let height = u64::from(u16::from_be_bytes(*segment.get(1..3)?.as_array()?));
@@ -236,8 +223,8 @@ fn jpeg_coefficient_bytes(bytes: &[u8]) -> Option<u64> {
             let mcus = width.div_ceil(8 * h_max) * height.div_ceil(8 * v_max);
             return Some(factors.iter().map(|(h, v)| mcus * h * v * 64 * 2).sum());
         }
-        at += 2 + length;
     }
+    None
 }
 
 fn probe_scaled_jpeg(bytes: &[u8]) -> Result<Probe, String> {
@@ -557,5 +544,29 @@ mod tests {
             ImageFormat::WebP,
         );
         assert_eq!(probe_image_render(&wide).unwrap(), RENDER_UNCHECKED);
+    }
+
+    #[test]
+    fn jpeg_coefficient_bytes_skips_standalone_markers_and_stops_at_sos_or_eoi() {
+        let progressive = progressive_jpeg(&noisy(64, 48));
+        let expected = jpeg_coefficient_bytes(&progressive).expect("progressive SOF");
+        // Insert standalone TEM (0x01) and RST0 (0xD0) markers right after SOI.
+        let mut with_standalone = b"\xff\xd8\xff\x01\xff\xd0".to_vec();
+        with_standalone.extend_from_slice(&progressive[2..]);
+        assert_eq!(jpeg_coefficient_bytes(&with_standalone), Some(expected));
+
+        // SOS (0xDA) or EOI (0xD9) before SOF must stop scanning instead of reading past them.
+        assert_eq!(
+            jpeg_coefficient_bytes(
+                b"\xff\xd8\xff\xda\x00\x02\xff\xc2\x00\x0b\x08\x00\x10\x00\x10\x01\x01\x11\x00"
+            ),
+            None
+        );
+        assert_eq!(
+            jpeg_coefficient_bytes(
+                b"\xff\xd8\xff\xd9\xff\xc2\x00\x0b\x08\x00\x10\x00\x10\x01\x01\x11\x00"
+            ),
+            None
+        );
     }
 }

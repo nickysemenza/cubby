@@ -333,7 +333,34 @@ describe("record casebook Run attempts", () => {
     expect(recent.items[0]?.runId).toBe(current.shortcode);
   });
 
-  it("shows the exact Whole Foods account blocker before a Run and a safe hold after a Chrome attempt", async () => {
+  async function seedWholeFoodsWorld(options: {
+    amazonLinkedToOther?: boolean;
+    browserDomains?: string[];
+  }): Promise<{
+    owner: FixtureMember;
+    other: FixtureMember;
+    food: Awaited<ReturnType<typeof insert<"product">>>;
+    seller: Awaited<ReturnType<typeof insert<"vendor">>>;
+    amazon: Awaited<ReturnType<typeof insert<"vendor">>>;
+    directAccount: null;
+  }>;
+  async function seedWholeFoodsWorld(options: {
+    amazonLinkedToOther?: boolean;
+    browserDomains?: string[];
+    linkDirectAccount: true;
+  }): Promise<{
+    owner: FixtureMember;
+    other: FixtureMember;
+    food: Awaited<ReturnType<typeof insert<"product">>>;
+    seller: Awaited<ReturnType<typeof insert<"vendor">>>;
+    amazon: Awaited<ReturnType<typeof insert<"vendor">>>;
+    directAccount: Awaited<ReturnType<typeof insert<"vendorAccount">>>;
+  }>;
+  async function seedWholeFoodsWorld(options?: {
+    amazonLinkedToOther?: boolean;
+    browserDomains?: string[];
+    linkDirectAccount?: boolean;
+  }) {
     const owner = await member();
     const other = await anotherMember();
     const food = await insert(ctx.db, "product", { name: "Synthetic oats" });
@@ -344,11 +371,28 @@ describe("record casebook Run attempts", () => {
     const amazon = await insert(ctx.db, "vendor", {
       name: "Synthetic Amazon",
       website: "https://www.amazon.com",
-      browserDomains: ["amazon.com"],
+      ...(options?.browserDomains
+        ? { browserDomains: options.browserDomains }
+        : {}),
     });
     await insert(ctx.db, "vendorAccount", {
-      ledgerPartyId: other.ledgerPartyId,
+      ledgerPartyId: (options?.amazonLinkedToOther ? other : owner)
+        .ledgerPartyId,
       vendorId: amazon.id,
+    });
+    const directAccount = options?.linkDirectAccount
+      ? await insert(ctx.db, "vendorAccount", {
+          ledgerPartyId: owner.ledgerPartyId,
+          vendorId: seller.id,
+        })
+      : null;
+    return { owner, other, food, seller, amazon, directAccount };
+  }
+
+  it("shows the exact Whole Foods account blocker before a Run and a safe hold after a Chrome attempt", async () => {
+    const { owner, other, food, seller, amazon } = await seedWholeFoodsWorld({
+      amazonLinkedToOther: true,
+      browserDomains: ["amazon.com"],
     });
     const orderId = "114-1234567-8901234";
     const order = await insert(ctx.db, "purchase", {
@@ -431,25 +475,8 @@ describe("record casebook Run attempts", () => {
   });
 
   it("shows accepted proof per visible purchase line and leaves direct Whole Foods orders out", async () => {
-    const owner = await member();
-    const other = await anotherMember();
-    const food = await insert(ctx.db, "product", { name: "Synthetic oats" });
-    const seller = await insert(ctx.db, "vendor", {
-      name: "Synthetic Whole Foods Market",
-      website: "https://www.wholefoodsmarket.com",
-    });
-    const amazon = await insert(ctx.db, "vendor", {
-      name: "Synthetic Amazon",
-      website: "https://www.amazon.com",
-    });
-    await insert(ctx.db, "vendorAccount", {
-      ledgerPartyId: owner.ledgerPartyId,
-      vendorId: amazon.id,
-    });
-    const directAccount = await insert(ctx.db, "vendorAccount", {
-      ledgerPartyId: owner.ledgerPartyId,
-      vendorId: seller.id,
-    });
+    const { owner, other, food, seller, amazon, directAccount } =
+      await seedWholeFoodsWorld({ linkDirectAccount: true });
     async function addOrder(
       purchaser: FixtureMember,
       orderId: string,
@@ -545,25 +572,8 @@ describe("record casebook Run attempts", () => {
   });
 
   it("surfaces an older eligible Amazon observation behind 13 newer direct Whole Foods receipts", async () => {
-    const owner = await member();
-    const other = await anotherMember();
-    const food = await insert(ctx.db, "product", { name: "Synthetic oats" });
-    const seller = await insert(ctx.db, "vendor", {
-      name: "Synthetic Whole Foods Market",
-      website: "https://www.wholefoodsmarket.com",
-    });
-    const amazon = await insert(ctx.db, "vendor", {
-      name: "Synthetic Amazon",
-      website: "https://www.amazon.com",
-    });
-    await insert(ctx.db, "vendorAccount", {
-      ledgerPartyId: owner.ledgerPartyId,
-      vendorId: amazon.id,
-    });
-    const directAccount = await insert(ctx.db, "vendorAccount", {
-      ledgerPartyId: owner.ledgerPartyId,
-      vendorId: seller.id,
-    });
+    const { owner, other, food, seller, amazon, directAccount } =
+      await seedWholeFoodsWorld({ linkDirectAccount: true });
 
     const olderOrder = await insert(ctx.db, "purchase", {
       vendorId: seller.id,
@@ -648,25 +658,8 @@ describe("record casebook Run attempts", () => {
   });
 
   it("shows missing proof for a Whole Foods observation without a purchase account or Amazon locator", async () => {
-    const owner = await member();
-    const other = await anotherMember();
-    const food = await insert(ctx.db, "product", { name: "Synthetic oats" });
-    const seller = await insert(ctx.db, "vendor", {
-      name: "Synthetic Whole Foods Market",
-      website: "https://www.wholefoodsmarket.com",
-    });
-    const amazon = await insert(ctx.db, "vendor", {
-      name: "Synthetic Amazon",
-      website: "https://www.amazon.com",
-    });
-    await insert(ctx.db, "vendorAccount", {
-      ledgerPartyId: owner.ledgerPartyId,
-      vendorId: amazon.id,
-    });
-    const directAccount = await insert(ctx.db, "vendorAccount", {
-      ledgerPartyId: owner.ledgerPartyId,
-      vendorId: seller.id,
-    });
+    const { owner, other, food, seller, directAccount } =
+      await seedWholeFoodsWorld({ linkDirectAccount: true });
 
     const unlinkedOrder = await insert(ctx.db, "purchase", {
       vendorId: seller.id,

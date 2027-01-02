@@ -249,7 +249,7 @@ describe("purchaseScaffold coalesced detail hydration", () => {
     expect(raw?.financialReconciliation.status).toBe("match");
     expect(raw?.reconciliation).toBe("match");
 
-    // Coalescing purchaseScaffold cuts 11+ standalone queries vs baseline (33 non-interactive / 71 interactive).
+    // Coalescing purchaseScaffold bounds query counts for both read modes.
     expect(metrics.queryCount).toBeLessThanOrEqual(24);
     expect(interactiveMetrics.queryCount).toBeLessThanOrEqual(42);
 

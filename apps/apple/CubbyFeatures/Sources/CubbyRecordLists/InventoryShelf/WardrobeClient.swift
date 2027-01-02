@@ -247,20 +247,25 @@
             return image
         }
 
-        nonisolated private static func inspirationFile(_ photo: Data) throws -> PhotoFile {
+        nonisolated static func strippedJPEGThumbnail(
+            from photo: Data, maxPixelSize: Int, encoding: ImageEncoding.Format = .jpeg
+        ) throws -> (image: CGImage, data: Data) {
             guard let source = CGImageSourceCreateWithData(photo as CFData, nil),
                 let image = CGImageSourceCreateThumbnailAtIndex(
                     source, 0,
                     [
                         kCGImageSourceCreateThumbnailFromImageAlways: true,
                         kCGImageSourceCreateThumbnailWithTransform: true,
-                        kCGImageSourceThumbnailMaxPixelSize: 1600,
+                        kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
                     ] as CFDictionary
                 )
             else { throw WardrobeFailure.invalidPhoto }
-
             // Encode only the rendered pixels so the shared image carries no source metadata.
-            let data = try ImageEncoding.encode(image, as: .jpeg)
+            return (image, try ImageEncoding.encode(image, as: encoding))
+        }
+
+        nonisolated private static func inspirationFile(_ photo: Data) throws -> PhotoFile {
+            let (_, data) = try strippedJPEGThumbnail(from: photo, maxPixelSize: 1600)
             return try PhotoFile.materialize(
                 data, filename: "look-inspiration.jpg", contentType: "image/jpeg")
         }

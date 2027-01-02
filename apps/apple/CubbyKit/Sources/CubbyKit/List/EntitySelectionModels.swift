@@ -28,6 +28,7 @@ public final class EntityMergeModel: Identifiable {
 
     private let client: CubbyClient
     private var loads = 0
+    private var loadGeneration = 0
 
     public init(descriptor: EntityDescriptor, ids: [String], client: CubbyClient) {
         self.descriptor = descriptor
@@ -39,16 +40,19 @@ public final class EntityMergeModel: Identifiable {
     /// A response for a survivor the member has since replaced is dropped.
     public func load() async {
         let requested = keepID
+        loadGeneration += 1
+        let generation = loadGeneration
         loads += 1
         loadError = nil
         defer { loads -= 1 }
         do {
             let preview = try await client.mergePreview(descriptor.key, ids: ids, keepID: requested)
-            guard requested == keepID else { return }
+            guard generation == loadGeneration, requested == keepID else { return }
             self.preview = preview
             if keepID == nil { keepID = preview.keepId }
+        } catch  where error.isCancellation {
         } catch {
-            if requested == keepID { loadError = error.userMessage }
+            if generation == loadGeneration, requested == keepID { loadError = error.userMessage }
         }
     }
 

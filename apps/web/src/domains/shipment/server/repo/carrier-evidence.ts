@@ -26,8 +26,8 @@ import {
   trackingIdentityNumber,
 } from "~/domains/shipment/server/repo/carrier-recognition";
 import {
+  loadShipmentIdentityWindow,
   shipmentEventDaySql,
-  shipmentIdentityWindowSql,
   shipmentTrackingKeySql,
 } from "~/domains/shipment/server/repo/shipment-identity-sql";
 import { vendorNamedSql } from "~/domains/vendor/server/repo/vendor-name-match";
@@ -1006,14 +1006,7 @@ export async function loadCarrierHistory(
   const window =
     "window" in input
       ? input.window
-      : carrierHistoryWindow.parse(
-          (
-            await getDb(db).execute(
-              sql`SELECT first_day::text AS first, last_day::text AS last FROM ${shipmentIdentityWindowSql(sql`${shipmentId}::uuid`)} w`,
-              "objects",
-            )
-          )[0],
-        );
+      : await loadShipmentIdentityWindow(db, shipmentId!);
   const [history] = await loadCarrierHistories(db, [
     { shipmentId, references: input.references, window },
   ]);

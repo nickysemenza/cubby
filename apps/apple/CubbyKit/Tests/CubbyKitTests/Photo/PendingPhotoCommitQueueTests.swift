@@ -57,6 +57,7 @@ struct PendingPhotoCommitQueueTests {
         let window = Gate()
         let script = PerformScript()
         let store = temporaryStore()
+        defer { try? FileManager.default.removeItem(at: store.directory) }
         let queue = PendingPhotoCommitQueue(
             store: store, sleep: { _ in try await window.pass() }, perform: script.perform)
 
@@ -79,6 +80,7 @@ struct PendingPhotoCommitQueueTests {
         let window = Gate()
         let script = PerformScript()
         let store = temporaryStore()
+        defer { try? FileManager.default.removeItem(at: store.directory) }
         script.push(.success(PhotoImportCommitResult(committedClientIDs: ["c1"])))
         let queue = PendingPhotoCommitQueue(
             store: store, sleep: { _ in try await window.pass() }, perform: script.perform)
@@ -106,6 +108,7 @@ struct PendingPhotoCommitQueueTests {
     @Test func anAmbiguousOutcomeIsRetainedAndOnlyReconciled() async throws {
         let script = PerformScript()
         let store = temporaryStore()
+        defer { try? FileManager.default.removeItem(at: store.directory) }
         script.push(.failure(.commitOutcomeUncertain([ImageCode("IMG-1")])))
         let queue = PendingPhotoCommitQueue(store: store, sleep: { _ in }, perform: script.perform)
 
@@ -146,6 +149,10 @@ struct PendingPhotoCommitQueueTests {
         let window = Gate()
         let script = PerformScript()
         let store = temporaryStore()
+        defer {
+            window.open()
+            try? FileManager.default.removeItem(at: store.directory)
+        }
         let queue = PendingPhotoCommitQueue(
             store: store, sleep: { _ in try await window.pass() }, perform: script.perform)
         let id = queue.enqueue(.group(payload()), title: "Add to Sample")
@@ -162,6 +169,10 @@ struct PendingPhotoCommitQueueTests {
     @Test func adoptedJobsMoveWithTheirPhotosAndNeverReplaceOnesAlreadyThere() async throws {
         let from = temporaryStore()
         let to = temporaryStore()
+        defer {
+            try? FileManager.default.removeItem(at: from.directory)
+            try? FileManager.default.removeItem(at: to.directory)
+        }
         func keep(_ id: String, title: String, in store: PendingPhotoCommitStore) throws {
             try store.save(
                 PendingPhotoCommitRecord(
@@ -258,6 +269,7 @@ struct PendingPhotoCommitQueueTests {
     @Test func aDiscardedQueueLeavesNoJournalFromALateWrite() async throws {
         let sending = Gate()
         let store = temporaryStore()
+        defer { try? FileManager.default.removeItem(at: store.directory) }
         let queue = PendingPhotoCommitQueue(store: store, sleep: { _ in }) { journal, _, onJournal in
             await sending.hold()
             try onJournal(journal)
@@ -274,11 +286,7 @@ struct PendingPhotoCommitQueueTests {
     // MARK: Regressions
 
     private func analysis(_ id: String) -> PhotoLocalAnalysis {
-        PhotoLocalAnalysis(
-            id: id, analyzedAt: Date(timeIntervalSince1970: 0), sha256: "sha-\(id)", capturedAt: nil,
-            contentType: "image/jpeg", width: 32, height: 24, classifications: [], recognizedText: [],
-            featurePrint: PhotoFeaturePrint(revision: "1", data: Data()),
-            provenance: PhotoAnalysisProvenance(source: .files, filename: "\(id).jpg"))
+        PhotoLocalAnalysisFixture.make(id: id)
     }
 
     /// `count` photos that all create one Garden entry from a synthetic bed.
@@ -338,6 +346,7 @@ struct PendingPhotoCommitQueueTests {
     /// its journal and offers Continue for the one photo never sent, instead of being dropped.
     @Test func aPartialReconcileKeepsTheUnsentRemainderResumable() async throws {
         let store = temporaryStore()
+        defer { try? FileManager.default.removeItem(at: store.directory) }
         let payload = createPayload(id: "big", count: 101)
         let first100 = payload.items.prefix(100).map(\.clientID)
         let seen = Mutex<[(PendingPhotoCommitQueue.Mode, PhotoImportCommitTransaction.Journal)]>([])
@@ -429,9 +438,13 @@ struct PendingPhotoCommitQueueTests {
     @Test(.timeLimit(.minutes(1)))
     func aSecondJobForTheSameDraftAttachesToTheFirstJobsRecord() async throws {
         let gate = Gate()
-        defer { gate.open() }
+        let store = temporaryStore()
+        defer {
+            gate.open()
+            try? FileManager.default.removeItem(at: store.directory)
+        }
         let journals = Mutex<[String: PhotoImportCommitTransaction.Journal]>([:])
-        let queue = PendingPhotoCommitQueue(store: temporaryStore(), sleep: { _ in }) { journal, _, _ in
+        let queue = PendingPhotoCommitQueue(store: store, sleep: { _ in }) { journal, _, _ in
             journals.withLock { $0[journal.payload.id] = journal }
             if journal.payload.id == "first" { try await gate.pass() }
             let created = journal.createdDestinations["bed-day"] ?? "GDE-NEW1"
@@ -460,8 +473,10 @@ struct PendingPhotoCommitQueueTests {
 
     /// A later tap on the same bed and day after the first job already landed attaches too.
     @Test func aJobEnqueuedAfterTheFirstLandedStillAttaches() async throws {
+        let store = temporaryStore()
+        defer { try? FileManager.default.removeItem(at: store.directory) }
         let journals = Mutex<[String: PhotoImportCommitTransaction.Journal]>([:])
-        let queue = PendingPhotoCommitQueue(store: temporaryStore(), sleep: { _ in }) { journal, _, _ in
+        let queue = PendingPhotoCommitQueue(store: store, sleep: { _ in }) { journal, _, _ in
             journals.withLock { $0[journal.payload.id] = journal }
             return PhotoImportCommitResult(
                 committedClientIDs: journal.payload.items.map(\.clientID),
@@ -477,9 +492,14 @@ struct PendingPhotoCommitQueueTests {
     /// Undoing the first job promotes the waiting one: it creates the record itself.
     @Test func undoingTheFirstJobLetsTheSecondCreate() async throws {
         let window = Gate()
+        let store = temporaryStore()
+        defer {
+            window.open()
+            try? FileManager.default.removeItem(at: store.directory)
+        }
         let journals = Mutex<[String: PhotoImportCommitTransaction.Journal]>([:])
         let queue = PendingPhotoCommitQueue(
-            store: temporaryStore(), sleep: { _ in try await window.pass() }
+            store: store, sleep: { _ in try await window.pass() }
         ) { journal, _, _ in
             journals.withLock { $0[journal.payload.id] = journal }
             return PhotoImportCommitResult(committedClientIDs: journal.payload.items.map(\.clientID))
@@ -540,6 +560,7 @@ struct PendingPhotoCommitQueueTests {
     /// job's own local file and commits against it.
     @Test func retryRestagesExpiredImagesFromTheJobsLocalCopy() async throws {
         let store = temporaryStore()
+        defer { try? FileManager.default.removeItem(at: store.directory) }
         let file = try PhotoFile.materialize(
             try ImageEncoding.encode(TestImages.canvas(width: 32, height: 24, subject: false), as: .jpeg),
             filename: "c1.jpg")

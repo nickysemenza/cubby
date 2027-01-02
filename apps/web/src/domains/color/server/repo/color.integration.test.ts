@@ -59,6 +59,13 @@ describe("Colors", () => {
 
   const brandNamed = (name: string) =>
     insertFieldsFixture(ctx.db, "vendor", { name });
+  const apparelCategory = async () =>
+    (
+      await getDb(ctx.db)
+        .select({ id: productCategory.id })
+        .from(productCategory)
+        .where(eq(productCategory.feature, "apparel"))
+    )[0];
   const save = (values: z.input<typeof setColorInput>, actor = ctx.actor) =>
     setColor(ctx.db, setColorInput.parse(values), actor);
   const rowsOf = (brandId: VendorId) =>
@@ -579,10 +586,7 @@ describe("Colors", () => {
 
     it("writes nothing once its run is cancelled", async () => {
       const brand = await brandNamed("Synthetic Cancelled");
-      const [apparel] = await getDb(ctx.db)
-        .select({ id: productCategory.id })
-        .from(productCategory)
-        .where(eq(productCategory.feature, "apparel"));
+      const apparel = await apparelCategory();
       const attempt = async (stopAt: "title" | "meaning") => {
         const runId = await ensureRun(ctx.db, ctx.actor, {
           purpose: "ai_suggest",
@@ -688,10 +692,7 @@ describe("Colors", () => {
     });
 
     it("leaves a stock code unknown unless the product's name states its color", async () => {
-      const [apparel] = await getDb(ctx.db)
-        .select({ id: productCategory.id })
-        .from(productCategory)
-        .where(eq(productCategory.feature, "apparel"));
+      const apparel = await apparelCategory();
       const brand = await brandNamed("Synthetic Codes");
       const meaning = vi.fn<ColorPorts["meaning"]>(async () => ({
         family: "Green",
@@ -1061,10 +1062,7 @@ describe("Colors", () => {
   });
 
   it("proposes, applies and undoes fills for named products", async () => {
-    const [apparel] = await getDb(ctx.db)
-      .select({ id: productCategory.id })
-      .from(productCategory)
-      .where(eq(productCategory.feature, "apparel"));
+    const apparel = await apparelCategory();
     const brand = await brandNamed("Synthetic Fill");
     const make = (facts: Partial<typeof product.$inferInsert>) =>
       insertFieldsFixture(ctx.db, "product", {
@@ -1188,10 +1186,7 @@ describe("Colors", () => {
   });
 
   it("lists only what a failed fill really wrote", async () => {
-    const [apparel] = await getDb(ctx.db)
-      .select({ id: productCategory.id })
-      .from(productCategory)
-      .where(eq(productCategory.feature, "apparel"));
+    const apparel = await apparelCategory();
     const brand = await brandNamed("Synthetic Receipt");
     const make = async (facts: Partial<typeof product.$inferInsert>) =>
       parseShortcodeFor(

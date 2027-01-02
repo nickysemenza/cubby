@@ -242,6 +242,23 @@ export const requireChartCardRule = defineRule({
   },
 });
 
+function childNodes(node: ESTree.Node): ESTree.Node[] {
+  const children: ESTree.Node[] = [];
+  for (const [key, value] of Object.entries(node)) {
+    if (key === "parent" || key === "loc" || key === "range") continue;
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (item && typeof item === "object" && "type" in item) {
+          children.push(item as ESTree.Node);
+        }
+      }
+    } else if (value && typeof value === "object" && "type" in value) {
+      children.push(value as ESTree.Node);
+    }
+  }
+  return children;
+}
+
 /** 5. Disallow repeating `$` via `formatCurrency(` inside matrix cell callbacks. */
 export const noRepeatedMatrixCurrencyRule = defineRule({
   meta: {
@@ -358,19 +375,8 @@ export const noRepeatedMatrixCurrencyRule = defineRule({
       if (root.type === "CallExpression" && repeatsCurrency(root)) {
         calls.push(root);
       }
-      for (const [key, value] of Object.entries(root)) {
-        if (key === "parent" || key === "loc" || key === "range") continue;
-        if (Array.isArray(value)) {
-          for (const item of value) {
-            if (item && typeof item === "object" && "type" in item) {
-              calls.push(
-                ...collectFormatCurrencyCalls(item as ESTree.Node, seen),
-              );
-            }
-          }
-        } else if (value && typeof value === "object" && "type" in value) {
-          calls.push(...collectFormatCurrencyCalls(value as ESTree.Node, seen));
-        }
+      for (const child of childNodes(root)) {
+        calls.push(...collectFormatCurrencyCalls(child, seen));
       }
       return calls;
     }
@@ -397,6 +403,15 @@ export const noRepeatedMatrixCurrencyRule = defineRule({
           node.value?.type === "JSXExpressionContainer"
         ) {
           const expr = unwrapExpression(node.value.expression);
+          if (expr.type === "Identifier" && !isBoundaryHelperName(expr.name)) {
+            matrixCallbackNames.add(expr.name);
+          }
+        }
+      },
+      Property(node) {
+        const key = propertyKey(node);
+        if (key === "renderCell" || key === "getCell") {
+          const expr = unwrapExpression(node.value);
           if (expr.type === "Identifier" && !isBoundaryHelperName(expr.name)) {
             matrixCallbackNames.add(expr.name);
           }
@@ -501,18 +516,7 @@ function containsSvgChartPrimitive(element: ESTree.JSXElement): boolean {
     } else if (current.type === "JSXExpressionContainer") {
       stack.push(current.expression);
     } else {
-      for (const [key, value] of Object.entries(current)) {
-        if (key === "parent" || key === "loc" || key === "range") continue;
-        if (Array.isArray(value)) {
-          for (const item of value) {
-            if (item && typeof item === "object" && "type" in item) {
-              stack.push(item as ESTree.Node);
-            }
-          }
-        } else if (value && typeof value === "object" && "type" in value) {
-          stack.push(value as ESTree.Node);
-        }
-      }
+      stack.push(...childNodes(current));
     }
   }
   return false;

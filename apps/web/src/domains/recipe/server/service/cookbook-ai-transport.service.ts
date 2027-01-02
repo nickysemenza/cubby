@@ -12,7 +12,6 @@ import {
   FAST_MODEL,
   type OpenAiEffort,
   type SupportedChatModel,
-  type SupportedDecisionModel,
   VISION_DECISION_MODEL,
 } from "@cubby/schemas/values/ai/models";
 import type { AiAvoidedUsage } from "@cubby/schemas/values/ai/pricing";
@@ -62,10 +61,6 @@ const log = createLogger("cookbook.ai-transport");
 /** Probabilities inside `[0.40, 0.85]` escalate text decisions semantically to Clef-2. */
 const COOKBOOK_TEXT_ESCALATION_MIN_PROBABILITY = 0.4;
 const COOKBOOK_TEXT_ESCALATION_MAX_PROBABILITY = 0.85;
-
-/** Vision classifier for cookbook image triage (Clef-2 only). */
-export const COOKBOOK_IMAGE_PRIMARY_MODEL: SupportedDecisionModel =
-  VISION_DECISION_MODEL;
 
 const SUPPORTED_VISION_MIMES = new Set([
   "image/png",
@@ -282,7 +277,7 @@ export async function runCookbookDecision(
     feature: COOKBOOK_IMAGE_TRIAGE_FEATURE,
     ...prompt,
     ...(images ? { images } : {}),
-    decisionModel: COOKBOOK_IMAGE_PRIMARY_MODEL,
+    decisionModel: VISION_DECISION_MODEL,
     usage: { ...baseUsage, operation: "cookbook.triage_image" },
   });
   const imageClass =

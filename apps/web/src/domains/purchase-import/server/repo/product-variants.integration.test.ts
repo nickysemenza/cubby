@@ -13,7 +13,7 @@ import type {
 } from "@cubby/schemas/purchase-import";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { resolveProductIdentifierSource } from "~/domains/product/server/repo/product-identifier-source";
 import {
@@ -24,6 +24,7 @@ import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { entityExternalId, product } from "~/server/db/schema";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
+import * as shortcodeResolver from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import { prepareProductCandidates } from "../operations/import-orders";
 import {
@@ -576,6 +577,56 @@ describe("order lines beside Product variants", () => {
       expect(resolved.products.get(0)).toBe(plain.id);
       expect(resolved.products.get(1)).toBe(plain.id);
       expect(resolved.createdProductIds).toEqual([]);
+    });
+
+    it("resolves product shortcodes on the transaction handle inside withTransaction", async () => {
+      const { seller, make } = await setup(null);
+      const plain = await make(null, {});
+      const lines = [line("Synthetic Red", { sku: "SYN-TX-1" })];
+      const resolveSpy = vi.spyOn(shortcodeResolver, "resolveOrThrow");
+      try {
+        const prepared = await resolvePreparedImportProducts(
+          ctx.db,
+          seller.id,
+          [
+            {
+              lineIndex: 0,
+              line: lines[0]!,
+              resolution: {
+                kind: "existing",
+                productId: parseShortcodeFor("product", plain.shortcode),
+              },
+            },
+          ],
+          true,
+          ctx.actor,
+          await preparedOrderTarget(seller, lines),
+        );
+        expect(prepared.products.get(0)).toBe(plain.id);
+        expect(resolveSpy).toHaveBeenCalled();
+        for (const [passedDb] of resolveSpy.mock.calls) {
+          expect(passedDb).not.toBe(ctx.db);
+        }
+
+        resolveSpy.mockClear();
+        const acceptedCode = await resolveAcceptedReceiptProduct(
+          ctx.db,
+          ctx.actor,
+          seller.id,
+          lines[0]!,
+          {
+            kind: "existing",
+            productId: parseShortcodeFor("product", plain.shortcode),
+          },
+        );
+        expect(acceptedCode).toBe(plain.shortcode);
+        expect(resolveSpy).toHaveBeenCalled();
+        for (const [passedDb] of resolveSpy.mock.calls) {
+          expect(passedDb).not.toBe(ctx.db);
+        }
+      } finally {
+        resolveSpy.mockRestore();
+      }
     });
   });
 });

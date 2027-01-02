@@ -83,9 +83,6 @@ export function TradeBarsAggregate({
   const rows = useMemo(() => {
     const { rows } = buildAggregatePivot(tradeCostMatrix);
     return rows
-      .filter((row) =>
-        costTypeValues.some((key) => (row.cells[key] ?? 0) !== 0),
-      )
       .map((row) => ({
         trade: row.trade,
         ...row.cells,

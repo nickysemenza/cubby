@@ -78,10 +78,6 @@ final class StubScanService: ScanService, Sendable {
     }
 }
 
-private func stray(_ entry: String, ambiguous: Bool = false) -> JSONValue {
-    StubScanService.stray(entry, ambiguous: ambiguous)
-}
-
 @Suite("ScanSession", .timeLimit(.minutes(1)))
 @MainActor
 struct ScanSessionTests {
@@ -153,7 +149,7 @@ struct ScanSessionTests {
         let lookup = Gate()
         let service = StubScanService { _, _ in
             try await lookup.pass()
-            return StubScanService.result(.queued, strays: [stray("INV-2345")])
+            return StubScanService.result(.queued, strays: [StubScanService.stray("INV-2345")])
         }
         let session = ScanSession(service: service, location: shelf)
         session.submit("012345678905")
@@ -186,7 +182,12 @@ struct ScanSessionTests {
 
     @Test func straysAreDedupedByProduct() async throws {
         let service = StubScanService { _, _ in
-            StubScanService.result(.queued, strays: [stray("INV-2345"), stray("INV-3456", ambiguous: true)])
+            StubScanService.result(
+                .queued,
+                strays: [
+                    StubScanService.stray("INV-2345"),
+                    StubScanService.stray("INV-3456", ambiguous: true),
+                ])
         }
         let session = ScanSession(service: service, location: shelf)
         session.submit("012345678905", at: .now)
@@ -202,7 +203,7 @@ struct ScanSessionTests {
 
     @Test func aDismissedStrayStaysDismissedAtThisLocation() async throws {
         let service = StubScanService { _, _ in
-            StubScanService.result(.confirmed, strays: [stray("INV-2345")])
+            StubScanService.result(.confirmed, strays: [StubScanService.stray("INV-2345")])
         }
         let session = ScanSession(service: service, location: shelf)
         session.submit("012345678905", at: .now)

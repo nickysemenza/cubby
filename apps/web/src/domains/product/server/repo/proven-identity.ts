@@ -31,8 +31,10 @@ import {
 } from "@cubby/schemas/product-rating-profiles";
 import { brandNameKey } from "@cubby/schemas/vendor";
 import { and, eq, inArray, isNotNull, or, sql, type SQL } from "drizzle-orm";
+import { escapeRegExp } from "es-toolkit";
 
 import { amazonAsin } from "~/domains/product/server/repo/amazon-asin";
+import { splitCamelCase } from "~/domains/product/server/repo/product-identity-overlap";
 import { modelStyleTokens } from "~/domains/purchase-money/server/repo/manufacturer-identity";
 import { vendorNamedSql } from "~/domains/vendor/server/repo/vendor-name-match";
 import type { Database } from "~/server/db";
@@ -234,16 +236,6 @@ function canonicalColorWord(word: string): string {
   const lower = word.toLowerCase();
   if (lower === "grey") return "gray";
   return lower;
-}
-
-function splitCamelCase(value: string): string {
-  return value
-    .replace(/([a-z])([A-Z])/g, "$1 $2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2");
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /** Remove a brand phrase (whole-word bounded) so its color/flavor words are not read as variant facts. */

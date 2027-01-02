@@ -102,24 +102,12 @@ const classificationDecisionValue = z.object({
   reason: z.string().nullable().optional(),
 });
 
-const linkDecisionValue = z.object({
-  originalId: z.string().nullish(),
-  decision: z.enum(["linked", "suggested", "dismissed", "distinct"]),
-  evidenceChecksum: z.string().nullable().optional(),
-  proposedBy: z
-    .enum(["agent", "heuristic", "import", "member", "system"])
-    .nullable()
-    .optional(),
-});
-
-function readLinkDecisionForOriginal(
-  value: unknown,
-  originalId: string | null,
-) {
-  const { data } = linkDecisionValue.safeParse(value);
-  // A decision with a retained original follows the original to its current holder.
-  return data?.originalId && data.originalId !== originalId ? null : data;
-}
+const linkDecisionKind = z.enum([
+  "linked",
+  "suggested",
+  "dismissed",
+  "distinct",
+]);
 
 function normalizeLinkProposer(
   raw:
@@ -176,10 +164,7 @@ function resolveEmailClassification(
   latestBySlot: ReadonlyMap<string, CurrentDecisionRow>,
   predictions: readonly (typeof emailClassificationObservation.$inferSelect)[],
 ) {
-  const prediction = predictions.find(
-    (value) =>
-      value.checksum === row.checksum && value.application === "applied",
-  );
+  const prediction = predictions[0];
   const held = (field: string) => latestBySlot.get(`assignment:${field}`);
   const text = (field: string, fallback: string | null): string | null => {
     const choice = held(field);
@@ -853,11 +838,6 @@ async function appendSuggestedPurchaseEvidence(
   }
 }
 
-/**
- * Direct transactional replacement for `emailState` reconciler (ADR 0036).
- * Collapses email state reconciliation to direct updates of `Email`,
- * `EmailPurchaseLink`, and `NeedsYouQuestion`.
- */
 type EmailLinkRowInput = {
   purchaseId: typeof purchase.$inferSelect.id;
   kind: EmailPurchaseFact["kind"];
@@ -1257,7 +1237,6 @@ async function reconcileEmailLocked(
     latestBySlot.set(`${d.channel}:${d.slot}`, d);
   }
 
-  // 1. Resolve classification (member override wins over latest prediction).
   const projectionOnly = Boolean(options?.projectionOnly);
   const resolvedClass = projectionOnly
     ? {
@@ -1274,7 +1253,6 @@ async function reconcileEmailLocked(
     version: nextVersion,
   } = resolvedClass;
 
-  // 2. Gather Purchase links from SourceOrderObservation, DecisionCurrentState link:*, and Shipments.
   const linkedPurchaseIds = new Set<string>();
   const factInputs: Array<{
     purchaseId: string;
@@ -1302,36 +1280,15 @@ async function reconcileEmailLocked(
     });
   }
 
-  for (const [k, d] of latestBySlot) {
-    if (!k.startsWith("assignment:link:") || d.kind !== "set") continue;
-    const rawTarget = k.slice("assignment:link:".length);
-    const [purchaseId, eventId] = rawTarget.split(":");
-    if (!purchaseId) continue;
-    const value = readLinkDecisionForOriginal(d.value, row.orderMailId);
-    if (!value) continue;
-    linkedPurchaseIds.add(purchaseId);
-    factInputs.push({
-      purchaseId,
-      eventId: eventId || null,
-      decisionId: d.decisionId,
-      kind: value.decision,
-      changed:
-        value.evidenceChecksum != null &&
-        row.checksum != null &&
-        value.evidenceChecksum !== row.checksum,
-      proposedBy: normalizeLinkProposer(value.proposedBy ?? d.actorKind),
-    });
-  }
-  // A choice on a retained event follows the event's original to the Email
-  // that holds it now, whichever Email it was recorded on.
+  // Active link decisions on this Email (including those carried via its
+  // retained OrderMail original), filtered through the canonical SQL projection.
   const eventLinks = emailLinkDecisionsReadForEmail(sql`${row.id}::uuid`);
   const heldLinks = await q
     .select()
     .from(eventLinks)
     .where(and(eq(eventLinks.emailId, row.id), eq(eventLinks.active, true)));
   for (const held of heldLinks) {
-    if (factInputs.some((fact) => fact.decisionId === held.id)) continue;
-    const kind = linkDecisionValue.shape.decision.safeParse(held.decision);
+    const kind = linkDecisionKind.safeParse(held.decision);
     if (!kind.success) continue;
     linkedPurchaseIds.add(held.purchaseId);
     factInputs.push({
@@ -1339,7 +1296,10 @@ async function reconcileEmailLocked(
       eventId: held.eventId,
       decisionId: held.id,
       kind: kind.data,
-      changed: row.checksum != null && held.evidenceChecksum !== row.checksum,
+      changed:
+        held.evidenceChecksum != null &&
+        row.checksum != null &&
+        held.evidenceChecksum !== row.checksum,
       proposedBy: normalizeLinkProposer(
         held.proposedBy ?? (held.authority === "member" ? "member" : "system"),
       ),
@@ -1478,7 +1438,6 @@ async function reconcileEmailLocked(
   });
   const linked = links.some((l) => l.state === "linked");
 
-  // 3. Determine Email status and dismiss/open NeedsYouQuestion (skipped when projectionOnly).
   const { nextStatus, askingPurchaser } =
     await resolveEmailStatusAndPurchaserAsk(db, q, {
       row,
@@ -1490,7 +1449,6 @@ async function reconcileEmailLocked(
       options,
     });
 
-  // 4. Compute outcome and relational projection / funnel fields.
   const nextFunnelAccepted = links.some((l) => l.accepted);
   const outcomeDetail = emailOutcomeDetail({
     decision,

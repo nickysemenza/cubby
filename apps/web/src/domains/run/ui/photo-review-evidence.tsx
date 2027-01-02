@@ -41,6 +41,20 @@ function labelLines(text: string) {
     });
 }
 
+function labelLineParts(line: string) {
+  const parts: { text: string; key: string; identifier: boolean }[] = [];
+  let offset = 0;
+  for (const text of line.split(/(\s+)/)) {
+    parts.push({
+      text,
+      key: `${offset}:${text}`,
+      identifier: LABEL_IDENTIFIER.test(text),
+    });
+    offset += text.length;
+  }
+  return parts;
+}
+
 function LabelText({ text }: { text: string }) {
   const lines = labelLines(text);
   if (!lines.length) return null;
@@ -52,13 +66,13 @@ function LabelText({ text }: { text: string }) {
       {lines.map((line, index) => (
         <span key={line}>
           {index ? <span className="text-muted-foreground"> · </span> : null}
-          {line.split(/(\s+)/).map((part) =>
-            LABEL_IDENTIFIER.test(part) ? (
-              <strong key={part} className="font-semibold">
-                {part}
+          {labelLineParts(line).map((part) =>
+            part.identifier ? (
+              <strong key={part.key} className="font-semibold">
+                {part.text}
               </strong>
             ) : (
-              part
+              part.text
             ),
           )}
         </span>

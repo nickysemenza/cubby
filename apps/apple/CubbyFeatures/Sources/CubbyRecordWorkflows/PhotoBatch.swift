@@ -87,18 +87,20 @@ package struct PhotoAttachment: Identifiable {
     }
 
     package var primaryMetadataLine: String {
-        let who: String =
-            if isBorrowed {
-                ownerLabel ?? ownerID ?? "Borrowed"
-            } else {
-                ownerLabel ?? "Own"
-            }
-        let dateText = Self.shortDate(from: capturedAt)
-        return [who, dateText].compactMap { $0 }.joined(separator: " · ")
+        let who = isBorrowed ? (ownerLabel ?? ownerID ?? "Borrowed") : (ownerLabel ?? "Own")
+        return Self.primaryLine(owner: who, capturedAt: capturedAt)
+    }
+
+    static func primaryLine(owner: String, capturedAt: String?) -> String {
+        [owner, shortDate(from: capturedAt)].compactMap { $0 }.joined(separator: " · ")
     }
 
     package var secondaryMetadataLine: String {
         metadataLine(showsCutout: transparentURL != nil && !useOriginal && sourceURL == transparentURL)
+    }
+
+    static func secondaryLine(marks: [String] = [], parts: [String?]) -> String {
+        (marks + parts.compactMap { $0 }).filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     fileprivate func metadataLine(showsCutout: Bool) -> String {
@@ -110,8 +112,7 @@ package struct PhotoAttachment: Identifiable {
             } else {
                 "Original"
             }
-        return [representation, cameraLabel].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(
-            separator: " · ")
+        return Self.secondaryLine(parts: [representation, cameraLabel])
     }
 
     private var sourceURL: URL? {
@@ -122,12 +123,7 @@ package struct PhotoAttachment: Identifiable {
     package static func shortDate(from raw: String?) -> String? {
         guard let raw, !raw.isEmpty else { return nil }
         let prefix = String(raw.prefix(10))
-        let formatter = DateFormatter()  // display-format-ok: POSIX day parse
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        guard let date = formatter.date(from: prefix) else { return prefix }
-        return date.formatted(.dateTime.month(.abbreviated).day())  // display-format-ok: camera day
+        return DatePresentation.format(day: prefix, as: .monthDay) ?? prefix
     }
 }
 
@@ -574,7 +570,10 @@ package extension View {
         isPresented: Binding<Bool>,
         @ViewBuilder content: @escaping () -> Destination
     ) -> some View {
-        modifier(PhotoPreviewBooleanPresentation(isPresented: isPresented, destination: content))
+        let item = Binding<PhotoPreviewBooleanItem?>(
+            get: { isPresented.wrappedValue ? PhotoPreviewBooleanItem() : nil },
+            set: { isPresented.wrappedValue = $0 != nil })
+        return modifier(PhotoPreviewItemPresentation(item: item) { _ in content() })
     }
 
     func photoPreviewPresentation<Item: Identifiable, Destination: View>(
@@ -585,24 +584,8 @@ package extension View {
     }
 }
 
-private struct PhotoPreviewBooleanPresentation<Destination: View>: ViewModifier {
-    @Binding var isPresented: Bool
-    let destination: () -> Destination
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        #if os(iOS)
-            if UIDevice.current.userInterfaceIdiom == .phone {
-                content.fullScreenCover(isPresented: $isPresented) {
-                    destination().restorePresentationColorScheme()
-                }
-            } else {
-                content.sheet(isPresented: $isPresented) { destination().nativeSheet(.preview) }
-            }
-        #else
-            content.sheet(isPresented: $isPresented) { destination().nativeSheet(.preview) }
-        #endif
-    }
+private struct PhotoPreviewBooleanItem: Identifiable {
+    let id = 0
 }
 
 private struct PhotoPreviewItemPresentation<Item: Identifiable, Destination: View>: ViewModifier {

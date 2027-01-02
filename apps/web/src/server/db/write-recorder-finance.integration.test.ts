@@ -1,7 +1,6 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
-import { insertSettlementTransaction } from "tooling/test/settlement-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -184,19 +183,6 @@ describe("write recorder: wired financial-transaction merges, FX escape closure,
       amount: 11500n,
       merchant: "Synthetic Euro Merchant",
     });
-    await insertSettlementTransaction(ctx.db, {
-      accountId: account.id,
-      purchaseId: foreignPurchase!.id,
-      kind: "purchase",
-      status: "pending",
-      amount: 115,
-      transactionDate: "2026-08-10",
-      // Use direct allocation to keeperTx below instead of duplicate tx
-    }).catch(() => undefined);
-    // Clean up extra seed if created; wire exact allocation onto keeperTx.
-    await getDb(ctx.db).execute(
-      sql`DELETE FROM "FinancialTransactionAllocation" WHERE "purchaseId" = ${foreignPurchase!.id}::uuid`,
-    );
     await createPurchaseEventRecords(ctx.db, "FinancialTransactionAllocation", [
       {
         purchaseId: foreignPurchase!.id,

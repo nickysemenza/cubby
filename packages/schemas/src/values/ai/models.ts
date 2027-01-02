@@ -316,7 +316,6 @@ export const AI_MODELS = {
     catalogProvider: "google",
     gatewayProvider: "google-ai-studio",
     vision: false,
-    // https://aistudio.google.com/docs/pricing#gemini-decision-2
     listCost: { input: 0.1, output: 0 },
   },
   "gemini-decision-2": {
@@ -325,6 +324,7 @@ export const AI_MODELS = {
     catalogProvider: "google",
     gatewayProvider: "google-ai-studio",
     vision: false,
+    // https://aistudio.google.com/docs/pricing#gemini-decision-2
     listCost: { input: 0.1, output: 0 },
   },
   "classifier:gpt-6-luna": {

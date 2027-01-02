@@ -62,6 +62,7 @@ import {
   assertPurchasesLive,
   countLiveAllocations,
   readAllocations,
+  refuseNewSettlementConflicts,
   resolveAllocationInputs,
   writeAllocationSets,
 } from "~/domains/financial-transaction/server/repo/financial-transaction-allocations";
@@ -70,10 +71,7 @@ import {
   previewFinancialTransactionMergeBlockers,
 } from "~/domains/financial-transaction/server/repo/merge-financial-transactions";
 import { financialTransactionSearch } from "~/domains/financial-transaction/server/repo/search-read-financial-transaction";
-import {
-  transactionsSettlementConflicts,
-  refuseSettlementConflictsFor,
-} from "~/domains/financial-transaction/server/repo/settlement-conflicts";
+import { refuseSettlementConflictsFor } from "~/domains/financial-transaction/server/repo/settlement-conflicts";
 import type { FinancialTransactionDollars } from "~/domains/financial-transaction/server/repo/transaction-money";
 import { transactionDollars } from "~/domains/financial-transaction/server/repo/transaction-money";
 import { snapForeignPurchasesFxAfterCommit } from "~/domains/fx/server/repo/fx-snap";
@@ -1212,36 +1210,30 @@ const applyUpdatedAllocations = async (
   // write (a statement re-import touching an already-wrong allocation) is
   // not new and stays visible through the Purchase conflict checks instead.
   if (!options.acknowledgeSettlementConflicts) {
-    const existing = await transactionsSettlementConflicts(
+    await refuseNewSettlementConflicts(
       tx,
-      updates.map(({ id, priorCharge }) => ({
-        transactionId: id,
-        purchaseIds: (before.get(id) ?? []).map((row) => row.purchaseId),
-        prior: {
-          accountId: priorCharge.accountId,
-          kind: financialTransactionKind.parse(priorCharge.kind),
-          transactionDate:
-            priorCharge.transactionDate ?? priorCharge.postedDate,
-        },
-      })),
+      updates.map(({ id, data, priorCharge, shortcode }, index) => {
+        const heldPurchaseIds = (before.get(id) ?? []).map(
+          (row) => row.purchaseId,
+        );
+        return {
+          transactionId: id,
+          shortcode,
+          heldPurchaseIds,
+          nextPurchaseIds:
+            nexts[index]?.map((row) => row.purchaseId) ?? heldPurchaseIds,
+          chargeChanged: (
+            ["accountId", "kind", "transactionDate", "postedDate"] as const
+          ).some((key) => data[key] !== undefined),
+          prior: {
+            accountId: priorCharge.accountId,
+            kind: financialTransactionKind.parse(priorCharge.kind),
+            transactionDate:
+              priorCharge.transactionDate ?? priorCharge.postedDate,
+          },
+        };
+      }),
     );
-    const checks = [];
-    for (const [index, { id, data }] of updates.entries()) {
-      const held = (before.get(id) ?? []).map((row) => row.purchaseId);
-      const chargeChanged = (
-        ["accountId", "kind", "transactionDate", "postedDate"] as const
-      ).some((key) => data[key] !== undefined);
-      const nextNamed = nexts[index]?.map((row) => row.purchaseId) ?? held;
-      checks.push({
-        transactionId: id,
-        purchaseIds: chargeChanged
-          ? nextNamed
-          : nextNamed.filter((purchaseId) => !held.includes(purchaseId)),
-        existing: existing.get(id),
-        shortcode: updates[index]!.shortcode,
-      });
-    }
-    await refuseSettlementConflictsFor(tx, checks);
   }
   // Status, amount and allocation changes all move what a foreign Purchase
   // settled for; its prior and next Purchases both re-snap after commit.

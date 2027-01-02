@@ -30,6 +30,7 @@ import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { categorySummarySql } from "~/server/db/computed/product-category-sql";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { isNotDeleted } from "~/server/db/helpers/query";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { getRelationalDb } from "~/server/db/relational";
 import { entityExternalId, product } from "~/server/db/schema";
@@ -63,17 +64,18 @@ export const findDuplicateUniqueProducts = async (
     },
   });
 
-  return duplicates.filter((prod) => {
-    if (prod.inventoryEntry.length <= 1) return false;
+  return duplicates.flatMap((prod) => {
+    const liveEntries = prod.inventoryEntry.filter(
+      (entry) => entry.location != null && isNotDeleted(entry.location),
+    );
+    if (liveEntries.length <= 1) return [];
     if (
       excludeLocationId &&
-      prod.inventoryEntry.some(
-        (entry) => entry.location.id === excludeLocationId,
-      )
+      liveEntries.some((entry) => entry.location.id === excludeLocationId)
     ) {
-      return false;
+      return [];
     }
-    return true;
+    return [{ ...prod, inventoryEntry: liveEntries }];
   });
 };
 
@@ -204,6 +206,7 @@ export const getCategoryDistribution = async (
             columns: {
               id: true,
               name: true,
+              deletedAt: true,
             },
           },
         },
@@ -236,6 +239,7 @@ export const getCategoryDistribution = async (
 
     for (const entry of prod.inventoryEntry) {
       const loc = entry.location;
+      if (!loc || !isNotDeleted(loc)) continue;
       const existing = catData.locationCounts.get(loc.id);
       if (existing) {
         existing.count++;

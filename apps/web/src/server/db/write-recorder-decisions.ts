@@ -64,19 +64,28 @@ const SKIPPED_ASSIGNMENT_COLUMNS = new Set<string>([
   "deletedAt",
 ]);
 
-function actorFields(actor?: ActorContext): {
-  actorKind: DecisionActorKind;
-  actorId: string | null;
-} {
-  if (!actor || actor.channel === "system") {
-    return { actorKind: "system", actorId: actor?.agentId ?? null };
+export function writeRecorderActorFields(
+  actor: ActorContext | undefined,
+  defaultKind: "system",
+): { actorKind: DecisionActorKind; actorId: string | null };
+export function writeRecorderActorFields(
+  actor?: ActorContext,
+  defaultKind?: null,
+): { actorKind: DecisionActorKind | null; actorId: string | null };
+export function writeRecorderActorFields(
+  actor?: ActorContext,
+  defaultKind: "system" | null = null,
+): { actorKind: DecisionActorKind | null; actorId: string | null } {
+  if (!actor) return { actorKind: defaultKind, actorId: null };
+  if (actor.channel === "system") {
+    return { actorKind: "system", actorId: actor.agentId ?? null };
   }
   return actor.agentId
     ? { actorKind: "agent", actorId: actor.agentId }
     : { actorKind: "member", actorId: actor.userId };
 }
 
-const affectedRows = (res: unknown): number =>
+export const affectedRows = (res: unknown): number =>
   res && typeof res === "object" && "rowCount" in res
     ? Number((res as { rowCount: number | null }).rowCount ?? 0)
     : 0;
@@ -133,19 +142,68 @@ async function loadDecisionCollapseRows(
   return { physRows: physRes.rows, insertedIds: insRes.rows.map((r) => r.id) };
 }
 
+export function sqlJsonColumnDiffPredicate(params: {
+  columnValue: SQL;
+  rawColumn?: SQL;
+  columnKey: SQL;
+  jsonCol: "c.first_before" | "c.last_after";
+  jnullsCol: "c.before_jnulls" | "c.after_jnulls";
+}): SQL {
+  const {
+    columnValue,
+    rawColumn = columnValue,
+    columnKey,
+    jsonCol,
+    jnullsCol,
+  } = params;
+  const jsonExpr = sql.raw(jsonCol);
+  const isJnullExpr =
+    jnullsCol === "c.before_jnulls"
+      ? sql`(${columnKey} = ANY(c.before_jnulls))`
+      : sql`(${columnKey} = ANY(c.after_jnulls))`;
+  return sql`(CASE
+    WHEN ${isJnullExpr} THEN ${columnValue} IS DISTINCT FROM 'null'::jsonb
+    WHEN (${jsonExpr} -> ${columnKey}) = 'null'::jsonb THEN ${rawColumn} IS NOT NULL
+    ELSE ${columnValue} IS DISTINCT FROM (${jsonExpr} -> ${columnKey})
+  END)`;
+}
+
+export function sqlJsonRestoreValueExpr(params: {
+  columnKey: SQL;
+  collapseAlias: "c" | "src";
+  type: "jsonb" | "json";
+}): SQL {
+  const firstBefore = sql.raw(`${params.collapseAlias}.first_before`);
+  const isJnullExpr =
+    params.collapseAlias === "src"
+      ? sql`${params.columnKey} = ANY(src.before_jnulls)`
+      : sql`${params.columnKey} = ANY(c.before_jnulls)`;
+  if (params.type === "json") {
+    return sql`CASE
+      WHEN ${isJnullExpr} THEN 'null'::json
+      WHEN (${firstBefore} -> ${params.columnKey}) = 'null'::jsonb THEN NULL::json
+      ELSE (${firstBefore} -> ${params.columnKey})::text::json END`;
+  }
+  return sql`CASE
+    WHEN ${isJnullExpr} THEN 'null'::jsonb
+    WHEN (${firstBefore} -> ${params.columnKey}) = 'null'::jsonb THEN NULL::jsonb
+    ELSE (${firstBefore} -> ${params.columnKey}) END`;
+}
+
 function decisionColDiffSql(
   jsonCol: "c.first_before" | "c.last_after",
   jnullsCol: "c.before_jnulls" | "c.after_jnulls",
 ): SQL {
-  return sql.raw(`CASE
-    WHEN col = 'value' THEN
-      CASE
-        WHEN 'value' = ANY(${jnullsCol}) THEN d.value IS DISTINCT FROM 'null'::jsonb
-        WHEN (${jsonCol} -> 'value') = 'null'::jsonb THEN d.value IS NOT NULL
-        ELSE d.value IS DISTINCT FROM (${jsonCol} -> 'value')
-      END
-    ELSE (to_jsonb(d) -> col) IS DISTINCT FROM (${jsonCol} -> col)
-  END`);
+  const valueDiff = sqlJsonColumnDiffPredicate({
+    columnValue: sql.raw("d.value"),
+    columnKey: sql.raw("'value'"),
+    jsonCol,
+    jnullsCol,
+  });
+  return sql`CASE
+    WHEN col = 'value' THEN ${valueDiff}
+    ELSE (to_jsonb(d) -> col) IS DISTINCT FROM (${sql.raw(jsonCol)} -> col)
+  END`;
 }
 
 /**
@@ -693,10 +751,11 @@ export async function applyDecisionUndo(
         const setClauses = sql.join(
           group.columns.map((col) =>
             col === "value"
-              ? sql`"value" = CASE
-                  WHEN 'value' = ANY(src.before_jnulls) THEN 'null'::jsonb
-                  WHEN (src.first_before -> 'value') = 'null'::jsonb THEN NULL::jsonb
-                  ELSE (src.first_before -> 'value') END`
+              ? sql`"value" = ${sqlJsonRestoreValueExpr({
+                  columnKey: sql.raw("'value'"),
+                  collapseAlias: "src",
+                  type: "jsonb",
+                })}`
               : sql`${sql.identifier(col)} = pop.${sql.identifier(col)}`,
           ),
           sql`, `,
@@ -734,7 +793,7 @@ export async function applyDecisionUndo(
     (a, b) =>
       a.subject.localeCompare(b.subject) || a.other.localeCompare(b.other),
   );
-  const { actorKind, actorId } = actorFields(actor);
+  const { actorKind, actorId } = writeRecorderActorFields(actor, "system");
   let undoDecisionLinks: WriteReceiptUndoDecisionLink[] = [];
   let appendedDistinctLinks: Array<
     DecisionSlotTuple & { appendedDecisionId: string }
@@ -895,14 +954,9 @@ export async function verifyRestoredDecisions(
       exact,
       expectedId,
     });
-  const sealedByKey = new Map(plan.sealedSlots.map((s) => [slotKey(s), s]));
   for (const r of plan.physicalRows) {
     const oldKey = slotKey(r.oldSlot);
-    const newKey = slotKey(r.newSlot);
     if (!expected.has(oldKey)) setExp(r.oldSlot, false, null);
-    if (oldKey !== newKey && sealedByKey.get(newKey)?.sealedWinnerId === r.id) {
-      setExp(r.oldSlot, true, r.id);
-    }
   }
   for (const s of plan.sealedSlots) {
     if (s.rekeyNew) setExp(s, true, s.priorDecisionId ?? null);

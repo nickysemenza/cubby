@@ -3,9 +3,9 @@ import { describe, expect, it } from "vite-plus/test";
 import { handledSearchSchema, parseRecordParam } from "./handled-search";
 
 describe("Handled URL search", () => {
-  it("normalizes legacy status and shortcode values", () => {
+  it("accepts automatic status and normalizes shortcode values", () => {
     const search = handledSearchSchema.parse({
-      status: "applied_automatically",
+      status: "automatic",
       record: "product:p-4k7m",
     });
     expect(search.status).toBe("automatic");
@@ -13,6 +13,9 @@ describe("Handled URL search", () => {
       entity: "product",
       code: "PRD-4K7M",
     });
+    expect(
+      handledSearchSchema.parse({ status: "applied_automatically" }).status,
+    ).toBeUndefined();
   });
 
   it("discards records with a mismatched kind or extra segment", () => {

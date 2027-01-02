@@ -427,6 +427,7 @@ describe("vendor paperwork and household reimbursements", () => {
     const quality = (
       await loadDataQualities(ctx.db, "purchase", [purchase.id])
     ).get(purchase.id);
+    expect(quality).toBeDefined();
     expect(quality?.gaps.map((gap) => gap.check)).not.toContain(
       "paperwork_mismatch",
     );
@@ -478,12 +479,16 @@ describe("vendor paperwork and household reimbursements", () => {
       mixed.id,
       plannedOnly.id,
     ]);
-    expect(quality.get(mixed.id)?.gaps.map((gap) => gap.check)).not.toContain(
+    const mixedQuality = quality.get(mixed.id);
+    const plannedOnlyQuality = quality.get(plannedOnly.id);
+    expect(mixedQuality).toBeDefined();
+    expect(plannedOnlyQuality).toBeDefined();
+    expect(mixedQuality?.gaps.map((gap) => gap.check)).not.toContain(
       "paperwork_mismatch",
     );
-    expect(
-      quality.get(plannedOnly.id)?.gaps.map((gap) => gap.check),
-    ).not.toContain("empty_expenses");
+    expect(plannedOnlyQuality?.gaps.map((gap) => gap.check)).not.toContain(
+      "empty_expenses",
+    );
   });
   it("preserves reimbursement classification, category override and booking lineage when split", async () => {
     const category = await insertWithShortcode(ctx.db, "spendingCategory", {

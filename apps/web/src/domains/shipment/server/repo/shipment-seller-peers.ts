@@ -1,5 +1,4 @@
 import { decisionChannel, decisionKind } from "@cubby/schemas/field-provenance";
-import type { ShipmentEvidenceSource } from "@cubby/schemas/shipment-evidence";
 import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
 import { GENERIC_SENDER_ADDRESSES } from "@cubby/schemas/vendor-import-fields";
 import { sql } from "drizzle-orm";
@@ -13,11 +12,7 @@ import { senderAddressSql } from "~/server/db/helpers/sender-address";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import type { DerivedWrite } from "~/server/generic/derived/repo/write-targets";
 
-const SMS_KINDS_SQL = sql.raw(
-  (["sms_export", "sms_message"] satisfies ShipmentEvidenceSource["kind"][])
-    .map((kind) => `'${kind}'`)
-    .join(","),
-);
+import { SMS_KINDS_IN_SQL } from "./shipment-identity-sql";
 
 /**
  * Whether a write dropped the only name of what it used to reach: capture
@@ -128,7 +123,7 @@ export async function shipmentSellerPeers(
     ),
     senders AS MATERIALIZED (
       SELECT DISTINCT
-        CASE WHEN c.source->>'kind' IN (${SMS_KINDS_SQL})
+        CASE WHEN c.source->>'kind' IN (${SMS_KINDS_IN_SQL})
           THEN c.source->>'sender' END AS sms,
         ${senderAddressSql(sql`e.sender`)} AS mail
       FROM "ShipmentSourceCapture" c
@@ -201,7 +196,7 @@ export async function shipmentSellerPeers(
       UNION
       SELECT c.id FROM "ShipmentSourceCapture" c
       WHERE EXISTS (SELECT 1 FROM senders WHERE sms IS NOT NULL)
-        AND c.source->>'kind' IN (${SMS_KINDS_SQL})
+        AND c.source->>'kind' IN (${SMS_KINDS_IN_SQL})
         AND c.source->>'sender' = ANY(ARRAY(SELECT sms FROM senders WHERE sms IS NOT NULL))
       UNION
       SELECT c.id FROM "ShipmentSourceCapture" c

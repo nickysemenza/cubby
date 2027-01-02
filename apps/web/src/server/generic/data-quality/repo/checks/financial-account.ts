@@ -13,7 +13,6 @@ const loadFinancialAccountQualityRecords = qualityRecords(
   },
 );
 
-/** Bump when the rules or their declared scoring metadata change. */
 const FINANCIAL_ACCOUNT_QUALITY_RULES_VERSION = 4;
 export const financialAccountChecks = defineStoredEntityChecks({
   entity: "financialAccount",

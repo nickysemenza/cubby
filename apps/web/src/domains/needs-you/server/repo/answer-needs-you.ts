@@ -77,7 +77,6 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import {
-  repositoryMoneyLockEntry,
   repositoryQueries,
   repositoryTransactionDatabase,
   type RepositoryQueryClient,
@@ -1301,28 +1300,12 @@ async function validateConfirmVendorSenderBeforeAnswer(
   }
   // Established lock order: address advisory lock first, then Vendor rows
   // sorted by `Vendor.id` inside `setSenderAttribution`.
+  //
+  // This helper always runs inside `answerNeedsYouQuestion`'s `withMoneyLock`,
+  // and the project invariant (see `proposeVendorSenderQuestion`) is that
+  // `"vendor-sender-question"` is never acquired inside `cubby:money`.
   await lockSenderAttributionAddress(tx, parsed.data.sender);
 
-  // Serialize against the post-commit `syncVendorSenderNeedsYouForEmailPostCommit`
-  // hook so a concurrent sibling re-point lands before confirmation validates —
-  // without this, a primary Email that just settled can look stale here (and
-  // we dismiss by id) before the hook re-points the question to an eligible
-  // sibling, after which the dedupe constraint prevents re-opening it.
-  //
-  // The hook never acquires `sender-attribution` or `cubby:money`, so adding
-  // this lock after `lockSenderAttributionAddress` creates no cycle. Skip the
-  // acquisition inside `cubby:money` — the project invariant (see
-  // `proposeVendorSenderQuestion`) is that `"vendor-sender-question"` is never
-  // acquired inside the money lock. The sibling reconciliation below still
-  // runs in that case, so a valid replacement is never dismissed.
-  const insideMoneyLock = Boolean(repositoryMoneyLockEntry(tx));
-  if (!insideMoneyLock) {
-    await advisoryXactLock(
-      repositoryQueries(tx),
-      "vendor-sender-question",
-      parsed.data.sender,
-    );
-  }
   // Lock the open question row `FOR UPDATE` to serialize against a concurrent
   // `syncVendorSenderNeedsYouForEmailPostCommit` (which also locks the row in
   // `reconcilePrimaryVendorSenderQuestion`). SKIP it when an outer
@@ -1330,10 +1313,9 @@ async function validateConfirmVendorSenderBeforeAnswer(
   // then commit on an independent pooled connection to survive outer rollback —
   // the independent connection's UPDATE would deadlock on our own FOR UPDATE
   // lock, and Postgres cannot detect a cycle that runs through application
-  // code awaiting a different connection. The advisory lock above already
-  // serializes in the common (non-money-lock) path; the only unprotected
-  // interleaving window left is machinery.decide + idempotency entering
-  // through `cubby:money`, which still falls back to the reconcile step below.
+  // code awaiting a different connection. When `forUpdate` is skipped (e.g.
+  // idempotent `machinery.decide`), the sibling reconciliation step below still
+  // runs on an independent transaction so a valid replacement is not dismissed.
   const forUpdate = !insideOuterTransaction;
   const refreshed = await reReadOpenVendorSenderQuestion(tx, row.id, {
     forUpdate,
@@ -1422,9 +1404,9 @@ async function validateConfirmVendorSenderBeforeAnswer(
   }
 
   if (!eligibility.eligible) {
-    // For non-reconcilable reasons (e.g. `candidate_mismatch_or_ambiguous`,
-    // sender-level blockers) or reconciled-but-still-ineligible rows, the
-    // question is genuinely stale.
+    // For non-reconcilable reasons (e.g. `vendor_invalid`, sender-level
+    // blockers) or reconciled-but-still-ineligible rows, the question is
+    // genuinely stale.
     await dismissStale();
     return {
       ok: false,

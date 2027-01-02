@@ -207,6 +207,39 @@ const captureFields = [
   "imageOrder",
 ] as const;
 
+const productPresenceField = <const Key extends string>(
+  name: string,
+  key: Key,
+  provenance:
+    | "Product identifiers"
+    | { kind: "derived"; sources: { entity: string }[] },
+  description: string,
+  sourceDependencies: { path: string; label: string }[],
+) => ({
+  output: false as const,
+  key,
+  kind: "boolean" as const,
+  display: {
+    columnGroup: "Catalog",
+    listHidden: true,
+    readPath: key,
+    format: "presence" as const,
+    valueOptions: [
+      { value: "yes", label: `Has ${name}`, color: "neutral-status" as const },
+      { value: "no", label: `No ${name}`, color: "neutral-status" as const },
+    ],
+    optionRole: "status" as const,
+    optionColor: "neutral-status" as const,
+  },
+  provenance,
+  explanation: {
+    ruleId: `product.${name.toLowerCase()}-presence`,
+    description,
+    projections: { list: key, summary: key },
+    sourceDependencies,
+  },
+});
+
 const entity = defineEntity(
   {
     key: "product",
@@ -479,7 +512,7 @@ const entity = defineEntity(
               "Proposals cascade on hard delete and refuse application if the Product was deleted.",
           },
         },
-        order: 16,
+        order: 17,
         onDelete: {
           code: "preserve-browser-companion",
           effect: "preserve",
@@ -662,7 +695,7 @@ const entity = defineEntity(
           description:
             "A rebuildable record of which group of sizes, colors or flavors this product belongs to.",
         },
-        order: 18,
+        order: 21,
         onDelete: {
           code: "hard-delete-group-entry",
           effect: "hard-delete",
@@ -765,7 +798,7 @@ const entity = defineEntity(
           label: "prices",
           description: "Prices this Product was offered for.",
         },
-        order: 16,
+        order: 18,
         onDelete: {
           code: "soft-delete-price",
           effect: "soft-delete",
@@ -785,7 +818,7 @@ const entity = defineEntity(
           label: "wishlist items",
           description: "Per-party wishlist items referencing this Product.",
         },
-        order: 15,
+        order: 16,
         onDelete: {
           code: "soft-delete-wishlist-item",
           effect: "soft-delete",
@@ -814,7 +847,7 @@ const entity = defineEntity(
           description:
             "Occasions when members tried this product, with their notes and scores.",
         },
-        order: 16,
+        order: 19,
         onDelete: {
           code: "block-live-experiences",
           effect: "block",
@@ -854,7 +887,7 @@ const entity = defineEntity(
             reason: "Correction history keeps the product it moved from.",
           },
         },
-        order: 17,
+        order: 20,
         onDelete: {
           code: "preserve-correction-source",
           effect: "preserve",
@@ -888,7 +921,7 @@ const entity = defineEntity(
               "A vote keeps the product it was cast on; reads follow the voter's own experiences.",
           },
         },
-        order: 18,
+        order: 22,
         onDelete: {
           code: "preserve-ranking-comparisons",
           effect: "preserve",
@@ -919,7 +952,7 @@ const entity = defineEntity(
               "A vote keeps the product it was cast on; reads follow the voter's own experiences.",
           },
         },
-        order: 19,
+        order: 23,
         onDelete: {
           code: "preserve-ranking-comparisons",
           effect: "preserve",
@@ -1369,10 +1402,8 @@ Rules:
           key: "expectedQuantity",
           column: true,
           control: { width: "half" },
-          // The list now shows the ledger's computed expectedQuantity
-          // (`ledgerExpectedQuantity`, aliased to this same "expectedQuantity"
-          // column id) instead of this raw stored override — this field stays
-          // create/update-only.
+          // Create/update-only stored override; the list shows the ledger's
+          // computed `ledgerExpectedQuantity`.
           validation: optionalVal(z.number().nullable()),
         },
         {
@@ -1934,107 +1965,27 @@ Rules:
             ],
           },
         }),
-        {
-          output: false,
-          key: "modelPresence",
-          kind: "boolean",
-          display: {
-            columnGroup: "Catalog",
-            listHidden: true,
-            readPath: "modelPresence",
-            format: "presence",
-            valueOptions: [
-              {
-                value: "yes",
-                label: "Has model",
-                color: "neutral-status",
-              },
-              {
-                value: "no",
-                label: "No model",
-                color: "neutral-status",
-              },
-            ],
-            optionRole: "status",
-            optionColor: "neutral-status",
-          },
-          provenance: { kind: "derived", sources: [{ entity: "product" }] },
-          explanation: {
-            ruleId: "product.model-presence",
-            description:
-              "Model present reports whether this product has a non-empty model value.",
-            projections: { list: "modelPresence", summary: "modelPresence" },
-            sourceDependencies: [{ path: "model", label: "Product model" }],
-          },
-        },
-        {
-          output: false,
-          key: "upcPresence",
-          kind: "boolean",
-          display: {
-            columnGroup: "Catalog",
-            listHidden: true,
-            readPath: "upcPresence",
-            format: "presence",
-            valueOptions: [
-              {
-                value: "yes",
-                label: "Has UPC",
-                color: "neutral-status",
-              },
-              {
-                value: "no",
-                label: "No UPC",
-                color: "neutral-status",
-              },
-            ],
-            optionRole: "status",
-            optionColor: "neutral-status",
-          },
-          provenance: "Product identifiers",
-          explanation: {
-            ruleId: "product.upc-presence",
-            description:
-              "UPC present reports whether the product has a primary normalized barcode.",
-            projections: { list: "upcPresence", summary: "upcPresence" },
-            sourceDependencies: [
-              { path: "externalIds", label: "Product identifiers" },
-            ],
-          },
-        },
-        {
-          output: false,
-          key: "notesPresence",
-          kind: "boolean",
-          display: {
-            columnGroup: "Catalog",
-            listHidden: true,
-            readPath: "notesPresence",
-            format: "presence",
-            valueOptions: [
-              {
-                value: "yes",
-                label: "Has notes",
-                color: "neutral-status",
-              },
-              {
-                value: "no",
-                label: "No notes",
-                color: "neutral-status",
-              },
-            ],
-            optionRole: "status",
-            optionColor: "neutral-status",
-          },
-          provenance: { kind: "derived", sources: [{ entity: "product" }] },
-          explanation: {
-            ruleId: "product.notes-presence",
-            description:
-              "Notes present reports whether this product has non-empty notes.",
-            projections: { list: "notesPresence", summary: "notesPresence" },
-            sourceDependencies: [{ path: "notes", label: "Product notes" }],
-          },
-        },
+        productPresenceField(
+          "model",
+          "modelPresence",
+          { kind: "derived", sources: [{ entity: "product" }] },
+          "Model present reports whether this product has a non-empty model value.",
+          [{ path: "model", label: "Product model" }],
+        ),
+        productPresenceField(
+          "UPC",
+          "upcPresence",
+          "Product identifiers",
+          "UPC present reports whether the product has a primary normalized barcode.",
+          [{ path: "externalIds", label: "Product identifiers" }],
+        ),
+        productPresenceField(
+          "notes",
+          "notesPresence",
+          { kind: "derived", sources: [{ entity: "product" }] },
+          "Notes present reports whether this product has non-empty notes.",
+          [{ path: "notes", label: "Product notes" }],
+        ),
         readField("owners", resolvedListSchema.nullable(), {
           output: false,
           storedKey: "ownership",

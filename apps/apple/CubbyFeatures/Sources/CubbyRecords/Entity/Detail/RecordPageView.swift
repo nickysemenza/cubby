@@ -401,18 +401,11 @@ struct RecordPageContent: View {
                 switch choice {
                 case .tab(let id):
                     inventoryHistoryExpanded = true
-                    if usesPurchaseStory {
-                        if let tab = RecordPageTabs.Purchase.destination(for: id, from: nil) {
-                            activeTab = tab.rawValue
-                            scrollTargetID = id
-                            scrollRevision += 1
-                        } else if let direct = RecordPageTabs.Purchase(rawValue: id) {
-                            activeTab = direct.rawValue
-                        } else {
-                            activeTab = RecordPageTabs.Purchase.overview.rawValue
-                        }
-                    } else {
-                        activeTab = id
+                    let resolved = resolveTab(for: id)
+                    activeTab = resolved.tab
+                    if resolved.scrollToSection {
+                        scrollTargetID = id
+                        scrollRevision += 1
                     }
                 case .add(let sectionID, let actions): add(actions, to: sectionID, in: plan)
                 }
@@ -560,9 +553,7 @@ struct RecordPageContent: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                         headerBlock
-                        if purchaseTab == nil {
-                            RecordPageNoticeStack(notices: effectiveNotices)
-                        }
+                        RecordPageNoticeStack(notices: effectiveNotices)
                         #if os(macOS)
                             if descriptor.key == .product {
                                 DetailQualityFoot(descriptor: descriptor, row: row, quality: quality)
@@ -824,13 +815,11 @@ struct RecordPageContent: View {
         if let tab = purchaseTab {
             switch tab {
             case .overview:
-                RecordPageNoticeStack(notices: effectiveNotices)
                 needsCard
                 purchaseReceiptStatus(plan: plan)
             case .checklist:
                 checklist(plan: plan)
             case .work:
-                RecordPageNoticeStack(notices: effectiveNotices)
                 needsCard
                 PurchaseWorkReceipts(purchaseID: row.id, revision: detailRefreshToken)
             case .stored:
@@ -1153,8 +1142,8 @@ struct RecordPageContent: View {
                     .keptMounted(hidden: item.hidden)
                     .id(item.id)
             }
-            if RecordPageTabs.current(activeTab, in: plan, page: descriptor.presentation.page)
-                == RecordPageTabs.overview
+            if Self.showsSideProseCards(
+                activeTab: activeTab, purchaseTab: purchaseTab, in: plan, page: page)
             {
                 ForEach(plan.side) { section in
                     if let prose = proseFields(in: section) {
@@ -1163,6 +1152,16 @@ struct RecordPageContent: View {
                 }
             }
         }
+    }
+
+    static func showsSideProseCards(
+        activeTab: String,
+        purchaseTab: RecordPageTabs.Purchase?,
+        in plan: DetailPagePlanner.Plan,
+        page: RecordPageSpec
+    ) -> Bool {
+        if let purchaseTab { return purchaseTab == .overview }
+        return RecordPageTabs.current(activeTab, in: plan, page: page) == RecordPageTabs.overview
     }
 
     /// The long text of a facts-column section, under that section's own title.
@@ -1223,17 +1222,7 @@ struct RecordPageContent: View {
             onAction: onAction,
             onAdd: { add($0, to: section.id, in: plan) },
             onOpenFullSection: { sectionID in
-                if usesPurchaseStory {
-                    if let tab = RecordPageTabs.Purchase.destination(for: sectionID, from: nil) {
-                        activeTab = tab.rawValue
-                    } else if let direct = RecordPageTabs.Purchase(rawValue: sectionID) {
-                        activeTab = direct.rawValue
-                    } else {
-                        activeTab = RecordPageTabs.Purchase.overview.rawValue
-                    }
-                } else {
-                    activeTab = sectionID
-                }
+                activeTab = resolveTab(for: sectionID).tab
                 scrollTargetID = sectionID
                 scrollRevision += 1
             },
@@ -1248,6 +1237,17 @@ struct RecordPageContent: View {
     }
 
     // MARK: Needs, Gaps & Machinery
+
+    private func resolveTab(for sectionID: String) -> (tab: String, scrollToSection: Bool) {
+        guard usesPurchaseStory else { return (sectionID, false) }
+        if let tab = RecordPageTabs.Purchase.destination(for: sectionID, from: nil) {
+            return (tab.rawValue, true)
+        }
+        if let direct = RecordPageTabs.Purchase(rawValue: sectionID) {
+            return (direct.rawValue, false)
+        }
+        return (RecordPageTabs.Purchase.overview.rawValue, false)
+    }
 
     private func missingChecks(for sectionID: String) -> [String: DetailQualityModel.Check] {
         guard let failing = quality?.failing, !failing.isEmpty else { return [:] }

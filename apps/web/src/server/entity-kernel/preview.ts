@@ -26,6 +26,7 @@ import { suggestFields } from "~/server/ai/fields/suggest";
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import { ENTITY_SCHEMA_BINDINGS } from "~/server/generated/entity-bindings.gen";
 import { generatedMcpEntityActionEntities } from "~/server/generated/entity-kernel-entities.gen";
+import { canonicalJson } from "~/server/lib/canonical-json";
 
 import type { EntityKernelContext } from "./adapter";
 
@@ -287,7 +288,10 @@ export async function previewEntity(
   warnings.push(...suggestionResult.warnings);
 
   for (const [field, value] of Object.entries(seeds)) {
-    if (explicit[field] !== undefined && explicit[field] !== value) {
+    if (
+      explicit[field] !== undefined &&
+      canonicalJson(explicit[field]) !== canonicalJson(value)
+    ) {
       warnings.push(
         `Explicit value for ${field} overrides its contextual seed.`,
       );

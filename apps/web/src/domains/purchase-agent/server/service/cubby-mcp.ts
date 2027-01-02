@@ -691,13 +691,13 @@ async function assignOrderIds(args: JsonObject): Promise<JsonObject> {
     const lines = isJsonObject(candidate) ? candidate.lines : undefined;
     const id = `mail:${operation}:${index + 1}`;
     return {
+      ...order,
       stableOrderId: id,
       itemOperationId: id,
       extractionRevision: "mail-extraction@2",
       lineIds: Array.isArray(lines)
         ? lines.map((_, line) => `line-${line + 1}`)
         : [],
-      ...order,
     };
   });
   return { ...args, input: { ...input, orders } };
@@ -1091,7 +1091,7 @@ async function recordRepairRead(
 const MAIL_CLASSIFICATION_WAKES_MS = [10_000, 20_000, 30_000];
 const mailClassificationWake = z.object({
   recheck: z.number().int().nonnegative(),
-  status: z.enum(["classification_pending", "import_pending"]).optional(),
+  status: z.literal("classification_pending").optional(),
 });
 
 async function prepareMcpCall(
@@ -1201,10 +1201,7 @@ async function pendingReceiptWake(
     response.structuredContent,
   ).data?.status;
   if (status !== "classification_pending") return;
-  const recheck =
-    (wake && (wake.status ?? "classification_pending") === status
-      ? wake.recheck
-      : -1) + 1;
+  const recheck = (wake?.recheck ?? -1) + 1;
   const interval = MAIL_CLASSIFICATION_WAKES_MS[recheck];
   if (interval === undefined) return;
   await api.details(

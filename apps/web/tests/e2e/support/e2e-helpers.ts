@@ -40,14 +40,6 @@ export async function clickBulkAction(page: Page, name: string) {
   await page.getByRole("menuitem", { name, exact: true }).click();
 }
 
-export async function chooseListView(page: Page, label: string) {
-  await page.getByRole("button", { name: "Display", exact: true }).click();
-  await page.getByRole("button", { name: / view: / }).click();
-  await page
-    .getByRole("menuitem", { name: `${label} view`, exact: true })
-    .click();
-}
-
 /** A public shortcode body, for composing route and id patterns. */
 export const SHORTCODE = SHORTCODE_BODY_PATTERN;
 
@@ -179,13 +171,6 @@ export async function waitForAppHydration(page: Page) {
         : `Shell not hydrated within budget ${detail}`,
     );
   }
-}
-
-/** Resolve the owning inline disclosure rather than a table popover. */
-export async function inlineExplanation(page: Page, control: Locator) {
-  const panelId = await control.getAttribute("aria-controls");
-  expect(panelId).toBeTruthy();
-  return page.locator(`[id="${panelId}"]`);
 }
 
 /**
@@ -373,36 +358,6 @@ export async function expectViewportBounded(page: Page) {
 }
 
 /**
- * Open a row's cell explanation. The explanation rail mounts only in the
- * hovered cell of the active row, so hovering the row's centre reveals
- * whichever column happens to sit there; this hovers each cell until the
- * named control mounts. It then clicks the control the way the spill-over
- * copy does: over clipped text the real rail is click-through in place and
- * its copy forwards the click with `control.click()`.
- */
-export async function openCellExplanation(row: Locator, name: string | RegExp) {
-  const button = row
-    .getByRole("button", { name, exact: typeof name === "string" })
-    .first();
-  await expect(async () => {
-    for (const cell of await row.getByRole("cell").all()) {
-      if ((await button.count()) > 0) break;
-      await cell.hover();
-    }
-    await expect(button).toBeVisible({ timeout: 1000 });
-  }).toPass({ timeout: 15000 });
-  await button.dispatchEvent("click");
-}
-
-export async function reloadAuthenticatedPage(page: Page, ready?: Locator) {
-  await timedNavigation(page, async () => {
-    await page.reload({ waitUntil: "domcontentloaded" });
-    await waitForAppHydration(page);
-  });
-  if (ready) await expect(ready).toBeVisible({ timeout: 15000 });
-}
-
-/**
  * Wait for React to hydrate a form after SSR.
  *
  * The submit control is route-owned readiness: it proves the form has rendered
@@ -421,6 +376,8 @@ export async function waitForFormHydration(page: Page) {
       .and(page.locator(":not([aria-haspopup])")),
   ).toBeVisible({ timeout: 15000 });
 }
+
+const searchInput = z.object({ query: z.string() });
 
 /**
  * Open an EntityPicker, type in its single combobox input, and select a result.
@@ -548,78 +505,6 @@ export async function fillInput(
 }
 
 /**
- * Locate the inline cell editor's input.
- *
- * `EditableCell`'s editor is portaled to <body> via `CellEditorOverlay`, so it
- * is NOT under the row it edits. Scope by the overlay's stable `data-slot`
- * instead of `input:focus` — the editor's `autoFocus` is a race (the trigger
- * can keep focus after the opening click, and the input is briefly
- * `disabled={isPending}` during a commit), so `input:focus` intermittently
- * matches nothing and hangs `.fill()` for the full test timeout. Only one
- * editor overlay is mounted at a time (`edit.isEditing`), so no row scoping is
- * needed.
- */
-function cellEditorInput(page: Page): Locator {
-  return page.locator('[data-slot="cell-editor-overlay"] input');
-}
-
-/**
- * Edit a LIST table's inline cell: open the exact row's editor and commit
- * `value`, as ONE retried unit.
- *
- * Two separate races sit between "double-click the trigger" and "type into the
- * editor", and both look identical from the outside — the overlay is simply not
- * there:
- *
- * 1. The double-click is swallowed. While a list table swaps query keys
- *    (filter/sort/page-size change, or the table state settling right after
- *    mount) it shows the previous rows behind an `inert` body — RTable's
- *    "placeholder rows for a query being replaced are not interactive" curtain.
- *    A real click inside an `inert` subtree fires NO event, and
- *    `elementFromPoint` there returns `<body>` rather than the button, so
- *    Playwright (1.62 has no `inert` awareness anywhere in its actionability
- *    checks) sees an intercepted hit target and retries — but its hit-target
- *    check and its event dispatch are not atomic. If the curtain drops between
- *    the two, the clicks land in the void and the call reports success.
- * 2. The editor opens and then goes away before it can be filled. Observed in
- *    CI on the project rename: `openCellEditor` saw the overlay, and the very
- *    next assertion found no overlay for a full 15s, with the row and its "Edit
- *    value" trigger still mounted. Not yet reproduced in a real browser — an
- *    open editor survives a same-key refetch, a full `invalidateQueries()`, and
- *    a forced column-definition rebuild — so the trigger for it is still open.
- *
- * Opening and filling as one retried unit covers both: whatever removed the
- * editor, the next attempt reopens it against a settled table. The adapter
- * clicks the trigger atomically so retries handle transient table refreshes.
- * Retrying is safe because nothing is written until the closing
- * `press("Enter")` — an attempt that dies earlier leaves no partial edit, and
- * a repeated identical value is a no-op commit.
- *
- * Detail pages need none of this: they have no transition curtain, so a plain
- * click opens the editor.
- */
-const searchInput = z.object({ query: z.string() });
-
-export async function editListCell(
-  page: Page,
-  trigger: Locator,
-  value: string,
-) {
-  await expect(async () => {
-    await trigger.click();
-    const input = cellEditorInput(page);
-    await expect(input).toBeVisible({ timeout: 2_000 });
-    await expect(input).toBeEnabled({ timeout: 2_000 });
-    // Bound actions too: if a table refresh detaches the editor after the
-    // assertions, Playwright's default action timeout would consume the whole
-    // outer retry budget and prevent the promised reopen attempt.
-    await input.fill(value, { timeout: 2_000 });
-    await input.press("Enter", { timeout: 2_000 });
-    await expect(input).toHaveCount(0, { timeout: 10_000 });
-  }).toPass({ timeout: 30_000 });
-}
-
-/**
  * Open the global command palette via the header "Search" trigger and return
  * its dialog.
  *
@@ -691,84 +576,6 @@ export async function createProduct(
   await expect(
     page.getByRole("heading", { name: "Identity", exact: true }),
   ).toBeVisible();
-}
-
-/** The two `inspectFeed` fields a mutation leaves a trace in. */
-const calendarFeedTrace = z.object({
-  snapshot: z.object({ revision: z.number() }).nullable(),
-  dirty: z.object({ reason: z.string() }).nullable(),
-});
-/** Reads calendar.inspectFeed through the browser operation transport. */
-type CalendarFeedInspector = () => Promise<object | null>;
-
-/**
- * The feed revision once nothing is pending, to pass as `before` to
- * {@link expectCalendarFeedDirtied}. Waiting for the pending mark to clear
- * matters on a fresh durable object: its constructor marks `initialize`, and
- * that first publish must not be mistaken for the mutation under test.
- */
-export async function settledCalendarFeedRevision(
-  inspect: CalendarFeedInspector,
-): Promise<number> {
-  let revision = 0;
-  await expect
-    .poll(
-      async () => {
-        const parsed = calendarFeedTrace.safeParse(await inspect());
-        if (!parsed.success) return "unreadable";
-        revision = parsed.data.snapshot?.revision ?? 0;
-        return parsed.data.dirty
-          ? `pending: ${parsed.data.dirty.reason}`
-          : "settled";
-      },
-      { message: "calendar feed never settled before the test began" },
-    )
-    .toBe("settled");
-  return revision;
-}
-
-/**
- * A mutation marks the feed dirty with `reason`, and the durable object's
- * alarm republishes about two seconds later, which clears that mark. Polling
- * for the mark alone raced the alarm on a slow runner (2026-09-21: the poll
- * began after two more requests and only ever saw `dirty: null`), so accept
- * either state: the pending mark, or a snapshot revision past `before` — the
- * trace the refresh leaves behind. CI runs one worker, so with a settled
- * `before` a revision bump is this test's own mutation; locally a parallel
- * spec can bump it too, which can only make the check pass early, never fail.
- */
-export async function expectCalendarFeedDirtied(
-  inspect: CalendarFeedInspector,
-  reason: string,
-  before: number,
-) {
-  await expect
-    .poll(async () => {
-      const parsed = calendarFeedTrace.safeParse(await inspect());
-      if (!parsed.success) return "unreadable";
-      const { dirty, snapshot } = parsed.data;
-      if (dirty?.reason === reason) return "dirty";
-      if ((snapshot?.revision ?? 0) > before) return "published";
-      return dirty ? `dirty: ${dirty.reason}` : "clean";
-    })
-    .toMatch(/^(dirty|published)$/);
-}
-
-/**
- * Dismisses every open popover. A filter editor opened from the Filters
- * menu sits inside the menu's popover, so one Escape can leave the menu open.
- * Focus leaves first: Escape on a focused clearable picker clears its value.
- */
-export async function closePopovers(page: Page) {
-  const popovers = page.locator('[data-slot="popover-content"]');
-  await expect(async () => {
-    await page.evaluate(() => {
-      const focused = document.activeElement;
-      if (focused instanceof HTMLElement) focused.blur();
-    });
-    if ((await popovers.count()) > 0) await page.keyboard.press("Escape");
-    await expect(popovers).toHaveCount(0, { timeout: 500 });
-  }).toPass({ timeout: 5000 });
 }
 
 /** Opens a record's whole-record editor from the header Edit command. */

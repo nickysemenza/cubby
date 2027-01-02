@@ -12,29 +12,15 @@ import { createLogger } from "~/server/observability/log";
 
 const log = createLogger("photo-import");
 
-interface PhotoImportStagePorts {
-  findReusable: typeof findReusableImagesBySha256;
-  initiateUpload: typeof initiateImageUploadWithoutEntity;
-  /** Defaults to the real resolver; existing test doubles need not supply it. */
-  resolveRunId?: typeof resolveOrThrow;
-}
-
-const productionPorts: PhotoImportStagePorts = {
-  findReusable: findReusableImagesBySha256,
-  initiateUpload: initiateImageUploadWithoutEntity,
-  resolveRunId: resolveOrThrow,
-};
-
 /** Staging is deliberately not transactional: every successful presign remains reusable. */
 export async function stagePhotoImport(
   db: Database,
   input: PhotoImportStageInput,
-  ports: PhotoImportStagePorts = productionPorts,
 ): Promise<PhotoImportStageOutput> {
   const runId = input.runId
-    ? await (ports.resolveRunId ?? resolveOrThrow)(db, "run", input.runId)
+    ? await resolveOrThrow(db, "run", input.runId)
     : undefined;
-  const exact = await ports.findReusable(
+  const exact = await findReusableImagesBySha256(
     db,
     input.items
       .filter((item) => item.allowExactReuse)
@@ -53,7 +39,7 @@ export async function stagePhotoImport(
       continue;
     }
     try {
-      const staged = await ports.initiateUpload(db, {
+      const staged = await initiateImageUploadWithoutEntity(db, {
         filename: item.filename,
         contentType: item.contentType,
         size: item.size,

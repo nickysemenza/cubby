@@ -108,70 +108,48 @@ export function WorkRoutePage() {
               aria-label="Work views"
               className="mb-3 flex flex-wrap gap-1 border-b border-hairline-soft pt-2 pb-2"
             >
-              <Link
-                to="/work"
-                search={(previous) => ({
-                  ...previous,
-                  tab: undefined,
-                  piRecord: undefined,
-                  piRun: undefined,
-                })}
-                aria-current={isQueueTab ? "page" : undefined}
-                className={buttonVariants({
-                  variant: isQueueTab ? "secondary" : "ghost",
-                  size: "sm",
-                })}
-              >
-                Tasks and decisions
-              </Link>
-              <Link
-                to="/work"
-                search={(previous) => ({
-                  ...previous,
-                  tab: "records",
-                  piRecord: undefined,
-                  piRun: undefined,
-                })}
-                aria-current={isRecordsTab ? "page" : undefined}
-                className={buttonVariants({
-                  variant: isRecordsTab ? "secondary" : "ghost",
-                  size: "sm",
-                })}
-              >
-                All records
-              </Link>
-              <Link
-                to="/work"
-                search={(previous) => ({
-                  ...previous,
-                  tab: "checklists",
-                  piRecord: undefined,
-                  piRun: undefined,
-                })}
-                aria-current={isChecklistsTab ? "page" : undefined}
-                className={buttonVariants({
-                  variant: isChecklistsTab ? "secondary" : "ghost",
-                  size: "sm",
-                })}
-              >
-                Checklists
-              </Link>
-              <Link
-                to="/work"
-                search={(previous) => ({
-                  ...previous,
-                  tab: "receipts",
-                  piRecord: undefined,
-                  piRun: undefined,
-                })}
-                aria-current={isReceiptsTab ? "page" : undefined}
-                className={buttonVariants({
-                  variant: isReceiptsTab ? "secondary" : "ghost",
-                  size: "sm",
-                })}
-              >
-                Receipts
-              </Link>
+              {(
+                [
+                  {
+                    tab: undefined,
+                    label: "Tasks and decisions",
+                    active: isQueueTab,
+                  },
+                  {
+                    tab: "records",
+                    label: "All records",
+                    active: isRecordsTab,
+                  },
+                  {
+                    tab: "checklists",
+                    label: "Checklists",
+                    active: isChecklistsTab,
+                  },
+                  {
+                    tab: "receipts",
+                    label: "Receipts",
+                    active: isReceiptsTab,
+                  },
+                ] as const
+              ).map(({ tab, label, active }) => (
+                <Link
+                  key={label}
+                  to="/work"
+                  search={(previous) => ({
+                    ...previous,
+                    tab,
+                    piRecord: undefined,
+                    piRun: undefined,
+                  })}
+                  aria-current={active ? "page" : undefined}
+                  className={buttonVariants({
+                    variant: active ? "secondary" : "ghost",
+                    size: "sm",
+                  })}
+                >
+                  {label}
+                </Link>
+              ))}
             </nav>
           )}
           {piRecord || piRun ? (

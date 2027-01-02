@@ -85,13 +85,6 @@ import {
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { jsonSnapshot, sha256CanonicalJson } from "~/server/lib/canonical-json";
 
-/**
- * Bookkeeping recorded on `PhotoRunImage.commitReceipt` for an attached (or skipped)
- * target. `groupKey` is the replay key: a target is only a legitimate replay
- * of THIS call when its commitReceipt was written by the same group, not merely
- * "already completed" (which could be a different, unrelated commit against
- * the same run).
- */
 type RunScope = Awaited<ReturnType<typeof loadRunScopeByShortcode>>;
 
 type LockedTarget = Pick<
@@ -422,6 +415,7 @@ async function resolveProduct(
   vetoedProductIds: readonly ProductId[],
 ): Promise<{
   id: string;
+  productId: ProductId;
   fieldSuggestions?: CommitPhotoGroupOutput["fieldSuggestions"];
 }> {
   if (input.product.kind === "existing") {
@@ -505,9 +499,13 @@ async function resolveProduct(
           }),
       );
       await appendDecisions(txDb, actor, decisions);
-      return { id: input.product.existingId, fieldSuggestions: suggestions };
+      return {
+        id: input.product.existingId,
+        productId: id,
+        fieldSuggestions: suggestions,
+      };
     }
-    return { id: input.product.existingId };
+    return { id: input.product.existingId, productId: id };
   }
   const {
     brandCreate: _brandCreate,
@@ -531,7 +529,7 @@ async function resolveProduct(
     { kind: "photo", vetoedProductIds },
     actor,
   );
-  return { id: created.shortcode };
+  return { id: created.shortcode, productId: created.id };
 }
 
 /** The Products' live stock, named for the reviewer; `lock` holds it for a commit. */
@@ -927,8 +925,8 @@ async function doCommit(
       `Photo-inventory run ${scope.public.shortcode} is not open for review (status: ${runStatus})`,
     );
   }
-  const reviewScopeSchema = z.object({
-    candidateScopeImageIds: z.array(z.string()).optional(),
+  const reviewScopeSchema = photoGroupReview.pick({
+    candidateScopeImageIds: true,
   });
   const extractScopeCodes = (review: unknown): string[] => {
     const parsed = reviewScopeSchema.safeParse(review);
@@ -1014,11 +1012,7 @@ async function doCommit(
     );
     productShortcodeStr = resolved.id;
     fieldSuggestions = resolved.fieldSuggestions;
-    const productId = await resolveOrThrow(
-      txDb,
-      "product",
-      productShortcodeStr,
-    );
+    const productId = resolved.productId;
     await assertPhotoSizeAgrees(
       txDb,
       productId,

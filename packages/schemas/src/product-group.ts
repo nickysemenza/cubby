@@ -61,12 +61,20 @@ export function differingGroupFactKeys(
   return differing;
 }
 
+function isSizeOnlyDiff(
+  differingKeys: readonly ProductGroupFactKey[],
+): boolean {
+  return (
+    differingKeys.length > 0 &&
+    differingKeys.every((key) => SIZE_ONLY_FACT_KEYS.has(key))
+  );
+}
+
 /** `"sizes"` when only amount/count/size differ; `"versions"` otherwise. */
 export function productGroupFoldKind(
   membersFacts: readonly ProductGroupFacts[],
 ): "sizes" | "versions" {
-  const keys = differingGroupFactKeys(membersFacts);
-  return keys.length > 0 && keys.every((key) => SIZE_ONLY_FACT_KEYS.has(key))
+  return isSizeOnlyDiff(differingGroupFactKeys(membersFacts))
     ? "sizes"
     : "versions";
 }
@@ -74,10 +82,7 @@ export function productGroupFoldKind(
 export function productGroupTitle(
   differingKeys: readonly ProductGroupFactKey[],
 ): "Sizes" | "Versions" {
-  return differingKeys.length > 0 &&
-    differingKeys.every((key) => SIZE_ONLY_FACT_KEYS.has(key))
-    ? "Sizes"
-    : "Versions";
+  return isSizeOnlyDiff(differingKeys) ? "Sizes" : "Versions";
 }
 
 /** Short human label of what distinguishes one member within its group (e.g. "16 oz", "Blue"). */

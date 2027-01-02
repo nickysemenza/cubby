@@ -78,6 +78,10 @@ public struct LocalCatalogStorageStats: Equatable, Sendable {
 public actor LocalCatalogStore {
     public static let currentSchemaVersion = 1
 
+    public enum Failure: Error, Equatable, Sendable {
+        case closed
+    }
+
     private enum MetaKey {
         static let cursor = "cursor"
         static let serverRevision = "server_revision"
@@ -93,6 +97,7 @@ public actor LocalCatalogStore {
 
     private nonisolated let dbWriter: any DatabaseWriter
     private nonisolated let readyFlag: Mutex<Bool>
+    private nonisolated let closedFlag = Mutex(false)
 
     private init(
         scope: LocalCatalogScope,
@@ -109,6 +114,11 @@ public actor LocalCatalogStore {
     /// True once initial bootstrap has completed (`bootstrapped_at` recorded) for this scope.
     public nonisolated var isReady: Bool {
         readyFlag.withLock { $0 }
+    }
+
+    /// True after `clear(removeFiles: true)` has closed the underlying database writer.
+    public nonisolated var isClosed: Bool {
+        closedFlag.withLock { $0 }
     }
 
     /// Opens (or creates) the persisted WAL database for `scope` under Application Support,
@@ -206,6 +216,7 @@ public actor LocalCatalogStore {
     ///   `output.hasMore == false`.
     @discardableResult
     public func applyDelta(_ output: CatalogDeltaOutput) throws -> LocalCatalogDeltaResult {
+        guard !isClosed else { throw Failure.closed }
         let nowEpoch = Date.now.timeIntervalSince1970
         let scope = self.scope
 
@@ -361,7 +372,7 @@ public actor LocalCatalogStore {
 
             try Self.setMeta(MetaKey.hostKey, value: scope.hostKey, in: db)
             try Self.setMeta(MetaKey.memberKey, value: scope.memberKey, in: db)
-            try Self.setMeta(MetaKey.schemaVersion, value: String(output.schemaVersion), in: db)
+            try Self.setMeta(MetaKey.schemaVersion, value: String(scope.schemaVersion), in: db)
             try Self.setMeta(MetaKey.serverRevision, value: output.serverRevision, in: db)
             try Self.setMeta(MetaKey.lastSyncedAt, value: String(nowEpoch), in: db)
 
@@ -394,12 +405,14 @@ public actor LocalCatalogStore {
     /// credential-to-account scope transition, or explicit reset). When `removeFiles` is `true`,
     /// also closes the underlying database pool and removes the SQLite file and WAL/SHM sidecars.
     public func clear(removeFiles: Bool = false) throws {
+        guard !isClosed else { return }
         let scope = self.scope
         try dbWriter.write { db in
             try Self.wipeContents(in: db, scope: scope)
         }
         readyFlag.withLock { $0 = false }
         if removeFiles, let fileURL {
+            closedFlag.withLock { $0 = true }
             try? dbWriter.close()
             Self.removeDatabaseFiles(at: fileURL)
         }
@@ -408,6 +421,7 @@ public actor LocalCatalogStore {
     /// Runs a WAL checkpoint to flush pending frames back into the main SQLite file (useful for
     /// deterministic disk-size measurements and clean teardown).
     public func checkpoint() throws {
+        guard !isClosed else { throw Failure.closed }
         _ = try dbWriter.writeWithoutTransaction { db in
             try db.checkpoint(.truncate)
         }
@@ -415,6 +429,7 @@ public actor LocalCatalogStore {
 
     /// Returns the persisted `catalog_meta` snapshot.
     public func metadata() throws -> LocalCatalogMetadata {
+        guard !isClosed else { throw Failure.closed }
         let scope = self.scope
         return try dbWriter.read { db in
             let meta = try Self.readMetaDictionary(in: db)
@@ -434,14 +449,16 @@ public actor LocalCatalogStore {
 
     /// Current row count in `catalog_item`.
     public func itemCount() throws -> Int {
-        try dbWriter.read { db in
+        guard !isClosed else { throw Failure.closed }
+        return try dbWriter.read { db in
             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM catalog_item") ?? 0
         }
     }
 
     /// Fetches a single item by `entity_id` (primarily for tests and diagnostics).
     public func item(entityId: String) throws -> LocalCatalogItem? {
-        try dbWriter.read { db in
+        guard !isClosed else { throw Failure.closed }
+        return try dbWriter.read { db in
             guard
                 let row = try Row.fetchOne(
                     db,
@@ -455,6 +472,7 @@ public actor LocalCatalogStore {
 
     /// Returns on-disk storage footprint (main file + WAL/SHM sidecars) and row count.
     public func storageStats() throws -> LocalCatalogStorageStats {
+        guard !isClosed else { throw Failure.closed }
         let bytes = Self.bytesOnDisk(for: fileURL)
         return try dbWriter.read { db in
             let count = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM catalog_item") ?? 0
@@ -482,6 +500,7 @@ public actor LocalCatalogStore {
         scope entityScope: CatalogSyncEntity? = nil,
         limit: Int = 40
     ) throws -> [LocalCatalogSearchHit] {
+        guard !isClosed else { throw Failure.closed }
         let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, limit > 0 else { return [] }
 
@@ -707,10 +726,14 @@ public actor LocalCatalogStore {
                facts_json, revision
         """
 
-    private nonisolated static let exactAliasUnscopedSearchSQL = """
-        SELECT i.entity_id, i.entity_kind, i.shortcode, i.title, i.subtitle,
+    private nonisolated static let aliasedItemSelectColumns = """
+        i.entity_id, i.entity_kind, i.shortcode, i.title, i.subtitle,
                i.type_hint, i.aliases_json, i.keywords_json, i.notes_preview,
                i.emoji, i.cover_image_key, i.facts_json, i.revision
+        """
+
+    private nonisolated static let exactAliasUnscopedSearchSQL = """
+        SELECT \(aliasedItemSelectColumns)
         FROM catalog_exact_alias a
         JOIN catalog_item i ON i.entity_id = a.entity_id
         WHERE a.normalized_term = ?
@@ -718,9 +741,7 @@ public actor LocalCatalogStore {
         """
 
     private nonisolated static let exactAliasScopedSearchSQL = """
-        SELECT i.entity_id, i.entity_kind, i.shortcode, i.title, i.subtitle,
-               i.type_hint, i.aliases_json, i.keywords_json, i.notes_preview,
-               i.emoji, i.cover_image_key, i.facts_json, i.revision
+        SELECT \(aliasedItemSelectColumns)
         FROM catalog_exact_alias a
         JOIN catalog_item i ON i.entity_id = a.entity_id
         WHERE a.normalized_term = ? AND i.entity_kind = ?
@@ -728,9 +749,7 @@ public actor LocalCatalogStore {
         """
 
     private nonisolated static let ftsUnscopedSearchSQL = """
-        SELECT i.entity_id, i.entity_kind, i.shortcode, i.title, i.subtitle,
-               i.type_hint, i.aliases_json, i.keywords_json, i.notes_preview,
-               i.emoji, i.cover_image_key, i.facts_json, i.revision,
+        SELECT \(aliasedItemSelectColumns),
                bm25(catalog_fts, 10.0, 6.0, 5.0, 3.0, 2.0, 2.0, 1.0) AS rank
         FROM catalog_fts
         JOIN catalog_item i ON i.rowid = catalog_fts.rowid
@@ -740,9 +759,7 @@ public actor LocalCatalogStore {
         """
 
     private nonisolated static let ftsScopedSearchSQL = """
-        SELECT i.entity_id, i.entity_kind, i.shortcode, i.title, i.subtitle,
-               i.type_hint, i.aliases_json, i.keywords_json, i.notes_preview,
-               i.emoji, i.cover_image_key, i.facts_json, i.revision,
+        SELECT \(aliasedItemSelectColumns),
                bm25(catalog_fts, 10.0, 6.0, 5.0, 3.0, 2.0, 2.0, 1.0) AS rank
         FROM catalog_fts
         JOIN catalog_item i ON i.rowid = catalog_fts.rowid

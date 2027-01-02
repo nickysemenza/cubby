@@ -13,7 +13,7 @@ import {
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -209,17 +209,14 @@ export function OutingLineup({
   defaultMemberId,
 }: MemberEditorProps) {
   const [setDraft, setSetDraft] = useState<SetDraft | null>(null);
+  const setDraftRef = useRef<SetDraft | null>(null);
+  setDraftRef.current = setDraft;
   const [artistPickerValue, setArtistPickerValue] =
     useState<ComboboxItem<ArtistShortcode> | null>(null);
   const [ratingSetId, setRatingSetId] = useState<string | null>(null);
 
   const upsertSet = useMutation({
     ...outing.upsertSet.mutationOptions(),
-    onSuccess: () => {
-      toast.success(setDraft?.id ? "Set updated" : "Set added");
-      setSetDraft(null);
-      setArtistPickerValue(null);
-    },
     onError: (error) => {
       showErrorToast(error);
     },
@@ -243,31 +240,44 @@ export function OutingLineup({
   };
 
   const submitSet = () => {
-    if (!setDraft) return;
+    const submitted = setDraft;
+    if (!submitted) return;
     if (
-      setDraft.artists.length === 0 &&
-      setDraft.placeholderLabel.trim().length === 0
+      submitted.artists.length === 0 &&
+      submitted.placeholderLabel.trim().length === 0
     ) {
       toast.error("Add at least one artist or a placeholder label");
       return;
     }
-    upsertSet.mutate({
-      outingId: outingRecord.id,
-      set: {
-        ...(setDraft.id ? { id: setDraft.id } : {}),
-        date: setDraft.date,
-        sortOrder: setDraft.sortOrder,
-        setType: setDraft.setType,
-        stage: setDraft.stage.trim() || null,
-        placeOverrideId: setDraft.placeOverride?.id ?? null,
-        placeholderLabel: setDraft.placeholderLabel.trim() || null,
-        publicSlug: setDraft.publicSlug.trim() || null,
-        artists: setDraft.artists.map((artist, position) => ({
-          artistId: artist.id,
-          position,
-        })),
+    const isEdit = Boolean(submitted.id);
+    upsertSet.mutate(
+      {
+        outingId: outingRecord.id,
+        set: {
+          ...(submitted.id ? { id: submitted.id } : {}),
+          date: submitted.date,
+          sortOrder: submitted.sortOrder,
+          setType: submitted.setType,
+          stage: submitted.stage.trim() || null,
+          placeOverrideId: submitted.placeOverride?.id ?? null,
+          placeholderLabel: submitted.placeholderLabel.trim() || null,
+          publicSlug: submitted.publicSlug.trim() || null,
+          artists: submitted.artists.map((artist, position) => ({
+            artistId: artist.id,
+            position,
+          })),
+        },
       },
-    });
+      {
+        onSuccess: () => {
+          toast.success(isEdit ? "Set updated" : "Set added");
+          if (setDraftRef.current === submitted) {
+            setSetDraft(null);
+            setArtistPickerValue(null);
+          }
+        },
+      },
+    );
   };
 
   return (

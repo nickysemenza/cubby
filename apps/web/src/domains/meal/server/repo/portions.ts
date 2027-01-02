@@ -675,11 +675,7 @@ export const saveMealRecipePreparationTx = async (
       });
   }
   const nextCookNote =
-    input.cookNote === undefined
-      ? occurrence.cookNote
-      : input.cookNote === null || input.cookNote.length === 0
-        ? null
-        : input.cookNote;
+    input.cookNote === undefined ? occurrence.cookNote : input.cookNote || null;
   const nextClosedAt =
     input.closed === undefined
       ? occurrence.closedAt
@@ -1095,14 +1091,16 @@ export const getMealPreparations = async (
         liveDecisionTotals: needsLiveDecisionTotals(row),
         yieldBasis,
         recipeYield: row.recipeYield,
-        recipeServings: resolveRecipeServingValue({
-          servings: row.recipeServings,
-          yield: row.recipeYield,
-        }),
-        recipeServingsUpper: resolveRecipeServingBounds({
-          servings: row.recipeServings,
-          yield: row.recipeYield,
-        })?.upper,
+        ...(() => {
+          const { servings, servingsUpper } = portionServings({
+            servings: row.recipeServings,
+            yield: row.recipeYield,
+          });
+          return {
+            recipeServings: servings,
+            recipeServingsUpper: servingsUpper,
+          };
+        })(),
         totals: effectiveBatchTotalsFor(row),
         portions: [],
       };

@@ -41,7 +41,7 @@ async function queryShortcodeSlice(
   const table = SHORTCODE_TABLE[entity];
   if (!table) return { shortcodes: [], totalCount: 0 };
   const predicate = where ? sql`WHERE ${where}` : sql``;
-  if (take <= 0) {
+  const readTotal = async () => {
     const countRows = await getDb(db).execute<{ total: number }>(sql`
       SELECT count(*)::int AS total
       FROM ${table}
@@ -51,7 +51,8 @@ async function queryShortcodeSlice(
       shortcodes: [],
       totalCount: Number(countRows.rows[0]?.total ?? 0),
     };
-  }
+  };
+  if (take <= 0) return readTotal();
   const rows = await getDb(db).execute<{ shortcode: string; total: number }>(
     sql`
       SELECT ${table.shortcode} AS shortcode, count(*) OVER ()::int AS total
@@ -68,15 +69,7 @@ async function queryShortcodeSlice(
     };
   }
   if (offset === 0) return { shortcodes: [], totalCount: 0 };
-  const countRows = await getDb(db).execute<{ total: number }>(sql`
-    SELECT count(*)::int AS total
-    FROM ${table}
-    ${predicate}
-  `);
-  return {
-    shortcodes: [],
-    totalCount: Number(countRows.rows[0]?.total ?? 0),
-  };
+  return readTotal();
 }
 
 async function buildShortcodeTitleMatch(
@@ -124,25 +117,4 @@ export async function findMemberVisibleSlice(
     options.offset,
     options.take,
   );
-}
-
-/**
- * Fallback shortcode + title match for the 7 non-searchable entities that have
- * no native text filter in their manifest (`run`, `imageJob`, `wishlistItem`,
- * `place`, `outing`, `inventorySet`, `price`). Returns only matched shortcodes
- * so row projection still goes through `listOperations(entity).listFields`.
- */
-export async function findFallbackShortcodesSlice(
-  db: Database,
-  entity: ListEntity,
-  query: string,
-  offset: number,
-  take: number,
-  memberPartyId: LedgerPartyId | null = null,
-): Promise<{ shortcodes: string[]; totalCount: number }> {
-  return findMemberVisibleSlice(db, entity, memberPartyId, {
-    query,
-    offset,
-    take,
-  });
 }

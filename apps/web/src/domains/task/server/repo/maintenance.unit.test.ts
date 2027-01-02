@@ -3,10 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { resolveMaintenanceScope } from "~/domains/task/maintenance-scope";
 import { maintenanceHistory } from "~/domains/task/server/repo/maintenance";
-import {
-  resolveCreatedCompletedOn,
-  resolveUpdatedCompletedOn,
-} from "~/domains/task/server/rules";
+import { resolveUpdatedCompletedOn } from "~/domains/task/server/rules";
 
 describe("maintenance scope and membership", () => {
   it("preserves legacy name-based default until live membership coverage is confirmed", () => {
@@ -29,15 +26,17 @@ describe("maintenance scope and membership", () => {
 
 describe("task completion date and reopening", () => {
   it("uses explicit completion dates on create and auto-stamps today only when omitted", () => {
-    expect(resolveCreatedCompletedOn("done", "2026-03-10", "2026-04-01")).toBe(
-      "2026-03-10",
-    );
-    expect(resolveCreatedCompletedOn("done", null, "2026-04-01")).toBeNull();
-    expect(resolveCreatedCompletedOn("done", undefined, "2026-04-01")).toBe(
-      "2026-04-01",
-    );
     expect(
-      resolveCreatedCompletedOn("not_started", undefined, "2026-04-01"),
+      resolveUpdatedCompletedOn("done", "2026-03-10", null, "2026-04-01"),
+    ).toBe("2026-03-10");
+    expect(
+      resolveUpdatedCompletedOn("done", null, null, "2026-04-01"),
+    ).toBeNull();
+    expect(
+      resolveUpdatedCompletedOn("done", undefined, null, "2026-04-01"),
+    ).toBe("2026-04-01");
+    expect(
+      resolveUpdatedCompletedOn("not_started", undefined, null, "2026-04-01"),
     ).toBeUndefined();
   });
 

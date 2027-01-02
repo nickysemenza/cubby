@@ -20,7 +20,9 @@ export function merchantTextNamesVendor(
   txRawDescription: string | null | undefined,
   names: readonly (string | null | undefined)[],
 ): boolean {
-  const merchant = statementMerchantKey(txMerchant ?? txRawDescription ?? "");
+  const merchant =
+    statementMerchantKey(txMerchant ?? "") ||
+    statementMerchantKey(txRawDescription ?? "");
   if (!merchant) return false;
   const paddedMerchant = ` ${merchantNameTokens(merchant)} `;
   return names.some((raw) => {

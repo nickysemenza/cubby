@@ -4,6 +4,7 @@ import type {
   ProductCategoryShortcode,
 } from "@cubby/schemas/identifiers";
 import type { LocationTreeNode } from "@cubby/schemas/location";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
@@ -20,6 +21,7 @@ import {
   formatCurrency,
   formatDecimal,
 } from "~/lib/number-format";
+import { tryFormatAmount } from "~/lib/quantity-presentation-core";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import { heatBucket } from "~/ui/data-ink/heat-scale";
 import { formatCompactMatrixCurrency } from "~/ui/data-ink/matrix/matrix-export";
@@ -200,7 +202,7 @@ function LocationCategorySliceTable({
           {totalCount != null && rows
             ? totalCount > rows.length
               ? `Showing ${rows.length} of ${formatCount(totalCount)} stock entries.`
-              : `${formatCount(totalCount)} stock ${totalCount === 1 ? "entry" : "entries"}`
+              : countLabel(totalCount, "stock entry", { formatted: true })
             : "Loading stock entries…"}
         </Description>
         {!isUncategorized && (
@@ -252,7 +254,7 @@ function LocationCategorySliceTable({
             ),
             col.number("Qty", (row) => {
               const amount = fieldValueOf(row.fields.amount);
-              return amount ? `${amount.value} ${amount.unit}` : "—";
+              return amount ? tryFormatAmount(amount) : "—";
             }),
             col.number("Value", (row) => {
               const val = fieldValueOf(row.fields.valuation);

@@ -16,13 +16,28 @@ export async function getMaintenanceHistory(
   filters: z.infer<typeof taskFiltersSchema>,
 ): Promise<z.infer<typeof maintenanceHistoryOut>> {
   const resolved = resolveMaintenanceScope(filters);
+  const explicitProjectIds = (
+    filters.projectId
+      ? Array.isArray(filters.projectId)
+        ? filters.projectId
+        : [filters.projectId]
+      : []
+  ).flatMap((item) => {
+    const parsed = projectShortcode.safeParse(item);
+    return parsed.success ? [parsed.data] : [];
+  });
   const projects = (
     await listAll((pagination) =>
       projectScaffold.read(db, {
         filters:
           resolved.mode === "explicit-projects"
             ? { ids: resolved.explicitProjectIds }
-            : { search: resolved.projectSearch },
+            : {
+                search: resolved.projectSearch,
+                ...(explicitProjectIds.length > 0
+                  ? { ids: explicitProjectIds }
+                  : {}),
+              },
         sorts: [{ orderBy: "name", direction: "asc" }],
         pagination,
       }),

@@ -2,11 +2,72 @@ import type { AuditLogListOut } from "@cubby/schemas/audit";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import { fieldAuthorityActionInput } from "@cubby/schemas/field-authority";
 import { useMutation } from "@tanstack/react-query";
+import type { z } from "zod";
 
 import { fieldAuthority } from "~/integrations/tanstack-query/generated/domains/fieldAuthority.gen";
 import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import { Button } from "~/ui/primitives/button";
 import { ActionFailureNotice } from "~/ui/primitives/error-display";
+
+function CubbyFieldActionRow({
+  entity,
+  entityId,
+  suggestionId,
+  fieldKey,
+  label,
+  icon,
+}: {
+  entity: z.infer<typeof fieldAuthorityActionInput>["entity"];
+  entityId: string;
+  suggestionId: string;
+  fieldKey: string;
+  label: string;
+  icon: Parameters<typeof AttributeIcon>[0]["name"];
+}) {
+  const write = useMutation(fieldAuthority.apply.mutationOptions());
+  return (
+    <div className="grid gap-1">
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span className="inline-flex items-center gap-1">
+          <AttributeIcon name={icon} />
+          {label}
+        </span>
+        {(["keep", "clear"] as const).map((action) => (
+          <Button
+            key={action}
+            size="xs"
+            variant="ghost"
+            disabled={write.isPending || write.isSuccess}
+            onClick={() =>
+              write.mutate({
+                entity,
+                id: entityId,
+                field: fieldKey,
+                action,
+                suggestionId,
+              })
+            }
+          >
+            {action === "keep" ? "Keep" : "Undo"}
+          </Button>
+        ))}
+        <output className="text-xs">
+          {write.isSuccess
+            ? write.variables.action === "clear"
+              ? `${label}: Change undone.`
+              : `${label}: Value kept.`
+            : null}
+        </output>
+      </div>
+      {write.error ? (
+        <ActionFailureNotice
+          title={`Couldn't apply ${label.toLowerCase()} change`}
+          error={write.error}
+        />
+      ) : null}
+    </div>
+  );
+}
 
 /** Audited Cubby values are confirmed or vetoed through the assignment policy. */
 export function CubbyFieldActions({
@@ -14,7 +75,6 @@ export function CubbyFieldActions({
 }: {
   entry: AuditLogListOut["entries"][number];
 }) {
-  const write = useMutation(fieldAuthority.apply.mutationOptions());
   const entity = fieldAuthorityActionInput.shape.entity.safeParse(
     entry.entityKind,
   );
@@ -46,48 +106,16 @@ export function CubbyFieldActions({
   return (
     <div className="grid gap-1 border-b border-border py-1">
       {fields.map((field) => (
-        <div
+        <CubbyFieldActionRow
           key={field.key}
-          className="flex flex-wrap items-center gap-2 text-xs"
-        >
-          <span className="inline-flex items-center gap-1">
-            <AttributeIcon name={field.icon} />
-            {field.label}
-          </span>
-          {(["keep", "clear"] as const).map((action) => (
-            <Button
-              key={action}
-              size="xs"
-              variant="ghost"
-              disabled={write.isPending || write.isSuccess}
-              onClick={() =>
-                write.mutate({
-                  entity: entity.data,
-                  id: entry.entityId!,
-                  field: field.key,
-                  action,
-                  suggestionId: entry.entryKey,
-                })
-              }
-            >
-              {action === "keep" ? "Keep" : "Undo"}
-            </Button>
-          ))}
-        </div>
-      ))}
-      <output className="text-xs">
-        {write.isSuccess
-          ? write.variables.action === "clear"
-            ? "Change undone."
-            : "Value kept."
-          : null}
-      </output>
-      {write.error ? (
-        <ActionFailureNotice
-          title="Couldn't apply change"
-          error={write.error}
+          entity={entity.data}
+          entityId={entry.entityId!}
+          suggestionId={entry.entryKey}
+          fieldKey={field.key}
+          label={field.label}
+          icon={field.icon}
         />
-      ) : null}
+      ))}
     </div>
   );
 }

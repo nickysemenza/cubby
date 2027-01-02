@@ -1,8 +1,6 @@
 /**
- * `project.portfolioAnalytics` — the chart aggregates that used to ride
- * along in `project.dashboard`'s full task/expense arrays (client-side
- * reduced by projects-dashboard.tsx), now computed server-side and loaded
- * only when the Charts/Analytics tab is selected. Scoped by the same
+ * `project.portfolioAnalytics` — server-side chart aggregates loaded only when
+ * the Charts/Analytics tab is selected. Scoped by the same
  * `statusScope`/`kinds`/`locations`/`search`/`dateFrom`/`dateTo` filters as
  * `dashboardSummary` (`buildDashboardProjectWhere`, see `dashboard-shared.ts`).
  *
@@ -64,6 +62,7 @@ import {
   completionScopeIds,
   completionYearScoped,
 } from "./dashboard-shared";
+import { findScopeRootIds } from "./dashboard-summary";
 import { EMPTY_PROJECT_SUBTREE_ROLLUP } from "./helpers";
 import {
   collectDescendantIds,
@@ -123,22 +122,11 @@ export async function projectPortfolioAnalytics(
   // projects whose parent is not itself in scope — lets a caller total them
   // without re-deriving the hierarchy. The per-project rows stay subtree values,
   // which is what a per-project chart should plot.
-  const parentById = new Map(
-    subtreeLoad.allRows.map((row) => [row.id, row.parentProjectId]),
-  );
-  const inScope = new Set(ids);
+  const scopeRoots = findScopeRootIds(ids, subtreeLoad.allRows);
 
   const costVsEstimate = ids.map((id) => {
     const subtree = subtreeRollups.get(id) ?? EMPTY_PROJECT_SUBTREE_ROLLUP;
-    let parent = parentById.get(id);
-    let isScopeRoot = true;
-    while (parent) {
-      if (inScope.has(parent)) {
-        isScopeRoot = false;
-        break;
-      }
-      parent = parentById.get(parent);
-    }
+    const isScopeRoot = scopeRoots.has(id);
     const coverage = projectEstimateCoverage(subtreeLoad, id);
     const memberIds = [
       id,

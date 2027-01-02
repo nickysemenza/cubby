@@ -292,7 +292,11 @@ struct NativeHTTPTransportTests {
             do {
                 _ = try await client.send(operationID: "entity.list")
                 Issue.record("Expected interrupted body")
-            } catch {}
+            } catch is URLError {
+            } catch let apiError as CubbyAPIError where status != 200 && apiError.status == status {
+            } catch {
+                Issue.record("Expected transport or HTTP \(status) error for interrupted body, got \(error)")
+            }
             #expect(
                 observer.opener == "observer",
                 "Observer must receive headers before watchdog interruption for status \(status)")

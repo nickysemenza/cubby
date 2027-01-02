@@ -4,6 +4,7 @@ import {
   parseEntityId,
   parseShortcodeFor,
   runEntityId,
+  type EntityId,
 } from "@cubby/schemas/identifiers";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -545,35 +546,28 @@ export async function publishHistoryAcquisitionBatch(
     // batch: unrelated messages remain compact identity-only rows (emailId NULL,
     // no Email/Entity/QualitySnapshot bloat) while preserving discoveryRunId
     // membership, and uncertain/related messages link atomically to their Email.
+    const toMailboxMessageRow = (
+      item: (typeof pending)[number],
+      emailId: EntityId<"email"> | null,
+    ) => ({
+      ledgerPartyId: input.ledgerPartyId,
+      mailboxId: input.mailboxId,
+      messageId: item.messageId,
+      threadId: item.threadId,
+      internalDate: item.receivedAt,
+      senderAddress: item.sender,
+      subject: item.subject,
+      classification: item.classification,
+      classificationVersion: item.classificationVersion,
+      checksum: item.checksum,
+      emailId,
+      discoveryRunId: parsedRunId,
+    });
     await recordMailboxMessagesBatch(tx, [
-      ...unrelatedItems.map((item) => ({
-        ledgerPartyId: input.ledgerPartyId,
-        mailboxId: input.mailboxId,
-        messageId: item.messageId,
-        threadId: item.threadId,
-        internalDate: item.receivedAt,
-        senderAddress: item.sender,
-        subject: item.subject,
-        classification: item.classification,
-        classificationVersion: item.classificationVersion,
-        checksum: item.checksum,
-        emailId: null,
-        discoveryRunId: parsedRunId,
-      })),
-      ...prepared.map(({ item, emailId }) => ({
-        ledgerPartyId: input.ledgerPartyId,
-        mailboxId: input.mailboxId,
-        messageId: item.messageId,
-        threadId: item.threadId,
-        internalDate: item.receivedAt,
-        senderAddress: item.sender,
-        subject: item.subject,
-        classification: item.classification,
-        classificationVersion: item.classificationVersion,
-        checksum: item.checksum,
-        emailId,
-        discoveryRunId: parsedRunId,
-      })),
+      ...unrelatedItems.map((item) => toMailboxMessageRow(item, null)),
+      ...prepared.map(({ item, emailId }) =>
+        toMailboxMessageRow(item, emailId),
+      ),
     ]);
     await recordChange(tx, { kind: "source", categories: ["email"] });
     return {

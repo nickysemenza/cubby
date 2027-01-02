@@ -172,6 +172,31 @@ describe("extractVerifiedProviderIdentityKeys", () => {
       `positioned${KEY_SEP}csv${KEY_SEP}imp-1${KEY_SEP}4`,
     ]);
   });
+
+  it("ignores records whose trimmed source is blank", () => {
+    expect(
+      extractVerifiedProviderIdentityKeys([
+        {
+          source: "   ",
+          identityKind: "provider",
+          identityScope: "provider:monarch",
+          providerIdentity: "ext-blank",
+          providerTransactionId: "tx-blank",
+          physicalImportId: null,
+          physicalPosition: null,
+        },
+        {
+          source: "",
+          identityKind: "positioned",
+          identityScope: "collection:imp-1",
+          providerIdentity: null,
+          providerTransactionId: null,
+          physicalImportId: "imp-1",
+          physicalPosition: 2,
+        },
+      ]),
+    ).toEqual([]);
+  });
 });
 
 describe("planOrderSettlementSet", () => {
@@ -198,6 +223,66 @@ describe("planOrderSettlementSet", () => {
       reason: "missing_provider_identity",
     });
 
+    // Regression (P1 #3): 2 same-account equal-amount positioned records from
+    // separate imports carrying different raw `providerTransactionId` values
+    // MUST be rejected (NOT `proved`)!
+    const occPos1 = {
+      id: "occ-pos-1",
+      source: "csv" as const,
+      identityKind: "positioned" as const,
+      identityScope: "collection:import-a",
+      providerIdentity: null,
+      providerTransactionId: "raw-csv-tx-001",
+      physicalImportId: "import-a",
+      physicalPosition: 1,
+      providerStatus: "posted",
+    };
+    const occPos2 = {
+      id: "occ-pos-2",
+      source: "csv" as const,
+      identityKind: "positioned" as const,
+      identityScope: "collection:import-b",
+      providerIdentity: null,
+      providerTransactionId: "raw-csv-tx-002",
+      physicalImportId: "import-b",
+      physicalPosition: 1,
+      providerStatus: "posted",
+    };
+    const positionedWithRawProviderTxIds = planOrderSettlementSet(
+      baseInput({
+        candidates: [
+          bankLumpCharge(
+            "tx-1",
+            "pur-1",
+            25_000n,
+            {},
+            {
+              sourceOccurrences: [occPos1],
+              providerIdentityKeys: extractVerifiedProviderIdentityKeys([
+                occPos1,
+              ]),
+            },
+          ),
+          bankLumpCharge(
+            "tx-2",
+            "pur-2",
+            25_000n,
+            {},
+            {
+              sourceOccurrences: [occPos2],
+              providerIdentityKeys: extractVerifiedProviderIdentityKeys([
+                occPos2,
+              ]),
+            },
+          ),
+          bankLumpCharge("tx-3", "pur-3", 3_500n),
+        ],
+      }),
+    );
+    expect(positionedWithRawProviderTxIds).toMatchObject({
+      kind: "incomplete",
+      reason: "missing_provider_identity",
+    });
     // Incompatible provider namespaces on the same account cannot prove independence.
     const incompatibleNamespaces = planOrderSettlementSet(
       baseInput({
@@ -859,5 +944,36 @@ describe("planOrderSettlementSet", () => {
     ] as const) {
       expect(runPair(refA, refB).kind).toBe("proved");
     }
+  });
+
+  it("defaults omitted confirmsMerchant to false (fail-closed) while preserving explicit true", () => {
+    const outcome = planOrderSettlementSet({
+      order: {
+        accepted: true,
+        vendorId: VENDOR_ID,
+        purchaserId: PARTY_A,
+        orderTotalMinor: 28_500n,
+        remainingCapacityMinor: 28_500n,
+        payments: [leg(0, 25_000n), leg(1, 3_500n)],
+        existingAllocations: [],
+      },
+      candidates: [
+        charge("tx-omitted", 25_000n),
+        charge("tx-confirmed", 3_500n, { confirmsMerchant: true }),
+      ],
+    });
+    expect(outcome).toMatchObject({
+      kind: "proved",
+      legs: expect.arrayContaining([
+        expect.objectContaining({
+          transactionId: "tx-omitted",
+          confirmsMerchant: false,
+        }),
+        expect.objectContaining({
+          transactionId: "tx-confirmed",
+          confirmsMerchant: true,
+        }),
+      ]),
+    });
   });
 });

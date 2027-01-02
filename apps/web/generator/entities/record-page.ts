@@ -172,7 +172,6 @@ export const resolveRecordPage = (
     );
   };
 
-  // --- names -------------------------------------------------------------
   const byId = new Map<string, CompiledSection>();
   const genericIds = new Set<string>(GENERIC.map(({ id }) => id));
   for (const section of facts.sections) {

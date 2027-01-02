@@ -7,25 +7,16 @@ import Testing
 struct DiaryFoodDraftTests {
     @Test(arguments: ["g", "ml"])
     func usdaSnapshotKeepsItsSourceAcrossCopyAndEdit(unit: String) throws {
-        let unavailable = #"{"status":"unavailable","reason":"no_data"}"#
-        let snapshot = try JSONDecoder.cubby().decode(
-            MealNutritionFood.self,
-            from: Data(
-                """
-                {"sourceKind":"manual","id":"original-entry","name":"Example food","isEstimate":false,
-                 "meal":{"id":"MEL-0001","displayName":"Lunch","name":"Lunch","date":"2027-01-03","fields":{"mealType":"lunch"}},
-                 "grams":null,"weight":\(unavailable),"batchShare":\(unavailable),
-                 "totals":{"cost":\(unavailable),"nutrition":{},"macros":{
-                   "calories":\(unavailable),"protein":\(unavailable),"carbs":\(unavailable),
-                   "fat":\(unavailable),"partial":true}},
-                 "intakeState":"logged","intakeIntent":null,"intakeSource":"explicit","nextTransitionAt":null,
-                 "amount":{"value":100,"unit":"\(unit)"},"nutrients":{"kcal":80},
-                 "usda":{"food":{"fdcId":1234,"dataType":"branded_food","dataTypeLabel":"Branded",
-                   "description":"Example food"},"basis":{"value":100,"unit":"\(unit)"},
-                   "nutritionInfo":{"nutrientSummary":[],"nutrientsPer100":{}},"portionDescription":"Example named portion"},
-                 "nutritionProvenance":{"source":"usda","detail":null,"usda":{
-                   "fdcId":1234,"dataType":"branded_food","dataTypeLabel":"Branded","description":"Example food"}}}
-                """.utf8))
+        let snapshot = try NutritionFixtures.decodeFood(
+            id: "original-entry",
+            amountJSON: #"{"value":100,"unit":"\#(unit)"}"#,
+            extraFieldsJSON: """
+                "usda":{"food":{"fdcId":1234,"dataType":"branded_food","dataTypeLabel":"Branded",
+                  "description":"Example food"},"basis":{"value":100,"unit":"\(unit)"},
+                  "nutritionInfo":{"nutrientSummary":[],"nutrientsPer100":{}},"portionDescription":"Example named portion"},
+                "nutritionProvenance":{"source":"usda","detail":null,"usda":{
+                  "fdcId":1234,"dataType":"branded_food","dataTypeLabel":"Branded","description":"Example food"}}
+                """)
         let draft = try #require(DiaryLogDraft(food: snapshot, personID: "person-a"))
         let copy = try #require(draft.entries(for: [("person-b", (100, unit), 1)]).first)
         let edit = try #require(
@@ -46,7 +37,7 @@ struct DiaryFoodDraftTests {
         #expect(edit["amount"]?["value"] == .number(125))
     }
 
-    @Test func usdaPortionsKeepDistinctWeightsAlongsideAnExplicitServing() {
+    @Test func usdaPortionsKeepDistinctWeightsAlongsideAnExplicitServing() throws {
         let portions: [(Double, String?, Double)] = [
             (2, "thin slice", 27),
             (1, "thick slice", 24),
@@ -59,9 +50,8 @@ struct DiaryFoodDraftTests {
         #expect(mass.serving == 30)
         #expect(mass.options.map(\.label) == ["thick slice", "thin slice"])
         #expect(mass.options.map(\.grams) == [24, 13.5])
-        if let thin = mass.options.last {
-            #expect(RecipeScaling.servingAmount(thin.grams, unit: mass.unit, count: 1.5) == 20.25)
-        }
+        let thin = try #require(mass.options.last)
+        #expect(RecipeScaling.servingAmount(thin.grams, unit: mass.unit, count: 1.5) == 20.25)
         let volume = RecipeScaling.foodBasis(size: 80, unit: "ml", portions: portions)
         #expect(volume.unit == "ml")
         #expect(volume.serving == 80)
@@ -121,5 +111,65 @@ struct DiaryFoodDraftTests {
         let entry = try #require(draft.entries(for: [("person-b", (75, "g"), 1)]).first)
         #expect(entry["productId"] == .string("PRD-0001"))
         #expect(entry["amount"]?["value"] == .number(75))
+    }
+
+    @Test(arguments: ["", "0", "-10", "abc"])
+    func manualFoodWithOriginalAmountRejectsInvalidOrNonPositiveEdit(badInput: String) {
+        let manual = DiaryLogDraft(
+            id: "manual:1", name: "Synthetic bowl",
+            source: .manual(nutrients: ["kcal": 200]),
+            personID: "person-a",
+            amount: DiaryAmount(value: 100, unit: "g"),
+            isEstimate: false)
+
+        let resolved = DiaryMoveCopySheet.resolveDrafts(
+            [manual],
+            included: [manual.id],
+            amountTexts: [manual.id: badInput],
+            diner: .person("person-a"),
+            people: ["person-a"])
+        #expect(resolved == nil)
+    }
+
+    @Test func manualFoodAmountAcceptsLocaleDecimalCommaAndScalesNutrients() throws {
+        let original = DiaryAmount(value: 100, unit: "g")
+        let manual = DiaryLogDraft(
+            id: "manual:1", name: "Synthetic bowl",
+            source: .manual(nutrients: ["kcal": 200]),
+            personID: "person-a",
+            amount: original,
+            isEstimate: false)
+
+        let resolved = try #require(
+            DiaryMoveCopySheet.resolveDrafts(
+                [manual],
+                included: [manual.id],
+                amountTexts: [manual.id: "125,5"],
+                diner: .person("person-a"),
+                people: ["person-a"],
+                locale: Locale(identifier: "fr_FR")))
+        let draft = try #require(resolved.first)
+        #expect(draft.amount == DiaryAmount(value: 125.5, unit: "g"))
+        let entry = draft.entry(originalAmount: original)
+        #expect(entry["nutrients"]?["kcal"] == .number(251))
+    }
+
+    @Test func amountLessManualFoodStillResolvesInMoveCopySheet() throws {
+        let manual = DiaryLogDraft(
+            id: "manual:2", name: "Synthetic snack",
+            source: .manual(nutrients: ["kcal": 150]),
+            personID: "person-a",
+            amount: nil,
+            isEstimate: true)
+
+        let resolved = try #require(
+            DiaryMoveCopySheet.resolveDrafts(
+                [manual],
+                included: [manual.id],
+                amountTexts: [manual.id: ""],
+                diner: .person("person-a"),
+                people: ["person-a"]))
+        #expect(resolved.count == 1)
+        #expect(resolved.first?.amount == nil)
     }
 }

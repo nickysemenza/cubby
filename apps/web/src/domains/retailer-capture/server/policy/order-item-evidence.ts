@@ -1,5 +1,6 @@
 import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
+import { escapeRegExp } from "es-toolkit";
 
 import { lineProductName } from "~/domains/purchase-import/server/policy/receipt-product";
 
@@ -126,9 +127,6 @@ export function uncutTitle(
     ? name
     : label.replace(/\s+/gu, " ").trim();
 }
-
-const escapeRegExp = (value: string) =>
-  value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 
 /** Replace printed occurrences of known multi-word item titles with a neutral
  * separator so product names like "Sugar Substitute" or "Replacement Filter"

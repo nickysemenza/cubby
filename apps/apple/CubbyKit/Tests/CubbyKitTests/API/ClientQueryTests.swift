@@ -11,20 +11,13 @@ import Testing
 /// Captures every request the stub session sees; `CubbyClient` methods make exactly one call
 /// each, so the last-seen request is enough.
 private typealias QueryStub = StubURLProtocol<ClientQueryTests>
+private enum MergeRaceStubMarker {}
+private typealias MergeRaceStub = StubURLProtocol<MergeRaceStubMarker>
 
 /// The shared operation route carries every input as JSON in a POST envelope. These pin that
 /// shape through `CubbyClient`'s public surface, so a regression is one a real call site would hit.
 @Suite("CubbyClient operation wire shape", .serialized)
 struct ClientQueryTests {
-    private func makeClient() throws -> CubbyClient {
-        let store = InMemorySessionTokenStore()
-        try store.save(.bearer("tok"), for: "localhost:3000")
-        let credentials = CredentialProvider(host: "localhost:3000", store: store)
-        return CubbyClient(
-            baseURL: URL(string: "http://localhost:3000")!, credentials: credentials,
-            session: QueryStub.session())
-    }
-
     /// `capture` for a POST whose JSON body is the contract: the request and its decoded body.
     private func captureBody(returning payload: Data, _ body: (CubbyClient) async throws -> Void)
         async throws -> (request: URLRequest, body: JSONValue)
@@ -38,7 +31,7 @@ struct ClientQueryTests {
                 return (200, payload)
             }
         }
-        try await body(try makeClient())
+        try await body(try Fixtures.client(session: QueryStub.session()))
         let captured = seen.withLock { $0 }
         #expect(captured.count == 1)
         let (request, bodyResult) = try #require(captured.first)
@@ -90,7 +83,8 @@ struct ClientQueryTests {
     /// `{op, key}` patch items, and a keyed structured collection hands off to web.
     @MainActor @Test func bulkEditPatchesListsAndHandsOffStructuredCollections() async throws {
         let products = EntityBulkEditModel(
-            descriptor: EntityCatalog[.product], ids: ["PRD-2345"], client: try makeClient())
+            descriptor: EntityCatalog[.product], ids: ["PRD-2345"],
+            client: try Fixtures.client(session: QueryStub.session()))
         let unitMappings = try #require(products.fields.first { $0.key == "unitMappings" })
         #expect(EntityBulkEditModel.assignment(for: unitMappings) == .web)
         #expect(products.fields.contains { $0.key == "tags" })
@@ -114,7 +108,8 @@ struct ClientQueryTests {
             }
         }
         let model = EntityBulkEditModel(
-            descriptor: EntityCatalog[.task], ids: ["TSK-2345"], client: try makeClient())
+            descriptor: EntityCatalog[.task], ids: ["TSK-2345"],
+            client: try Fixtures.client(session: QueryStub.session()))
         model.fieldKey = "blockedByIds"
         #expect(model.assignment == .addRemove)
         #expect(!model.canClear)
@@ -186,7 +181,8 @@ struct ClientQueryTests {
             }
         }
         let model = EntityMergeModel(
-            descriptor: EntityCatalog[.product], ids: ["PRD-2345", "PRD-3456"], client: try makeClient())
+            descriptor: EntityCatalog[.product], ids: ["PRD-2345", "PRD-3456"],
+            client: try Fixtures.client(session: QueryStub.session()))
         await model.load()
         #expect(model.keepID == "PRD-3456")
         #expect(model.mergedAway.first?.connections.first?.disposition?.effect == .preserve)
@@ -248,7 +244,7 @@ struct ClientQueryTests {
                 return (400, Data("{}".utf8))
             }
         }
-        let client = try makeClient()
+        let client = try Fixtures.client(session: QueryStub.session())
         await #expect(throws: CubbyAPIError.self) {
             try await client.attachImages(
                 [ImageCode("IMG-2345")], to: EntityCatalog[.gardenEntry], id: "GDE-2345")
@@ -286,7 +282,8 @@ struct ClientQueryTests {
         QueryStub.handler.withLock { handler in
             handler = { _ in (200, Data("null".utf8)) }
         }
-        let row = try await makeClient().row(EntityCatalog[.product], id: "PRD-0000")
+        let row = try await Fixtures.client(session: QueryStub.session()).row(
+            EntityCatalog[.product], id: "PRD-0000")
         #expect(row == nil)
     }
 
@@ -343,5 +340,108 @@ struct ClientQueryTests {
         #expect(body["query"] == "sample")
         #expect(body["limit"] == 5)
         #expect(body["entityKinds"] == ["product", "location"])
+    }
+
+    @Test func searchGroupedReturnsEmptyWithoutSendingBlankQuery() async throws {
+        defer { QueryStub.handler.withLock { $0 = nil } }
+        let calls = Mutex(0)
+        QueryStub.handler.withLock { handler in
+            handler = { _ in
+                calls.withLock { $0 += 1 }
+                return (500, Data())
+            }
+        }
+        let result = try await Fixtures.client(session: QueryStub.session()).searchGrouped("   \n\t ")
+        #expect(result.groups.isEmpty)
+        #expect(calls.withLock { $0 } == 0)
+    }
+
+    @Test func searchGroupedNormalizesQueryLimitAndEntityKinds() async throws {
+        let emptyPayload = Data(
+            #"{"groups":[],"countsByKind":{},"cappedKinds":[],"diagnostics":{"totalMs":0,"readPolicy":"cached","returnedCount":0,"stages":[]}}"#
+                .utf8)
+        let (request, body) = try await captureBody(returning: emptyPayload) { client in
+            _ = try await client.searchGrouped(
+                "  synthetic  ", kinds: [.product, .location], limit: 999)
+        }
+        #expect(request.url?.path == "/api/operations/search.grouped")
+        #expect(body["query"] == "synthetic")
+        #expect(body["limit"] == .number(Double(SearchHit.maxLimit)))
+        #expect(body["entityKinds"] == ["product", "location"])
+    }
+
+    @Test func listRejectsUnsupportedNativePresentationVersion() async throws {
+        defer { QueryStub.handler.withLock { $0 = nil } }
+        QueryStub.handler.withLock { handler in
+            handler = { _ in
+                let payload = Data(
+                    #"{"items":[],"meta":{"pageIndex":0,"pageSize":1,"totalCount":0,"hasNextPage":false,"presentation":{"version":99,"surface":"native"}}}"#
+                        .utf8)
+                return (200, payload)
+            }
+        }
+        await #expect(throws: (any Error).self) {
+            _ = try await Fixtures.client(session: QueryStub.session()).list(
+                EntityCatalog[.price], pageSize: 1, nativePresentation: true)
+        }
+    }
+
+    @MainActor @Test func mergeModelDropsStaleResponseAcrossABAKeepIDRace() async throws {
+        defer { MergeRaceStub.handler.withLock { $0 = nil } }
+        let firstAGate = Gate()
+        defer { firstAGate.open() }
+        let aCalls = Mutex(0)
+        let store = InMemorySessionTokenStore()
+        try store.save(.bearer("tok"), for: "localhost:3000")
+        let client = CubbyClient(
+            baseURL: URL(string: "http://localhost:3000")!,
+            credentials: CredentialProvider(host: "localhost:3000", store: store),
+            session: MergeRaceStub.session { request in
+                let input = StubNetworking.operationInput(of: request) ?? .null
+                let keep = input["keepId"]?.stringValue ?? "PRD-2345"
+                func previewPayload(keepID: String, blockers: String) -> Data {
+                    Data(
+                        #"""
+                        {"entity":"product","suggestedKeepId":"PRD-2345","keepId":"\#(keepID)",
+                         "candidates":[
+                           {"id":"PRD-2345","name":"Lantern","connectionCount":1,"createdAt":"2026-09-01T00:00:00.000Z","connections":[]},
+                           {"id":"PRD-3456","name":"Lantern","connectionCount":1,"createdAt":"2026-08-01T00:00:00.000Z","connections":[]}],
+                         "conflicts":[],"blockers":\#(blockers)}
+                        """#.utf8)
+                }
+                if keep == "PRD-2345" {
+                    let call = aCalls.withLock { count -> Int in
+                        count += 1
+                        return count
+                    }
+                    if call == 1 {
+                        await firstAGate.hold()
+                        return .operation(
+                            request,
+                            (200, previewPayload(keepID: "PRD-2345", blockers: #"["stale blocker"]"#)))
+                    }
+                    return .operation(request, (200, previewPayload(keepID: "PRD-2345", blockers: "[]")))
+                }
+                return .operation(request, (200, previewPayload(keepID: "PRD-3456", blockers: "[]")))
+            }
+        )
+        let model = EntityMergeModel(
+            descriptor: EntityCatalog[.product], ids: ["PRD-2345", "PRD-3456"], client: client)
+        model.keepID = "PRD-2345"
+        let staleTask = Task { await model.load() }
+        await firstAGate.arrivals(1)
+
+        model.keepID = "PRD-3456"
+        await model.load()
+        #expect(model.preview?.keepId == "PRD-3456")
+
+        model.keepID = "PRD-2345"
+        await model.load()
+        #expect(model.blockers.isEmpty)
+
+        firstAGate.open()
+        await staleTask.value
+        #expect(model.blockers.isEmpty)
+        #expect(model.loadError == nil)
     }
 }

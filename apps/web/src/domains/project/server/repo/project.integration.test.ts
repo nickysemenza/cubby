@@ -6,22 +6,27 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { updateTask } from "~/domains/task/server/repo/crud";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   entityIdentity,
   expense,
+  productCategory,
   project as projectTable,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { listAuditLog } from "~/server/generic/audit-log/operations/audit-log.server";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
+import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { drainStoredDerived } from "~/server/testing/background-queue";
 
 import { projectEstimateCoverage } from "./budget";
 import { readProjectById, updateProject } from "./crud";
+import { projectDashboardSummary } from "./dashboard-summary";
 import { projectScaffold } from "./lookup";
 import { projectPortfolioAnalytics } from "./portfolio-analytics";
 import { projectBudgetReport } from "./report-project";
 import { loadProjectDateWindows, loadProjectSubtreeRollups } from "./subtree";
+import { listProductProjectUses } from "./tools";
 
 describe("project repository", () => {
   const ctx = withTestDb();
@@ -132,7 +137,7 @@ describe("project repository — sub-projects (parentProjectId)", () => {
       projectsInScope: 3,
     });
 
-    const report = await projectBudgetReport(
+    const report = projectBudgetReport(
       {
         code: budget.output.id,
         id: budget.entityId,
@@ -602,5 +607,82 @@ describe("project repository — ordinary writes", () => {
         ctx.actor,
       ),
     ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+  });
+
+  it("counts undated expenses in dashboardSummary.hiddenByDate when a date filter is active", async () => {
+    const proj = await createRepoEntity(ctx, "project", {
+      name: "Synthetic Undated Expense Project",
+    });
+    await createRepoEntity(ctx, "expense", {
+      name: "Synthetic unpriced undated expense",
+      projectId: proj.output.id,
+      date: null,
+      cost: null,
+      trade: "other",
+      costType: "materials",
+    });
+    await createRepoEntity(ctx, "expense", {
+      name: "Synthetic dated expense",
+      projectId: proj.output.id,
+      date: "2026-06-01",
+      cost: 25,
+      trade: "other",
+      costType: "materials",
+    });
+
+    const unfiltered = await projectDashboardSummary(ctx.db, {});
+    expect(unfiltered.hiddenByDate.expenses).toBe(0);
+
+    const filtered = await projectDashboardSummary(ctx.db, {
+      dateFrom: "2026-01-01",
+      dateTo: "2026-12-31",
+    });
+    expect(filtered.hiddenByDate.expenses).toBeGreaterThanOrEqual(1);
+  });
+
+  it("reports canEdit: false in listProductProjectUses for non-project-resource category features", async () => {
+    const findOrCreateFeatureCategory = async (
+      feature: "food" | "tools",
+      name: string,
+    ) => {
+      const [existing] = await getDb(ctx.db)
+        .select({ id: productCategory.id })
+        .from(productCategory)
+        .where(
+          and(
+            eq(productCategory.feature, feature),
+            notDeleted(productCategory),
+          ),
+        )
+        .limit(1);
+      if (existing) return existing.id;
+      return (
+        await insertWithShortcode(ctx.db, "productCategory", { name, feature })
+      ).id;
+    };
+    const foodCategoryId = await findOrCreateFeatureCategory(
+      "food",
+      "Synthetic Pantry Food",
+    );
+    const toolsCategoryId = await findOrCreateFeatureCategory(
+      "tools",
+      "Synthetic Hand Tools",
+    );
+    const foodProduct = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic Oats",
+      categoryId: foodCategoryId,
+    });
+    const toolProduct = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic Wrench",
+      categoryId: toolsCategoryId,
+    });
+
+    const foodUses = await listProductProjectUses(ctx.db, foodProduct.id);
+    expect(foodUses.category).toBe("food");
+    expect(foodUses.canEdit).toBe(false);
+
+    const toolUses = await listProductProjectUses(ctx.db, toolProduct.id);
+    expect(toolUses.category).toBe("tools");
+    expect(toolUses.canEdit).toBe(true);
   });
 });

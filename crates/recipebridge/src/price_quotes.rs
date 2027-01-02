@@ -138,10 +138,7 @@ impl Rate {
     }
 }
 
-fn bounds(measure: &Measure) -> (f64, f64) {
-    let lower = measure.value();
-    (lower, measure.upper_value().unwrap_or(lower))
-}
+use crate::reconcile::bounds;
 
 /// Drop floating-point noise (`119.99999999999999`). An amount keeps two more
 /// digits than a price, so pricing it again lands on the same money.

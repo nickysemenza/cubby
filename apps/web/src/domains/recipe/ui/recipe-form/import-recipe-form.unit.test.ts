@@ -622,3 +622,34 @@ describe("extractCanonicalUrlFromHtml", () => {
     ).toBeNull();
   });
 });
+
+describe("empty meta.equipment normalization", () => {
+  it("normalizes meta to null when equipment is an empty array and no other meta fields exist", () => {
+    const patch = importRecipeToFormPatch(
+      {
+        meta: {
+          title: "Synthetic Flatbread",
+          equipment: [],
+        },
+        sections: [{ ingredients: [], instructions: [] }],
+      },
+      { name: "", meta: null, notes: null },
+    );
+    expect(patch.meta).toBeNull();
+
+    const createInput = recipeFormValuesToCreateInput(
+      formSchema.parse({
+        name: "Synthetic Flatbread",
+        cookbookId: null,
+        meta: { url: null, equipment: [] },
+        yield: null,
+        servings: null,
+        tags: [],
+        notes: null,
+        sections: [{ name: null, ingredients: [], instructions: [] }],
+      }),
+      {},
+    );
+    expect(createInput.meta).toBeNull();
+  });
+});

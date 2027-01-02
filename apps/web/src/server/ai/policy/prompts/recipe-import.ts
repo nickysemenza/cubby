@@ -17,8 +17,7 @@ import type {
   AiImagePart,
 } from "~/server/ai/policy/feature-identity";
 
-const boundedText = (value: string, max: number): string =>
-  value.length > max ? `${value.slice(0, max)}\n[truncated]` : value;
+import { boundedText } from "./bounded-text";
 
 // ---------------------------------------------------------------------------
 // 1. Web page gate (DECISION_MODEL)
@@ -69,7 +68,7 @@ export function recipePageGatePrompt(
 }
 
 // ---------------------------------------------------------------------------
-// 2. Sub-recipe disambiguation (DECISION_MODEL) — exported for P2-C's 4-stage resolver
+// 2. Sub-recipe disambiguation (DECISION_MODEL)
 // ---------------------------------------------------------------------------
 
 interface SubRecipeMatchCandidate {

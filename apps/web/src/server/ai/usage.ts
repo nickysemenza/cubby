@@ -357,12 +357,19 @@ async function usageBilling(
         ? "cache"
         : (input.costEvidence?.billingReason ?? "standard");
   const gatewayReplay = input.gatewayCacheStatus === "hit";
-  const positiveTokens = [
-    input.inputTokens,
-    input.outputTokens,
-    input.cacheReadTokens,
-    input.cacheWriteTokens,
-  ].some((tokens) => tokens != null && tokens > 0);
+  const hasPositiveTokens = (usage: {
+    inputTokens?: number | null;
+    outputTokens?: number | null;
+    cacheReadTokens?: number | null;
+    cacheWriteTokens?: number | null;
+  }) =>
+    [
+      usage.inputTokens,
+      usage.outputTokens,
+      usage.cacheReadTokens,
+      usage.cacheWriteTokens,
+    ].some((tokens) => tokens != null && tokens > 0);
+  const positiveTokens = hasPositiveTokens(input);
   // A rate snapshot calculated from zero placeholders is not evidence of an inference.
   const retainedComparison =
     input.standardCost != null &&
@@ -380,14 +387,7 @@ async function usageBilling(
   const quotableTokens = (!replayed && !gatewayReplay) || positiveTokens;
   // A replay's comparison is the original inference it avoided, priced now.
   const avoidedUsage =
-    replayed &&
-    input.avoidedUsage &&
-    [
-      input.avoidedUsage.inputTokens,
-      input.avoidedUsage.outputTokens,
-      input.avoidedUsage.cacheReadTokens,
-      input.avoidedUsage.cacheWriteTokens,
-    ].some((tokens) => tokens != null && tokens > 0)
+    replayed && input.avoidedUsage && hasPositiveTokens(input.avoidedUsage)
       ? input.avoidedUsage
       : null;
   // Chat calls priced by pi-ai already carry usage.cost and a captured rate

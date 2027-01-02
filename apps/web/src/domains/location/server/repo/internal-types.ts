@@ -1,8 +1,3 @@
-/**
- * Internal type definitions for location repository.
- * Types used across location modules.
- */
-
 import type { InventoryItemForTree } from "@cubby/schemas/location-fields";
 import type { RawProductCategorySummary } from "@cubby/schemas/product-category-fields";
 

@@ -966,6 +966,59 @@ export function discardRefusedContinuation(
   delete doc.accountScan;
 }
 
+function isRedundantInitialAccountRead(
+  scan: BrowserInvestigationDocState["accountScan"],
+  revision: string,
+  nextEvidence: SavedEvidence["nextEvidence"],
+): boolean {
+  if (scan?.revision !== revision) return false;
+  if (scan.loaded > 0) return true;
+  return Boolean(
+    scan.evidence &&
+    nextEvidence?.revision === scan.evidence.revision &&
+    nextEvidence.offset <= scan.evidence.offset,
+  );
+}
+
+function canAdvanceAccountScan(
+  scan: BrowserInvestigationDocState["accountScan"],
+  revision: string,
+  offset: number,
+  selection: z.input<typeof repairContextSelection>,
+  nextEvidence: SavedEvidence["nextEvidence"],
+): boolean {
+  const cursor = selection.evidenceCursor;
+  if (offset === 0 && !cursor && !selection.afterPurchase) {
+    return !isRedundantInitialAccountRead(scan, revision, nextEvidence);
+  }
+  if (!scan || scan.revision !== revision || scan.loaded !== offset) {
+    return false;
+  }
+  // A fresh read can replace an unfinished page when that page changed.
+  // Replaying the same first fragment must not rewind its cursor.
+  const refreshed =
+    !cursor &&
+    Boolean(scan.evidence) &&
+    scan.afterPurchase === (selection.afterPurchase ?? null) &&
+    scan.evidence?.revision !== nextEvidence?.revision;
+  return refreshed || matchesScanPosition(scan, selection);
+}
+
+function collectAccountOrders(
+  scan: BrowserInvestigationDocState["accountScan"],
+  offset: number,
+  purchases: NonNullable<SavedEvidence["vendorAccount"]>["purchases"],
+  hasNextEvidence: boolean,
+) {
+  const orders = offset === 0 ? [] : scan?.orders?.slice();
+  if (!orders || hasNextEvidence) return orders;
+  for (const purchase of purchases) {
+    const row = inspectedOrder.safeParse(purchase);
+    if (row.success) orders.push(row.data);
+  }
+  return orders;
+}
+
 // Count only a continuous prefix of complete saved orders. A lookup, a
 // replayed page or the last fragment in isolation cannot advance the scan.
 export function recordAccountPage(
@@ -983,36 +1036,19 @@ export function recordAccountPage(
   } = account;
   if (!revision || total === undefined || offset === undefined) return;
   const scan = doc.accountScan;
-  const cursor = selection.evidenceCursor;
-  if (offset === 0 && !cursor && !selection.afterPurchase) {
-    if (
-      scan?.revision === revision &&
-      (scan.loaded > 0 ||
-        (scan.evidence &&
-          data.nextEvidence?.revision === scan.evidence.revision &&
-          data.nextEvidence.offset <= scan.evidence.offset))
-    )
-      return;
-  } else {
-    if (!scan || scan.revision !== revision || scan.loaded !== offset) return;
-    // A fresh read can replace an unfinished page when that page changed.
-    // Replaying the same first fragment must not rewind its cursor.
-    const refreshed =
-      !cursor &&
-      scan.evidence &&
-      scan.afterPurchase === selection.afterPurchase &&
-      scan.evidence.revision !== data.nextEvidence?.revision;
-    if (!refreshed && !matchesScanPosition(scan, selection)) return;
+  if (
+    !canAdvanceAccountScan(scan, revision, offset, selection, data.nextEvidence)
+  ) {
+    return;
   }
   // Retain only complete pages on the same accepted cursor chain. This is
   // display evidence, never an approval input or a source of payment authority.
-  const orders = offset === 0 ? [] : scan?.orders?.slice();
-  if (orders && !data.nextEvidence) {
-    for (const purchase of account.purchases) {
-      const row = inspectedOrder.safeParse(purchase);
-      if (row.success) orders.push(row.data);
-    }
-  }
+  const orders = collectAccountOrders(
+    scan,
+    offset,
+    account.purchases,
+    Boolean(data.nextEvidence),
+  );
   doc.accountScan = {
     ...(total > 0 && orders ? { orders } : {}),
     revision,

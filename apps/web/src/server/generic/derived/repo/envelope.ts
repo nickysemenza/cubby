@@ -54,7 +54,7 @@ type FieldEnvelopeMeta = {
 
 const fieldEnvelopeMetaCache = new WeakMap<z.ZodType, FieldEnvelopeMeta>();
 
-function hasLiteralKind(option: unknown, expected: string): boolean {
+export function hasLiteralKind(option: unknown, expected: string): boolean {
   if (!(option instanceof z.ZodObject)) return false;
   const kind = option.shape.kind;
   if (kind instanceof z.ZodLiteral) return kind.values.has(expected);

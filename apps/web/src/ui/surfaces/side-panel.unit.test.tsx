@@ -128,6 +128,89 @@ describe("FloatingInspectorLayout", () => {
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(keys.onClose).toHaveBeenCalledOnce();
   });
+
+  it("ignores secondary pointers during resize and restores resting width on pointerCancel or lostPointerCapture", () => {
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn((media: string) => ({
+        media,
+        matches: true,
+        addEventListener() {},
+        removeEventListener() {},
+      })),
+    );
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      value: 1400,
+    });
+    render(
+      <FloatingInspectorLayout
+        title="Synthetic inspector"
+        onClose={vi.fn()}
+        panel={
+          <SidePanel label="Task inspector" title="Synthetic inspector">
+            <p>Body</p>
+          </SidePanel>
+        }
+      >
+        <p>Content</p>
+      </FloatingInspectorLayout>,
+    );
+
+    const handle = screen.getByRole("separator", { name: "Resize panel" });
+    const card = handle.closest<HTMLElement>("[data-floating-inspector]")!;
+    vi.spyOn(card, "getBoundingClientRect").mockReturnValue({
+      left: 800,
+      right: 1240,
+      top: 0,
+      bottom: 600,
+      width: 440,
+      height: 600,
+      x: 800,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    handle.setPointerCapture = vi.fn();
+    handle.releasePointerCapture = vi.fn();
+    handle.hasPointerCapture = vi.fn(() => true);
+
+    // Start drag with pointer 1, then send move/up from pointer 2: pointer 2 must be ignored.
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 800 });
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 740 });
+    expect(card.style.getPropertyValue(SIDE_PANEL_WIDTH_VAR)).toBe("500px");
+
+    fireEvent.pointerMove(handle, { pointerId: 2, clientX: 500 });
+    expect(card.style.getPropertyValue(SIDE_PANEL_WIDTH_VAR)).toBe("500px");
+    fireEvent.pointerUp(handle, { pointerId: 2, clientX: 500 });
+    expect(
+      document.documentElement.style.getPropertyValue(SIDE_PANEL_WIDTH_VAR),
+    ).toBe("");
+
+    // Cancelling pointer 1 restores resting width and does NOT commit the dragged width.
+    fireEvent.pointerCancel(handle, { pointerId: 1, clientX: 740 });
+    expect(card.style.getPropertyValue(SIDE_PANEL_WIDTH_VAR)).toBe("");
+    expect(
+      document.documentElement.style.getPropertyValue(SIDE_PANEL_WIDTH_VAR),
+    ).toBe("");
+
+    // lostPointerCapture also discards the active drag without committing.
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 3, clientX: 800 });
+    fireEvent.pointerMove(handle, { pointerId: 3, clientX: 720 });
+    expect(card.style.getPropertyValue(SIDE_PANEL_WIDTH_VAR)).toBe("520px");
+    fireEvent.lostPointerCapture(handle, { pointerId: 3 });
+    expect(card.style.getPropertyValue(SIDE_PANEL_WIDTH_VAR)).toBe("");
+    expect(
+      document.documentElement.style.getPropertyValue(SIDE_PANEL_WIDTH_VAR),
+    ).toBe("");
+
+    // A normal pointerUp commits the dragged width.
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 4, clientX: 800 });
+    fireEvent.pointerMove(handle, { pointerId: 4, clientX: 720 });
+    fireEvent.pointerUp(handle, { pointerId: 4, clientX: 720 });
+    expect(
+      document.documentElement.style.getPropertyValue(SIDE_PANEL_WIDTH_VAR),
+    ).toBe("520px");
+  });
 });
 
 describe("declared option glyphs", () => {

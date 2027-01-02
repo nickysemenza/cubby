@@ -8,13 +8,13 @@ import type {
 import { useMemo, useState } from "react";
 
 import { sourceNutritionEstimate, trimAmount } from "~/lib/nutrition-format";
-import { safeConvertAmount } from "~/lib/recipe-costing";
 import { toWFoodInput, usdaNutrientBasis } from "~/lib/unit-mapping-utils";
 import { wasm } from "~/lib/wasm";
 import { Picker } from "~/ui/forms/picker";
 import { Description } from "~/ui/primitives/description";
 import { Stack } from "~/ui/surfaces/stack";
 
+import { resolveUnitBasisAmount } from "./nutrient-density-stats";
 import { NutritionLabel } from "./nutrition-label";
 
 /** A gram-based package label takes precedence over serving conversions and USDA portions. */
@@ -26,21 +26,8 @@ const resolveServingBasis = (
   if (basis === "g" && labelServingGrams != null && labelServingGrams > 0) {
     return { label: "1 serving", amount: labelServingGrams };
   }
-  const kind = basis === "ml" ? "volume" : "weight";
-  const serving = safeConvertAmount(
-    { value: 1, unit: "serving" },
-    mappings,
-    kind,
-  );
-  if (
-    serving.isOk() &&
-    serving.value.unit === basis &&
-    Number.isFinite(serving.value.value) &&
-    serving.value.value > 0
-  ) {
-    return { label: "1 serving", amount: serving.value.value };
-  }
-  return null;
+  const amount = resolveUnitBasisAmount(mappings, "serving", basis);
+  return amount === null ? null : { label: "1 serving", amount };
 };
 
 /**

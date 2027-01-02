@@ -26,10 +26,6 @@ import { HomeList, HomeRow, HomeRowsLoading, TodaySection } from "./home-list";
 /** Home rows paint no column header, so names keep their entity icons. */
 const UNLINKED_DENSE_CELL = { linksTo: null };
 
-interface TodayMealsOperations {
-  upcomingSummary: typeof meal.upcomingSummary;
-}
-
 const MEAL_ROWS = 5;
 
 /** The recurring meal verbs shown on Today. */
@@ -88,21 +84,15 @@ export function TodayMeals(props: Parameters<typeof TodayMealsContent>[0]) {
   );
 }
 
-function TodayMealsContent({
-  asOf,
-  operations,
-}: {
-  asOf: HomeAsOfWindow;
-  /** Replaces the upcoming-summary transport for a local browser host. */
-  operations?: TodayMealsOperations;
-}) {
-  const upcomingSummary = operations?.upcomingSummary ?? meal.upcomingSummary;
-  const mealsQuery = useSuspenseQuery(upcomingSummary.queryOptions(asOf.meals));
-  const meals = mealsQuery.data ?? [];
+function TodayMealsContent({ asOf }: { asOf: HomeAsOfWindow }) {
+  const mealsQuery = useSuspenseQuery(
+    meal.upcomingSummary.queryOptions(asOf.meals),
+  );
+  const meals = mealsQuery.data;
   const later = meals.length - MEAL_ROWS;
   const tonight = meals.filter((item) => item.date === asOf.meals.from);
   const summary =
-    mealsQuery.data === undefined || meals.length === 0
+    meals.length === 0
       ? null
       : tonight.length === 0
         ? "Nothing planned for today yet"
@@ -111,8 +101,6 @@ function TodayMealsContent({
     <MealsSection summary={summary}>
       {mealsQuery.isError ? (
         <QueryError query={mealsQuery} title="meals" className="mt-2" />
-      ) : mealsQuery.data === undefined ? (
-        <HomeRowsLoading label="Loading meals" rows={2} />
       ) : meals.length === 0 ? (
         <EmptyState size="inline" className="py-1">
           Nothing planned this week. <Link to="/meals">Plan a meal</Link>.

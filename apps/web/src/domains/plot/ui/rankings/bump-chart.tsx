@@ -421,10 +421,10 @@ export function RankingBumpChart({
               if (!session) return "";
               return `Session ${session.sessionIndex}, ${formatCalendarDay(session.date, "dateShort")}: ${formatCount(session.activeComparisons)} active comparisons, eligible pool ${formatCount(session.eligiblePoolSize)}`;
             },
-            onSelectBucket: (index) =>
-              setPinnedSessionKey(
-                index === null ? null : (sessions[index]?.id ?? null),
-              ),
+            onSelectBucket: (index) => {
+              const session = index === null ? null : sessions[index];
+              setPinnedSessionKey(session ? sessionKey(session) : null);
+            },
             onClear: () => {
               setPinnedSessionKey(null);
               onHighlight(null);

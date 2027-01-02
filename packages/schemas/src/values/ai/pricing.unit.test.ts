@@ -852,6 +852,10 @@ describe("aiModelPricingSetHash & parseAiModelPricingSnapshot", () => {
     expect(
       parseAiModelPricingSnapshot(json, { maxAgeMs: 10_000, now: 530_000 }),
     ).toBeNull();
+    // Future-dated fetchedAt must not bypass maxAgeMs expiration.
+    expect(
+      parseAiModelPricingSnapshot(json, { maxAgeMs: 60_000, now: 499_000 }),
+    ).toBeNull();
     expect(parseAiModelPricingSnapshot("{not-json")).toBeNull();
     const missingRow = JSON.parse(json) as { pricing: Record<string, unknown> };
     delete missingRow.pricing[DECISION_MODEL];

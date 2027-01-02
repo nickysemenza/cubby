@@ -915,6 +915,7 @@ describe("product.group multi-id read and Vendor key lookup", () => {
       name: string,
       priceDollars: number,
       cells: Record<string, { value: string; from: "name" | "size" }> = {},
+      key = groupKey,
     ) => {
       const item = await insertWithShortcode(ctx.db, "product", {
         name,
@@ -923,7 +924,7 @@ describe("product.group multi-id read and Vendor key lookup", () => {
       });
       await getDb(ctx.db).execute(sql`
         INSERT INTO "ProductCatalogEntry" ("productId", "groupKey", "factsHash", "tableId", "cellsHash", cells)
-        SELECT p.id, ${groupKey}::uuid, 'fixture-hash', ${tableId}::uuid, ${inputsHashSql}, ${JSON.stringify(cells)}::jsonb
+        SELECT p.id, ${key}::uuid, 'fixture-hash', ${tableId}::uuid, ${inputsHashSql}, ${JSON.stringify(cells)}::jsonb
         FROM "Product" p WHERE p.id = ${item.id}::uuid
       `);
       await insertWithShortcode(ctx.db, "price", {
@@ -1024,42 +1025,36 @@ describe("product.group multi-id read and Vendor key lookup", () => {
     // spec-enriched display facts set amount = "32 oz"). All three readers must
     // still pick "each" identically.
     const secondGroupKey = crypto.randomUUID();
-    const addSecond = async (
-      name: string,
-      priceDollars: number,
-      cells: Record<string, { value: string; from: "name" | "size" }> = {},
-    ) => {
-      const item = await insertWithShortcode(ctx.db, "product", {
-        name,
-        brandId: brand.id,
-        categoryId: category.id,
-      });
-      await getDb(ctx.db).execute(sql`
-        INSERT INTO "ProductCatalogEntry" ("productId", "groupKey", "factsHash", "tableId", "cellsHash", cells)
-        SELECT p.id, ${secondGroupKey}::uuid, 'fixture-hash', ${tableId}::uuid, ${inputsHashSql}, ${JSON.stringify(cells)}::jsonb
-        FROM "Product" p WHERE p.id = ${item.id}::uuid
-      `);
-      await insertWithShortcode(ctx.db, "price", {
-        productId: item.id,
-        vendorId: brand.id,
-        price: moneyToMinor(priceDollars),
-        amountValue: 1,
-        amountUnit: "each",
-        estimated: false,
-        seenOn: "2026-11-10",
-      });
-      return item;
-    };
-
-    const specPack4 = await addSecond(
+    const specPack4 = await addMember(
       "Synthetic Millworks Pouch 4 pack, 8 oz per pouch, 32 oz",
       12,
       { net_weight: { value: "32 oz", from: "name" } },
+      secondGroupKey,
     );
-    const specPack6 = await addSecond("Synthetic Millworks Pouch 6 pack", 18);
-    const specPack8 = await addSecond("Synthetic Millworks Pouch 8 pack", 16);
-    const spec1Lb = await addSecond("Synthetic Millworks Pouch 1 lb", 16);
-    const spec2Lb = await addSecond("Synthetic Millworks Pouch 2 lb", 24);
+    const specPack6 = await addMember(
+      "Synthetic Millworks Pouch 6 pack",
+      18,
+      {},
+      secondGroupKey,
+    );
+    const specPack8 = await addMember(
+      "Synthetic Millworks Pouch 8 pack",
+      16,
+      {},
+      secondGroupKey,
+    );
+    const spec1Lb = await addMember(
+      "Synthetic Millworks Pouch 1 lb",
+      16,
+      {},
+      secondGroupKey,
+    );
+    const spec2Lb = await addMember(
+      "Synthetic Millworks Pouch 2 lb",
+      24,
+      {},
+      secondGroupKey,
+    );
 
     const [group2, versions2, catalog2] = await Promise.all([
       readProductGroup(ctx.db, specPack4.id),

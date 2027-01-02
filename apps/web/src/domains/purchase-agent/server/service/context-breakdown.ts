@@ -15,7 +15,6 @@ import { MCP_TOOL_PREFIX } from "./tool-protocol";
 
 /** Character weight for one image; base64 length says nothing about tokens. */
 const IMAGE_CHAR_WEIGHT = 4_000;
-/** MCP tools reach the model as `mcp__<server>__<tool>`. */
 const UNKNOWN_TOOL = "unknown";
 const MAX_CALLS = 256;
 const CHARS_PER_ESTIMATED_TOKEN = 4;
@@ -346,7 +345,11 @@ async function readReportedUsage(
     const value = decoder.decode(bytes, { stream: true });
     if (whole !== undefined) {
       whole += value;
-      if (whole.length > 1_000_000 || whole.trimStart().startsWith("data:")) {
+      const trimmed = whole.trimStart();
+      if (
+        whole.length > 1_000_000 ||
+        (trimmed.length > 0 && !trimmed.startsWith("{"))
+      ) {
         whole = undefined;
       }
     }

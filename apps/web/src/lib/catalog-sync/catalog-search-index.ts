@@ -7,6 +7,7 @@ import type {
 } from "@cubby/schemas/search";
 import type { CatalogSyncEntity } from "@cubby/schemas/sync";
 import { SEARCH_STOPWORDS } from "@cubby/schemas/values/search-stopwords";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 
 import { normalizeSearchText } from "~/lib/search-normalization";
 
@@ -23,11 +24,15 @@ const SNIPPET_MAX_CHARS = 120;
 const isShortcodeCandidate = (normalized: string): boolean =>
   /^[a-z]{2,5}-[a-z0-9]{3,}$/iu.test(normalized);
 
-/** Splits a normalized query/field into alphanumeric word tokens matching server `searchTerms`. */
-function splitCatalogSearchTerms(text: string): string[] {
-  const normalized = normalizeSearchText(text);
+/** Splits an already-normalized query/field into alphanumeric word tokens matching server `searchTerms`. */
+function splitNormalizedCatalogSearchTerms(normalized: string): string[] {
   if (!normalized) return [];
   return normalized.split(/[^\p{Alphabetic}0-9]+/u).filter(Boolean);
+}
+
+/** Splits a query/field into alphanumeric word tokens matching server `searchTerms`. */
+function splitCatalogSearchTerms(text: string): string[] {
+  return splitNormalizedCatalogSearchTerms(normalizeSearchText(text));
 }
 
 interface ParsedCatalogQuery {
@@ -35,7 +40,7 @@ interface ParsedCatalogQuery {
   readonly terms: readonly string[];
   readonly words: readonly string[];
   readonly oneName: boolean;
-  readonly shortcodeCandidate: boolean;
+  readonly shortcodeKey: string | null;
 }
 
 function parseCatalogSearchQuery(
@@ -43,7 +48,7 @@ function parseCatalogSearchQuery(
 ): ParsedCatalogQuery | undefined {
   const normalized = normalizeSearchText(query);
   if (!normalized) return undefined;
-  const terms = normalized.split(/[^\p{Alphabetic}0-9]+/u).filter(Boolean);
+  const terms = splitNormalizedCatalogSearchTerms(normalized);
   if (terms.length === 0) return undefined;
   const content: string[] = [];
   const seenContent = new Set<string>();
@@ -56,12 +61,18 @@ function parseCatalogSearchQuery(
   const bound = terms.slice(0, -1).some((term) => SEARCH_STOPWORDS.has(term));
   const oneName = content.length === 0 || (content.length === 1 && bound);
   const words = oneName ? terms : content;
+  const canonicalShortcode = parseShortcode(normalized);
+  const shortcodeKey = canonicalShortcode
+    ? normalizeSearchText(canonicalShortcode.shortcode)
+    : isShortcodeCandidate(normalized)
+      ? normalized
+      : null;
   return {
     normalized,
     terms,
     words,
     oneName,
-    shortcodeCandidate: isShortcodeCandidate(normalized),
+    shortcodeKey,
   };
 }
 
@@ -273,9 +284,9 @@ function scoreEntry(
   entry: IndexedCatalogEntry,
   parsed: ParsedCatalogQuery,
 ): ScoredMatch | null {
-  const { normalized, words, shortcodeCandidate } = parsed;
+  const { normalized, words, shortcodeKey } = parsed;
 
-  if (shortcodeCandidate && entry.idLower === normalized) {
+  if (shortcodeKey !== null && entry.idLower === shortcodeKey) {
     return {
       entry,
       tier: 0,
@@ -660,9 +671,10 @@ export class CatalogSearchIndex {
       postingLists.push(list);
     }
 
-    const shortcodeEntityId = parsed.shortcodeCandidate
-      ? this.byShortcodeLower.get(parsed.normalized)
-      : undefined;
+    const shortcodeEntityId =
+      parsed.shortcodeKey !== null
+        ? this.byShortcodeLower.get(parsed.shortcodeKey)
+        : undefined;
 
     if (!allWordsHavePostings) {
       if (!shortcodeEntityId) return [];

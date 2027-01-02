@@ -3,7 +3,6 @@ import {
   Component,
   createElement,
   type ComponentType,
-  type ErrorInfo,
   memo,
   type ReactNode,
   Suspense,
@@ -548,8 +547,6 @@ class SpecimenBoundary extends Component<
   static getDerivedStateFromError(error: unknown) {
     return { error };
   }
-
-  override componentDidCatch(_error: unknown, _info: ErrorInfo) {}
 
   override render() {
     if (this.state.error != null)

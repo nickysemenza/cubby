@@ -9,7 +9,6 @@ const loadPriceQualityRecords = qualityRecords("price", price, {
   hasSource: sql<boolean>`(${price.sourceUrl} IS NOT NULL OR ${hasTextSql(sql`${price.note}`)})`,
 });
 
-/** Bump when the rules or their declared scoring metadata change. */
 const PRICE_QUALITY_RULES_VERSION = 1;
 
 export const priceChecks = defineStoredEntityChecks({

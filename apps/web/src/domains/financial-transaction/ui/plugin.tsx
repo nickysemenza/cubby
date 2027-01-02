@@ -1,6 +1,5 @@
 import { lazy, Suspense } from "react";
 import type { UseFormReturn } from "react-hook-form";
-import { z } from "zod";
 
 import {
   receiptInvestigationActions,
@@ -30,9 +29,9 @@ function FinancialTransactionEditorFields({
   onConflictResolved,
   onSaveBlockedChange,
 }: EntityEditorFieldsProps) {
-  const transactionForm = z
-    .custom<UseFormReturn<FinancialTransactionFormValues>>()
-    .parse(form);
+  // SAFETY: FinancialTransactionEditorFields is only registered for financialTransaction forms.
+  const transactionForm =
+    form as unknown as UseFormReturn<FinancialTransactionFormValues>;
   return (
     <Suspense fallback={null}>
       <FinancialTransactionFormFields

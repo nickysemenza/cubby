@@ -597,6 +597,21 @@ function assertInteractiveOwner(
   }
 }
 
+function checkInPreviewFingerprint(
+  programRow: { id: string; updatedAt: Date },
+  checkInDate: string,
+  proposal: unknown,
+): Promise<string> {
+  return sha256Hex(
+    canonicalJson([
+      programRow.id,
+      programRow.updatedAt.toISOString(),
+      checkInDate,
+      proposal,
+    ]),
+  );
+}
+
 export function createCoachingService(deps: CoachingServiceDeps) {
   const getNow = () => deps.now?.() ?? new Date();
   const getToday = () => householdLocalDate(getNow());
@@ -896,12 +911,11 @@ export function createCoachingService(deps: CoachingServiceDeps) {
     options: {
       forceDiaryFrom?: string;
       to?: string;
-      persistAll?: boolean;
     } = {},
   ): Promise<number> {
     const today = getToday();
     const to = options.to ?? (today >= from ? today : from);
-    const priorReplayState = await deps.repo.getReplayState?.(member.id);
+    const priorReplayState = await deps.repo.getReplayState(member.id);
     const computed = await replay({
       member,
       requestedFrom: from,
@@ -909,36 +923,12 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       forceDiaryFrom: options.forceDiaryFrom,
     });
     if (computed.nutritionStale) return 0;
-    if (deps.repo.getReplayState) {
-      await persistSnapshot(
-        member,
-        computed,
-        to,
-        priorReplayState?.writeToken ?? null,
-      );
-    } else {
-      const toPersist = options.persistAll
-        ? computed.allStates
-        : computed.requestedStates;
-      const existing = await deps.repo.listDailyStates(
-        member.id,
-        toPersist[0]?.date ?? from,
-        to,
-      );
-      const existingKey = new Map(
-        existing.map((row) => [
-          row.date,
-          persistedStateKey({ ...row, payload: null }),
-        ]),
-      );
-      await deps.repo.upsertDailyStates(
-        member.id,
-        toPersist.filter(
-          (state) => existingKey.get(state.date) !== persistedStateKey(state),
-        ),
-        computed.revision,
-      );
-    }
+    await persistSnapshot(
+      member,
+      computed,
+      to,
+      priorReplayState?.writeToken ?? null,
+    );
     return computed.requestedStates.length;
   }
 
@@ -1141,57 +1131,54 @@ export function createCoachingService(deps: CoachingServiceDeps) {
         historySummary: CoachingHistorySummaryOut;
       } | null = null;
 
-      let priorReplayToken: string | null = null;
-      if (deps.repo.getReplayState) {
-        const [replayState, revision, hasPending] = await Promise.all([
-          deps.repo.getReplayState(member.id),
-          deps.repo.getReplayRevision(member.id),
-          deps.repo.hasPendingCoachingInputs
-            ? deps.repo.hasPendingCoachingInputs(member.id, asOf)
-            : Promise.resolve(false),
-        ]);
-        priorReplayToken = replayState?.writeToken ?? null;
-        const [storedRevision, computedOn] =
-          replayState?.lastComputedRevision?.split("|") ?? [];
-        const fresh =
-          !hasPending &&
-          replayState != null &&
-          replayState.algorithmVersion === COACHING_ALGORITHM_VERSION &&
-          replayState.computedThroughDate != null &&
-          replayState.computedThroughDate >= asOfDate &&
-          (replayState.earliestDirtyDate == null ||
-            replayState.earliestDirtyDate > asOfDate) &&
-          // A day open at computation may have closed since the snapshot.
-          (computedOn === today ||
-            (computedOn != null && asOfDate < computedOn)) &&
-          revision != null &&
-          storedRevision === revision;
-        if (fresh) {
-          const [rawPrograms, checkIns, historySummary, storedRows] =
-            await Promise.all([
-              deps.repo.listPrograms(member.id),
-              deps.repo.listCheckIns(member.id),
-              deps.repo.getHistorySummary(member.id),
-              deps.repo.listDailyStates(member.id, "0001-01-01", asOfDate),
-            ]);
-          const hydrated = storedRows
-            .map(dailyStateFromRow)
-            .filter((s): s is ComputedDayState => s !== null);
-          if (hydrated.length === storedRows.length && hydrated.length > 0) {
-            const programs = targetTimeline(rawPrograms, checkIns);
-            const requestedStates = hydrated.filter((s) => s.date >= from);
-            if (requestedStates.length === input.rangeDays) {
-              computed = {
-                today,
-                nutritionStale: false,
-                allStates: hydrated,
-                requestedStates,
-                rawPrograms,
-                programs,
-                checkIns,
-                historySummary,
-              };
-            }
+      const [replayState, revision, hasPending] = await Promise.all([
+        deps.repo.getReplayState(member.id),
+        deps.repo.getReplayRevision(member.id),
+        deps.repo.hasPendingCoachingInputs
+          ? deps.repo.hasPendingCoachingInputs(member.id, asOf)
+          : Promise.resolve(false),
+      ]);
+      const priorReplayToken = replayState?.writeToken ?? null;
+      const [storedRevision, computedOn] =
+        replayState?.lastComputedRevision?.split("|") ?? [];
+      const fresh =
+        !hasPending &&
+        replayState != null &&
+        replayState.algorithmVersion === COACHING_ALGORITHM_VERSION &&
+        replayState.computedThroughDate != null &&
+        replayState.computedThroughDate >= asOfDate &&
+        (replayState.earliestDirtyDate == null ||
+          replayState.earliestDirtyDate > asOfDate) &&
+        // A day open at computation may have closed since the snapshot.
+        (computedOn === today ||
+          (computedOn != null && asOfDate < computedOn)) &&
+        revision != null &&
+        storedRevision === revision;
+      if (fresh) {
+        const [rawPrograms, checkIns, historySummary, storedRows] =
+          await Promise.all([
+            deps.repo.listPrograms(member.id),
+            deps.repo.listCheckIns(member.id),
+            deps.repo.getHistorySummary(member.id),
+            deps.repo.listDailyStates(member.id, "0001-01-01", asOfDate),
+          ]);
+        const hydrated = storedRows
+          .map(dailyStateFromRow)
+          .filter((s): s is ComputedDayState => s !== null);
+        if (hydrated.length === storedRows.length && hydrated.length > 0) {
+          const programs = targetTimeline(rawPrograms, checkIns);
+          const requestedStates = hydrated.filter((s) => s.date >= from);
+          if (requestedStates.length === input.rangeDays) {
+            computed = {
+              today,
+              nutritionStale: false,
+              allStates: hydrated,
+              requestedStates,
+              rawPrograms,
+              programs,
+              checkIns,
+              historySummary,
+            };
           }
         }
       }
@@ -1203,7 +1190,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
           toDate: asOfDate,
         });
         computed = replayed;
-        if (!replayed.nutritionStale && deps.repo.getReplayState) {
+        if (!replayed.nutritionStale) {
           try {
             await persistSnapshot(member, replayed, asOfDate, priorReplayToken);
           } catch {
@@ -1574,13 +1561,10 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       return {
         memberId: member.shortcode,
         checkInDate,
-        previewFingerprint: await sha256Hex(
-          canonicalJson([
-            programRowForDate.id,
-            programRowForDate.updatedAt.toISOString(),
-            checkInDate,
-            liveProposal,
-          ]),
+        previewFingerprint: await checkInPreviewFingerprint(
+          programRowForDate,
+          checkInDate,
+          liveProposal,
         ),
         existingDecision: existingDecision
           ? toCheckInOut(member.shortcode, existingDecision)
@@ -1647,13 +1631,10 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       if (
         input.expectedPreviewFingerprint !== undefined &&
         input.expectedPreviewFingerprint !==
-          (await sha256Hex(
-            canonicalJson([
-              programRow.id,
-              programRow.updatedAt.toISOString(),
-              input.checkInDate,
-              proposal,
-            ]),
+          (await checkInPreviewFingerprint(
+            programRow,
+            input.checkInDate,
+            proposal,
           ))
       ) {
         throw createAppError(
@@ -2073,10 +2054,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
     /** Refresh one member off the request path. Returns one when today was computed. */
     async refreshMemberState(member: ResolvedCoachingMember): Promise<number> {
       const today = getToday();
-      return persistReplay(member, today, {
-        to: today,
-        persistAll: true,
-      });
+      return persistReplay(member, today, { to: today });
     },
   };
 }

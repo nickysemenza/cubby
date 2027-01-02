@@ -73,12 +73,13 @@ const DEFAULT_MAX_FINANCE_MERGES = 6;
 const DEFAULT_MAX_P2P_BOOKINGS = 8;
 const DEFAULT_MAX_REFUND_BOOKINGS = 8;
 
-type PurchaseAutoMerge = PurchaseConvergenceAction;
+const purchaseMergeDedupeKey = (action: PurchaseConvergenceAction) =>
+  `duplicate:purchase:${identityPairKey("purchase", action.settled.id, action.unallocated.id)}`;
 
 /** Re-run both directions of uniqueness before folding a provable duplicate pair. */
 async function autoMergeDuplicatePurchasePair(
   db: Database,
-  action: PurchaseAutoMerge,
+  action: PurchaseConvergenceAction,
   actor: ActorContext,
 ): Promise<boolean> {
   const settledDate = action.settled.date!;
@@ -98,7 +99,7 @@ async function autoMergeDuplicatePurchasePair(
       purchases,
       distinctPairs,
     }).find(
-      (match): match is PurchaseAutoMerge =>
+      (match): match is PurchaseConvergenceAction =>
         match.kind === "auto_merge" &&
         match.settled.id === action.settled.id &&
         match.unallocated.id === action.unallocated.id &&
@@ -511,8 +512,6 @@ export async function convergeFinanceDuplicatesPage(
           distinctPairs,
         });
 
-  const purchaseMergeDedupeKey = (action: PurchaseAutoMerge) =>
-    `duplicate:purchase:${identityPairKey("purchase", action.settled.id, action.unallocated.id)}`;
   const previouslyBlockedPurchases = await existingNeedsYouDedupeKeys(
     db,
     purchaseMerges.map(purchaseMergeDedupeKey),
@@ -1080,50 +1079,52 @@ async function convergeTargetedSplitOrderPayments(
   actor: ReturnType<typeof systemActor>,
 ): Promise<boolean> {
   const q = repositoryQueries(db);
-  let incomplete = false;
-  const splitTargetIds = new Set<string>(purchaseIds);
-  if (purchaseIds.length || vendorIds.length) {
+  // splitOrderPayments(db, recheck) scans all open split-order candidates for
+  // recheck's vendor, so one live representative Purchase per distinct vendor
+  // covers both purchase hints and vendor-only hints without repeated scans.
+  const representativeByVendor = new Map<string, string>();
+  const remainingVendorHints = new Set<string>(vendorIds);
+
+  if (purchaseIds.length) {
     const { rows: relatedOrders } = await q.execute<{
       id: string;
       vendor_id: string | null;
-      date: string | null;
     }>(sql`
       SELECT
         p.id::text AS id,
-        p."vendorId"::text AS vendor_id,
-        p.date::text AS date
+        p."vendorId"::text AS vendor_id
       FROM "Purchase" p
-      WHERE p.id = ANY(${uuidArrayParam(purchaseIds)})
+      WHERE ${notDeleted("p")}
+        AND p.id = ANY(${uuidArrayParam(purchaseIds)})
     `);
-    const touchedVendors = new Set<string>(vendorIds);
-    const dates: string[] = [];
     for (const row of relatedOrders) {
-      if (row.vendor_id) touchedVendors.add(row.vendor_id);
-      if (row.date) dates.push(row.date);
-    }
-    if (touchedVendors.size && dates.length) {
-      dates.sort();
-      const minDate = shiftPlainDate(dates[0]!, -14);
-      const maxDate = shiftPlainDate(dates.at(-1)!, 14);
-      const { rows: sameVendorUnpaid } = await q.execute<{ id: string }>(sql`
-        SELECT p.id::text AS id
-        FROM "Purchase" p
-        WHERE ${notDeleted("p")}
-          AND p."vendorId" = ANY(${uuidArrayParam([...touchedVendors])})
-          AND p.date BETWEEN ${minDate}::date AND ${maxDate}::date
-          AND NOT EXISTS (
-            SELECT 1 FROM "FinancialTransactionAllocation" fa
-            WHERE fa."purchaseId" = p.id AND ${notDeleted("fa")}
-          )
-        LIMIT 101
-      `);
-      if (sameVendorUnpaid.length > 100) incomplete = true;
-      for (const row of sameVendorUnpaid.slice(0, 100))
-        splitTargetIds.add(row.id);
+      if (!row.vendor_id) continue;
+      if (!representativeByVendor.has(row.vendor_id)) {
+        representativeByVendor.set(row.vendor_id, row.id);
+      }
+      remainingVendorHints.delete(row.vendor_id);
     }
   }
 
-  for (const targetId of splitTargetIds) {
+  if (remainingVendorHints.size) {
+    const { rows: vendorRepresentatives } = await q.execute<{
+      vendor_id: string;
+      id: string;
+    }>(sql`
+      SELECT DISTINCT ON (p."vendorId")
+        p."vendorId"::text AS vendor_id,
+        p.id::text AS id
+      FROM "Purchase" p
+      WHERE ${notDeleted("p")}
+        AND p."vendorId" = ANY(${uuidArrayParam([...remainingVendorHints])})
+      ORDER BY p."vendorId", p.date DESC NULLS LAST, p.id
+    `);
+    for (const row of vendorRepresentatives) {
+      representativeByVendor.set(row.vendor_id, row.id);
+    }
+  }
+
+  for (const targetId of representativeByVendor.values()) {
     const proposedList = await splitOrderPayments(
       db,
       parseEntityId("purchase", targetId),
@@ -1134,7 +1135,7 @@ async function convergeTargetedSplitOrderPayments(
       );
     }
   }
-  return incomplete;
+  return false;
 }
 
 async function convergeTargetedTwinTransactions(
@@ -1227,6 +1228,7 @@ async function convergeTargetedDuplicatePurchases(
           FROM "Expense" e
           WHERE e."purchaseId" = p.id
             AND ${notDeleted("e")}
+            AND ${sql.raw(actualExpenseSql("e"))}
             AND e."economicRole" = ${vendorRole}
         )
       )::text AS total_minor
@@ -1236,7 +1238,7 @@ async function convergeTargetedDuplicatePurchases(
       AND p.date IS NOT NULL
   `);
   const seenWindows = new Set<string>();
-  const purchaseMerges: PurchaseAutoMerge[] = [];
+  const purchaseMerges: PurchaseConvergenceAction[] = [];
   const seenMergeKeys = new Set<string>();
   for (const win of pWindows) {
     if (!win.date || !win.total_minor) continue;
@@ -1257,7 +1259,7 @@ async function convergeTargetedDuplicatePurchases(
       distinctPairs,
     })) {
       if (action.kind !== "auto_merge") continue;
-      const key = `duplicate:purchase:${identityPairKey("purchase", action.settled.id, action.unallocated.id)}`;
+      const key = purchaseMergeDedupeKey(action);
       if (!seenMergeKeys.has(key)) {
         seenMergeKeys.add(key);
         purchaseMerges.push(action);
@@ -1266,13 +1268,10 @@ async function convergeTargetedDuplicatePurchases(
   }
   const previouslyBlocked = await existingNeedsYouDedupeKeys(
     db,
-    purchaseMerges.map(
-      (action) =>
-        `duplicate:purchase:${identityPairKey("purchase", action.settled.id, action.unallocated.id)}`,
-    ),
+    purchaseMerges.map(purchaseMergeDedupeKey),
   );
   for (const action of purchaseMerges) {
-    const dedupeKey = `duplicate:purchase:${identityPairKey("purchase", action.settled.id, action.unallocated.id)}`;
+    const dedupeKey = purchaseMergeDedupeKey(action);
     if (previouslyBlocked.has(dedupeKey)) continue;
     await page.attempt("purchase", PURCHASE_STAGE + dedupeKey, () =>
       autoMergeDuplicatePurchasePair(db, action, actor),

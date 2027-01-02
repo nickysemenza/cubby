@@ -50,6 +50,7 @@ public final class ConnectedSectionModel: Identifiable {
             totalCount = result.totalCount
             error = nil
             loaded = true
+        } catch  where error.isCancellation {
         } catch {
             self.error = error.userMessage
         }
@@ -96,6 +97,7 @@ public final class ConnectedRecordsPreviewModel {
                 allowedDirectRelations: allowedDirectRelations
             )
             error = nil
+        } catch  where error.isCancellation {
         } catch {
             self.error = error.userMessage
         }

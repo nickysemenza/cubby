@@ -1554,8 +1554,8 @@ describe("cross-store purchase merge", () => {
         checksum: "e".repeat(64),
         outputFingerprint: "syn-legacy-fp",
       });
-    // Also remove item_line distinction by giving both 0 item_lines? Even with allocation basis
-    // or equal item_line count, shared accepted-source lookup picks the legacy order over the bank placeholder.
+    // Even with allocation basis or equal item_line count, shared
+    // accepted-source lookup picks the legacy order over the bank placeholder.
     await getDb(ctx.db)
       .update(expense)
       .set({ lineBasis: "allocation" })

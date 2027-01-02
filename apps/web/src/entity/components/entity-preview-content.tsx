@@ -167,6 +167,46 @@ function nodeTrailingMeta(metadata: Record<string, string>): string | null {
   return first ?? null;
 }
 
+function RelatedRecordRow({
+  node,
+}: {
+  node: {
+    entityKind: Entity;
+    entityId: string;
+    label: string;
+    image?: Parameters<typeof EntityIdentityMark>[0]["displayImage"];
+    metadata: Parameters<typeof nodeTrailingMeta>[0];
+  };
+}) {
+  const trailing = nodeTrailingMeta(node.metadata);
+  return (
+    <>
+      <EntityIdentityMark
+        entity={node.entityKind}
+        id={node.entityId}
+        name={node.label}
+        displayImage={node.image ?? null}
+        size="inline"
+      />
+      <span className="min-w-0 flex-1 truncate">
+        <EntityRefLink
+          entity={node.entityKind}
+          id={node.entityId}
+          name={node.label}
+          displayImage={node.image ?? null}
+          bare
+          className="truncate font-medium"
+        />
+      </span>
+      {trailing && (
+        <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
+          {trailing}
+        </span>
+      )}
+    </>
+  );
+}
+
 function PreviewRelatedRecords({
   entity,
   id,
@@ -237,7 +277,6 @@ function PreviewRelatedRecords({
         const remaining = branch.totalCount - items.length;
         const singleNode = items[0];
         if (density === "compact" && branch.totalCount === 1 && singleNode) {
-          const trailing = nodeTrailingMeta(singleNode.metadata);
           return (
             <LinkedRecordProvider
               key={branch.relationshipKey}
@@ -251,29 +290,8 @@ function PreviewRelatedRecords({
                   {branch.label}
                 </Eyebrow>
                 <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                  <EntityIdentityMark
-                    entity={singleNode.entityKind}
-                    id={singleNode.entityId}
-                    name={singleNode.label}
-                    displayImage={singleNode.image ?? null}
-                    size="inline"
-                  />
-                  <span className="min-w-0 flex-1 truncate">
-                    <EntityRefLink
-                      entity={singleNode.entityKind}
-                      id={singleNode.entityId}
-                      name={singleNode.label}
-                      displayImage={singleNode.image ?? null}
-                      bare
-                      className="truncate font-medium"
-                    />
-                  </span>
+                  <RelatedRecordRow node={singleNode} />
                 </div>
-                {trailing && (
-                  <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
-                    {trailing}
-                  </span>
-                )}
               </div>
             </LinkedRecordProvider>
           );
@@ -290,38 +308,14 @@ function PreviewRelatedRecords({
             </div>
             <LinkedRecordProvider value={{ relationship: branch.label }}>
               <div className="flex flex-col divide-y divide-border border-y border-border">
-                {items.map((node) => {
-                  const trailing = nodeTrailingMeta(node.metadata);
-                  return (
-                    <div
-                      key={entityRefKey(node.entityKind, node.entityId)}
-                      className="flex min-w-0 items-center gap-1.5 py-1 text-xs"
-                    >
-                      <EntityIdentityMark
-                        entity={node.entityKind}
-                        id={node.entityId}
-                        name={node.label}
-                        displayImage={node.image ?? null}
-                        size="inline"
-                      />
-                      <span className="min-w-0 flex-1 truncate">
-                        <EntityRefLink
-                          entity={node.entityKind}
-                          id={node.entityId}
-                          name={node.label}
-                          displayImage={node.image ?? null}
-                          bare
-                          className="truncate font-medium"
-                        />
-                      </span>
-                      {trailing && (
-                        <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
-                          {trailing}
-                        </span>
-                      )}
-                    </div>
-                  );
-                })}
+                {items.map((node) => (
+                  <div
+                    key={entityRefKey(node.entityKind, node.entityId)}
+                    className="flex min-w-0 items-center gap-1.5 py-1 text-xs"
+                  >
+                    <RelatedRecordRow node={node} />
+                  </div>
+                ))}
                 {remaining > 0 && (
                   <span className="py-1 font-mono text-2xs text-muted-foreground">
                     +{remaining} more
@@ -529,7 +523,10 @@ function UsdaFoodPreviewContent({
   seedName,
   onNameResolved,
   onRecordResolved,
-}: { fdcId: number } & CompactPreviewPresentation) {
+}: { fdcId: number } & Omit<
+  CompactPreviewPresentation,
+  "density" | "includeRelations" | "excludeRelationTargets"
+>) {
   const query = useQuery(usdaFood.detail.queryOptions({ id: fdcId }));
   const identity = showIdentityHeader ? (
     <PreviewIdentityHeader
@@ -682,7 +679,6 @@ function RecordPreview({
     return (
       <UsdaFoodPreviewContent
         fdcId={fdcIdFromParam(id)}
-        density={density}
         showOpenAction={showOpenAction}
         showIdentityHeader={showIdentityHeader}
         seedName={seedName}

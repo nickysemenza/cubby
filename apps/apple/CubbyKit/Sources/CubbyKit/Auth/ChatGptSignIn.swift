@@ -39,24 +39,11 @@
         }
     }
 
-    extension Data {
-        var chatGptBase64URL: String {
-            base64EncodedString().replacingOccurrences(of: "+", with: "-")
-                .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
-        }
-    }
-
     struct ChatGptAuthorizationAttempt: Sendable {
         let host: ChatGptAuthorizationHost
-        let state = random()
-        let nonce = random()
-        let verifier = random()
-
-        private static func random() -> String {
-            var generator = SystemRandomNumberGenerator()
-            return Data((0..<32).map { _ in UInt8.random(in: .min ... .max, using: &generator) })
-                .chatGptBase64URL
-        }
+        let state = CliAuthRequest.makeNonce()
+        let nonce = CliAuthRequest.makeNonce()
+        let verifier = CliAuthRequest.makeNonce()
 
         func authorizationURL(redirect: URL) throws -> URL {
             var components = URLComponents(string: "https://auth.openai.com/api/accounts/authorize")!
@@ -66,7 +53,7 @@
                 "scope": "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct",
                 "resource": "https://api.openai.com/v1", "state": state, "nonce": nonce,
                 "code_challenge_method": "S256",
-                "code_challenge": Data(SHA256.hash(data: Data(verifier.utf8))).chatGptBase64URL,
+                "code_challenge": Data(SHA256.hash(data: Data(verifier.utf8))).base64URLEncodedString,
             ]
             if host.clientId == nil { values["agent_name_hint"] = "Cubby" }
             if case .value(.some(let email)) = host.loginHint { values["login_hint"] = email }
@@ -220,24 +207,63 @@
         }
 
         private func respond(_ connection: NWConnection, status: Int, callback: URL? = nil) {
+            let reason = status == 200 ? "OK" : status == 404 ? "Not Found" : "Bad Request"
             let body =
                 status == 200 ? "Authorization received. Return to Cubby." : "Invalid sign-in callback."
             let response =
-                "HTTP/1.1 \(status) \(status == 200 ? "OK" : "Bad Request")\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)"
+                "HTTP/1.1 \(status) \(reason)\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)"
             connection.send(
                 content: Data(response.utf8),
                 completion: .contentProcessed { [weak self] error in
-                    connection.cancel()
+                    if let error {
+                        connection.cancel()
+                        Task { @MainActor in
+                            guard let self else { return }
+                            self.connections.removeAll { $0 === connection }
+                            if callback != nil {
+                                self.continuation.finish(throwing: error)
+                            }
+                        }
+                        return
+                    }
                     Task { @MainActor in
-                        guard let self else { return }
-                        self.connections.removeAll { $0 === connection }
-                        if let error, callback != nil {
-                            self.continuation.finish(throwing: error)
-                        } else if let callback {
-                            self.continuation.yield(callback); self.continuation.finish()
+                        guard let self else {
+                            connection.cancel()
+                            return
+                        }
+                        self.drain(connection) { [weak self] in
+                            Task { @MainActor in
+                                connection.cancel()
+                                guard let self else { return }
+                                self.connections.removeAll { $0 === connection }
+                                if let callback {
+                                    self.continuation.yield(callback)
+                                    self.continuation.finish()
+                                }
+                            }
                         }
                     }
                 })
+        }
+
+        /// Drains until the client closes or errors (it will: `Connection: close`), then runs
+        /// cleanup so tearing down the connection does not RST bytes before the browser reads them.
+        private func drain(_ connection: NWConnection, then cleanup: @escaping @Sendable () -> Void) {
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) {
+                [weak self] _, _, complete, error in
+                if complete || error != nil {
+                    cleanup()
+                } else {
+                    Task { @MainActor in
+                        guard let self else {
+                            connection.cancel()
+                            cleanup()
+                            return
+                        }
+                        self.drain(connection, then: cleanup)
+                    }
+                }
+            }
         }
     }
 #endif

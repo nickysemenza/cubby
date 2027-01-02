@@ -24,6 +24,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { decision } from "~/server/db/tables/field-provenance";
 import { createAppError } from "~/server/errors/app-error";
+import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 import { createLogger } from "~/server/observability/log";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
@@ -41,6 +42,25 @@ import { refreshCategoryPrecedents } from "./prediction-refresh";
 import { recordScopeKey } from "./provenance-keys";
 
 const log = createLogger("field-decisions");
+
+const sameFieldValue = (left: unknown, right: unknown): boolean => {
+  if (Object.is(left, right)) return true;
+  if (left === undefined || right === undefined) return false;
+  if (
+    typeof left !== "object" ||
+    left === null ||
+    typeof right !== "object" ||
+    right === null
+  )
+    return false;
+  if (left instanceof Date && right instanceof Date)
+    return Object.is(left.getTime(), right.getTime());
+  if (left instanceof Date || right instanceof Date) return false;
+  return (
+    canonicalJson(jsonSnapshot.parse(left)) ===
+    canonicalJson(jsonSnapshot.parse(right))
+  );
+};
 
 type FieldEdit = {
   field: string;
@@ -202,7 +222,7 @@ async function recordFieldEdits(
           : actor.agentId
             ? "agent"
             : "member",
-      actorId: actor.userId,
+      actorId: actor.agentId ?? actor.userId,
     };
   });
   await repositoryQueries(db).insert(decision).values(rows);
@@ -232,19 +252,26 @@ export async function settleFieldEdits(
     plan.entity === "product" && edits.find((edit) => edit.field === "brandId");
   if (brand && typeof brand.to === "string") {
     const [peer] = (
-      await repositoryQueries(db).execute<{ name: string; shortcode: string }>(
-        sql`SELECT peer.name, peer.shortcode
+      await repositoryQueries(db).execute<{
+        name: string;
+        shortcode: string;
+        brandName: string | null;
+      }>(
+        sql`SELECT peer.name, peer.shortcode, v.name AS "brandName"
           FROM "Product" current
           JOIN "Product" peer ON peer.name = current.name
             AND peer."brandId" = ${brand.to}::uuid AND ${notDeleted("peer")}
             AND (peer.size, peer.attributes) IS NOT DISTINCT FROM (current.size, current.attributes)
+          LEFT JOIN "Vendor" v ON v.id = peer."brandId"
           WHERE current.id = ${recordId}::uuid AND peer.id <> current.id`,
       )
     ).rows;
     if (peer)
       throw createAppError(
         "PRODUCT_ALREADY_EXISTS",
-        `A product named “${peer.name}” by “${brand.to}” already exists: ${peer.shortcode}.`,
+        peer.brandName
+          ? `A product named “${peer.name}” by “${peer.brandName}” already exists: ${peer.shortcode}.`
+          : `A product named “${peer.name}” already exists: ${peer.shortcode}.`,
       );
   }
 
@@ -265,7 +292,7 @@ export async function settleFieldEdits(
       plan.entity,
       recordId,
       Object.keys(changes).filter(
-        (key) => changes[key]?.from !== changes[key]?.to,
+        (key) => !sameFieldValue(changes[key]?.from, changes[key]?.to),
       ),
     );
   if (

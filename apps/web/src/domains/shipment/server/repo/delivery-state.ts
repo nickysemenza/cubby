@@ -83,6 +83,27 @@ function formatTwelveHour(hour24: number, minute: number): string {
   return `${hour12}:${String(minute).padStart(2, "0")} ${period}`;
 }
 
+export const deliveryStateFor = (
+  states: ReadonlyMap<string, ShipmentDeliveryState>,
+  id: string,
+) => states.get(id) ?? states.get(id.toLowerCase());
+
+export function formatEtaWindowLabel(
+  dayLabel: string,
+  bounds: ShipmentEstimateBounds | null | undefined,
+  window: string | null | undefined,
+  requireWindowForRange = false,
+): string | null {
+  if (
+    bounds &&
+    bounds.from !== bounds.until &&
+    (!requireWindowForRange || window)
+  ) {
+    return window ?? null;
+  }
+  return [dayLabel, window].filter(Boolean).join(" · ");
+}
+
 function parseClockMinutes(
   hourRaw: string,
   minuteRaw: string | undefined,
@@ -98,14 +119,6 @@ function parseClockMinutes(
     label: `${hour}:${String(minute).padStart(2, "0")} ${period}`,
     minutes: hour24 * 60 + minute,
   };
-}
-
-function normalizeClockToken(
-  hourRaw: string,
-  minuteRaw: string | undefined,
-  meridiemRaw: string,
-): string | null {
-  return parseClockMinutes(hourRaw, minuteRaw, meridiemRaw)?.label ?? null;
 }
 
 const CLOCK_PART = String.raw`(\d{1,2})(?::(\d{2}))?\s*([ap](?:\.?\s?m\.?)?)`;
@@ -140,7 +153,8 @@ function explicitEtaClock(raw: string): {
 
   const deadline = DEADLINE_CLOCK_PATTERN.exec(raw);
   if (!deadline) return null;
-  const clock = normalizeClockToken(deadline[2]!, deadline[3], deadline[4]!);
+  const clock =
+    parseClockMinutes(deadline[2]!, deadline[3], deadline[4]!)?.label ?? null;
   return clock
     ? {
         label: `${deadline[1]!.toLowerCase()} ${clock}`,
@@ -188,8 +202,7 @@ export function resolveDeliveryEstimate(
         etaDay &&
         /^\d{4}-\d{2}-\d{2}$/u.test(etaDay) &&
         clock?.startMinutes != null &&
-        clock.endMinutes != null &&
-        clock.startMinutes < clock.endMinutes
+        clock.endMinutes != null
       ) {
         const start = householdDateTime(etaDay, clock.startMinutes);
         const end = householdDateTime(etaDay, clock.endMinutes);
@@ -286,6 +299,7 @@ export function deriveEffectiveDeliveryStatus(
 /** The household day of a `ShipmentObservation o`'s event, or NULL when undated. */
 export const shipmentObservationDaySql = sql`CASE WHEN o.event->'time'->>'kind' = ${"instant"} THEN ((o.event->'time'->>'value')::timestamptz AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date
   WHEN o.event->'time'->>'kind' = ${"date"} THEN (o.event->'time'->>'value')::date
+  WHEN o.event->'time'->>'kind' = ${"local"} AND nullif(btrim(o.event->'time'->>'timezone'), '') IS NOT NULL AND pg_input_is_valid((o.event->'time'->>'value') || ' ' || btrim(o.event->'time'->>'timezone'), ${"timestamptz"}) THEN (((o.event->'time'->>'value') || ' ' || btrim(o.event->'time'->>'timezone'))::timestamptz AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date
   WHEN o.event->'time'->>'kind' = ${"local"} AND pg_input_is_valid(o.event->'time'->>'value', ${"timestamp"}) THEN (o.event->'time'->>'value')::timestamp::date END`;
 
 const datedDeliveryForecast = sql`e.forecast AND e.kind = ${shipmentEventKind.enum.delivered} AND e.day IS NOT NULL`;
@@ -336,10 +350,7 @@ export const shipmentObservationRowsSql = sql`
     o.event->'time'->>'kind' AS "timeKind",
     o.event->'time'->>'value' AS "timeValue",
     o.event->>'timeBasis' = ${shipmentTimeBasis.enum.estimate} AS forecast,
-    CASE
-      WHEN o.event->'time'->>'kind' = ${"local"} AND nullif(btrim(o.event->'time'->>'timezone'), '') IS NOT NULL AND pg_input_is_valid((o.event->'time'->>'value') || ' ' || btrim(o.event->'time'->>'timezone'), ${"timestamptz"}) THEN (((o.event->'time'->>'value') || ' ' || btrim(o.event->'time'->>'timezone'))::timestamptz AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date
-      ELSE ${shipmentObservationDaySql}
-    END AS day,
+    ${shipmentObservationDaySql} AS day,
     CASE
       WHEN o.event->'time'->>'kind' = ${"instant"} AND pg_input_is_valid(o.event->'time'->>'value', ${"timestamptz"}) THEN (o.event->'time'->>'value')::timestamptz
       WHEN o.event->'time'->>'kind' = ${"local"} AND nullif(btrim(o.event->'time'->>'timezone'), '') IS NOT NULL AND pg_input_is_valid((o.event->'time'->>'value') || ' ' || btrim(o.event->'time'->>'timezone'), ${"timestamptz"}) THEN ((o.event->'time'->>'value') || ' ' || btrim(o.event->'time'->>'timezone'))::timestamptz
@@ -382,6 +393,44 @@ const calendarStateRow = stateRow.extend({
   deliveryNoticeDay: z.string().nullable(),
 });
 
+const shipmentDeliveryStateLateralSql = (
+  shipmentIdExpr: SQL,
+  options?: { includeDeliveryDays?: boolean },
+) => sql`CROSS JOIN LATERAL (
+  SELECT (array_agg(e.kind ORDER BY e.day DESC NULLS LAST,
+    ${shipmentEventKindPrecedenceSql(sql`e.kind`)} DESC,
+    e."lastSeenAt" DESC, e.id) FILTER (WHERE NOT e.forecast))[1] AS "latestKind",
+    max(e.day) FILTER (WHERE NOT e.forecast) AS "lastEventDay",
+    ${
+      options?.includeDeliveryDays
+        ? sql`max(e.day) FILTER (WHERE NOT e.forecast AND NOT e.notification AND e.kind = ${shipmentEventKind.enum.delivered}) AS "deliveredDay",
+    max(e.day) FILTER (WHERE e.notification AND e.kind = ${shipmentEventKind.enum.delivered}) AS "deliveryNoticeDay",`
+        : sql``
+    }
+    ${shipmentObservationEtaDaySql} AS "etaDay",
+    ${shipmentObservationEtaCandidatesSql} AS "etaCandidates",
+    bool_or(NOT e.forecast AND e.kind = ${shipmentEventKind.enum.delivered}) AS delivered,
+    bool_or(NOT e.forecast AND e.kind IN (${shipmentEventKind.enum.cancelled}, ${shipmentEventKind.enum.returned})) AS closed
+  FROM (
+    SELECT o.id, o."firstSeenAt", o."lastSeenAt", o.event->>'kind' AS kind,
+      c.source->>'kind' = ${"carrier_api"} AS carrier,
+      o.event->'estimateBounds' AS bounds,
+      ${
+        options?.includeDeliveryDays
+          ? sql`coalesce(o.event->>'timeBasis', '') = ${shipmentTimeBasis.enum.notification_received} AS notification,`
+          : sql``
+      }
+      o.event->>'rawStatus' AS "rawStatus",
+      o.event->'time'->>'kind' AS "timeKind",
+      o.event->'time'->>'value' AS "timeValue",
+      coalesce(o.event->>'timeBasis', '') = ${shipmentTimeBasis.enum.estimate} AS forecast,
+      ${shipmentObservationDaySql} AS day
+    FROM "ShipmentObservation" o
+    JOIN "ShipmentSourceCapture" c ON c.id = o."sourceCaptureId"
+    WHERE o."shipmentId" = ${shipmentIdExpr} AND o."supersededById" IS NULL
+  ) e
+) t`;
+
 /**
  * Shipments whose delivery date, active forecast, or out-for-delivery report
  * falls inside `[startDate, endInclusive]`.
@@ -404,32 +453,7 @@ export async function loadCalendarShipmentDates(
       t.delivered,
       t.closed
     FROM "Shipment"
-    CROSS JOIN LATERAL (
-      SELECT (array_agg(e.kind ORDER BY e.day DESC NULLS LAST,
-        ${shipmentEventKindPrecedenceSql(sql`e.kind`)} DESC,
-        e."lastSeenAt" DESC, e.id) FILTER (WHERE NOT e.forecast))[1] AS "latestKind",
-        max(e.day) FILTER (WHERE NOT e.forecast) AS "lastEventDay",
-        max(e.day) FILTER (WHERE NOT e.forecast AND NOT e.notification AND e.kind = ${shipmentEventKind.enum.delivered}) AS "deliveredDay",
-        max(e.day) FILTER (WHERE e.notification AND e.kind = ${shipmentEventKind.enum.delivered}) AS "deliveryNoticeDay",
-        ${shipmentObservationEtaDaySql} AS "etaDay",
-        ${shipmentObservationEtaCandidatesSql} AS "etaCandidates",
-        bool_or(NOT e.forecast AND e.kind = ${shipmentEventKind.enum.delivered}) AS delivered,
-        bool_or(NOT e.forecast AND e.kind IN (${shipmentEventKind.enum.cancelled}, ${shipmentEventKind.enum.returned})) AS closed
-      FROM (
-        SELECT o.id, o."firstSeenAt", o."lastSeenAt", o.event->>'kind' AS kind,
-          c.source->>'kind' = ${"carrier_api"} AS carrier,
-          o.event->'estimateBounds' AS bounds,
-          coalesce(o.event->>'timeBasis', '') = ${shipmentTimeBasis.enum.notification_received} AS notification,
-          o.event->>'rawStatus' AS "rawStatus",
-          o.event->'time'->>'kind' AS "timeKind",
-          o.event->'time'->>'value' AS "timeValue",
-          coalesce(o.event->>'timeBasis', '') = ${shipmentTimeBasis.enum.estimate} AS forecast,
-          ${shipmentObservationDaySql} AS day
-        FROM "ShipmentObservation" o
-        JOIN "ShipmentSourceCapture" c ON c.id = o."sourceCaptureId"
-        WHERE o."shipmentId" = "Shipment".id AND o."supersededById" IS NULL
-      ) e
-    ) t
+    ${shipmentDeliveryStateLateralSql(sql`"Shipment".id`, { includeDeliveryDays: true })}
     WHERE ${notDeleted("Shipment")}
       AND "Shipment".purpose <> ${shipmentPurpose.enum.return}
       AND EXISTS (
@@ -504,29 +528,7 @@ export async function loadShipmentDeliveryStates(
       ((s."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date::text AS "createdDay",
       t."latestKind", t."lastEventDay"::text AS "lastEventDay", t."etaDay"::text AS "etaDay", t."etaCandidates", t.delivered, t.closed
     FROM "Shipment" s
-    CROSS JOIN LATERAL (
-      SELECT (array_agg(e.kind ORDER BY e.day DESC NULLS LAST,
-        ${shipmentEventKindPrecedenceSql(sql`e.kind`)} DESC,
-        e."lastSeenAt" DESC, e.id) FILTER (WHERE NOT e.forecast))[1] AS "latestKind",
-        max(e.day) FILTER (WHERE NOT e.forecast) AS "lastEventDay",
-        ${shipmentObservationEtaDaySql} AS "etaDay",
-        ${shipmentObservationEtaCandidatesSql} AS "etaCandidates",
-        bool_or(NOT e.forecast AND e.kind = ${shipmentEventKind.enum.delivered}) AS delivered,
-        bool_or(NOT e.forecast AND e.kind IN (${shipmentEventKind.enum.cancelled}, ${shipmentEventKind.enum.returned})) AS closed
-      FROM (
-        SELECT o.id, o."firstSeenAt", o."lastSeenAt", o.event->>'kind' AS kind,
-          c.source->>'kind' = ${"carrier_api"} AS carrier,
-          o.event->'estimateBounds' AS bounds,
-          o.event->>'rawStatus' AS "rawStatus",
-          o.event->'time'->>'kind' AS "timeKind",
-          o.event->'time'->>'value' AS "timeValue",
-          coalesce(o.event->>'timeBasis', '') = ${shipmentTimeBasis.enum.estimate} AS forecast,
-          ${shipmentObservationDaySql} AS day
-        FROM "ShipmentObservation" o
-        JOIN "ShipmentSourceCapture" c ON c.id = o."sourceCaptureId"
-        WHERE o."shipmentId" = s.id AND o."supersededById" IS NULL
-      ) e
-    ) t
+    ${shipmentDeliveryStateLateralSql(sql`s.id`)}
     WHERE s.id = ANY(${uuidArrayParam(ids)}) AND ${notDeleted("s")}`,
     "objects",
   );
@@ -536,30 +538,44 @@ export async function loadShipmentDeliveryStates(
   return out;
 }
 
-/** Live Shipments on these Purchases, directly or through a linked ShopOrder's captures. */
-async function purchaseShipmentIds(
+const liveIncomingShipmentJoinSql = (shipmentIdExpr: SQL) =>
+  sql`JOIN "Shipment" s ON s.id = ${shipmentIdExpr} AND ${notDeleted("s")}
+    AND s.purpose <> ${shipmentPurpose.enum.return}`;
+
+const shopOrderCaptureShipmentLinksSql = (
+  ownerExpr: SQL,
+  whereExpr: SQL,
+) => sql`SELECT ${ownerExpr} AS "ownerId", o."shipmentId"::text AS "shipmentId"
+  FROM "ShopOrder" so
+  JOIN "ShipmentSourceCapture" c ON c."shopOrderId" = so.id
+  JOIN "ShipmentObservation" o ON o."sourceCaptureId" = c.id AND o."supersededById" IS NULL
+  ${liveIncomingShipmentJoinSql(sql`o."shipmentId"`)}
+  WHERE ${whereExpr} AND ${notDeleted("so")}`;
+
+async function loadEffectiveDeliveryStatuses(
   db: Database | DrizzleTransaction,
-  purchaseIds: readonly string[],
-) {
-  if (!purchaseIds.length) return [];
-  const rows = await getDb(db).execute(
-    sql`SELECT s.id::text AS "shipmentId", s."purchaseId"::text AS "purchaseId"
-      FROM "Shipment" s
-      WHERE s."purchaseId" = ANY(${uuidArrayParam(purchaseIds)}) AND ${notDeleted("s")}
-        AND s.purpose <> ${shipmentPurpose.enum.return}
-      UNION
-      SELECT o."shipmentId"::text, so."linkedPurchaseId"::text
-      FROM "ShopOrder" so
-      JOIN "ShipmentSourceCapture" c ON c."shopOrderId" = so.id
-      JOIN "ShipmentObservation" o ON o."sourceCaptureId" = c.id AND o."supersededById" IS NULL
-      JOIN "Shipment" s ON s.id = o."shipmentId" AND ${notDeleted("s")}
-        AND s.purpose <> ${shipmentPurpose.enum.return}
-      WHERE so."linkedPurchaseId" = ANY(${uuidArrayParam(purchaseIds)}) AND ${notDeleted("so")}`,
-    "objects",
+  ownerIds: readonly string[],
+  linksSql: SQL,
+): Promise<Map<string, EffectiveDeliveryStatus | null>> {
+  const out = new Map<string, EffectiveDeliveryStatus | null>();
+  if (!ownerIds.length) return out;
+  const links = z
+    .array(z.object({ ownerId: z.string(), shipmentId: z.string() }))
+    .parse(await getDb(db).execute(linksSql, "objects"));
+  const states = await loadShipmentDeliveryStates(
+    db,
+    links.map((link) => link.shipmentId),
   );
-  return z
-    .array(z.object({ shipmentId: z.string(), purchaseId: z.string() }))
-    .parse(rows);
+  for (const id of ownerIds)
+    out.set(
+      id,
+      deriveEffectiveDeliveryStatus(
+        links
+          .filter((link) => link.ownerId === id)
+          .flatMap((link) => states.get(link.shipmentId) ?? []),
+      ),
+    );
+  return out;
 }
 
 /** `effectiveDeliveryStatus` per Purchase id from its linked Shipments. */
@@ -567,22 +583,20 @@ export async function loadPurchaseEffectiveDeliveryStatuses(
   db: Database | DrizzleTransaction,
   purchaseIds: readonly string[],
 ): Promise<Map<string, EffectiveDeliveryStatus | null>> {
-  const links = await purchaseShipmentIds(db, [...new Set(purchaseIds)]);
-  const states = await loadShipmentDeliveryStates(
+  const uniqueIds = [...new Set(purchaseIds)];
+  return loadEffectiveDeliveryStatuses(
     db,
-    links.map((link) => link.shipmentId),
+    purchaseIds,
+    sql`SELECT s."purchaseId"::text AS "ownerId", s.id::text AS "shipmentId"
+      FROM "Shipment" s
+      WHERE s."purchaseId" = ANY(${uuidArrayParam(uniqueIds)}) AND ${notDeleted("s")}
+        AND s.purpose <> ${shipmentPurpose.enum.return}
+      UNION
+      ${shopOrderCaptureShipmentLinksSql(
+        sql`so."linkedPurchaseId"::text`,
+        sql`so."linkedPurchaseId" = ANY(${uuidArrayParam(uniqueIds)})`,
+      )}`,
   );
-  const out = new Map<string, EffectiveDeliveryStatus | null>();
-  for (const purchaseId of purchaseIds)
-    out.set(
-      purchaseId,
-      deriveEffectiveDeliveryStatus(
-        links
-          .filter((link) => link.purchaseId === purchaseId)
-          .flatMap((link) => states.get(link.shipmentId) ?? []),
-      ),
-    );
-  return out;
 }
 
 /** `effectiveDeliveryStatus` per ShopOrder id from its own and its Purchase's Shipments. */
@@ -590,47 +604,21 @@ export async function loadShopOrderEffectiveDeliveryStatuses(
   db: Database | DrizzleTransaction,
   shopOrderIds: readonly string[],
 ): Promise<Map<string, EffectiveDeliveryStatus | null>> {
-  const out = new Map<string, EffectiveDeliveryStatus | null>();
-  if (!shopOrderIds.length) return out;
-  const rows = z
-    .array(
-      z.object({
-        shopOrderId: z.string(),
-        shipmentId: z.string(),
-      }),
-    )
-    .parse(
-      await getDb(db).execute(
-        sql`SELECT DISTINCT so.id::text AS "shopOrderId", o."shipmentId"::text AS "shipmentId"
-          FROM "ShopOrder" so
-          JOIN "ShipmentSourceCapture" c ON c."shopOrderId" = so.id
-          JOIN "ShipmentObservation" o ON o."sourceCaptureId" = c.id AND o."supersededById" IS NULL
-          JOIN "Shipment" s ON s.id = o."shipmentId" AND ${notDeleted("s")}
-            AND s.purpose <> ${shipmentPurpose.enum.return}
-          WHERE so.id = ANY(${uuidArrayParam([...shopOrderIds])})
-          UNION
-          SELECT so.id::text, s.id::text
-          FROM "ShopOrder" so
-          JOIN "Shipment" s ON s."purchaseId" = so."linkedPurchaseId" AND ${notDeleted("s")}
-            AND s.purpose <> ${shipmentPurpose.enum.return}
-          WHERE so.id = ANY(${uuidArrayParam([...shopOrderIds])})`,
-        "objects",
-      ),
-    );
-  const states = await loadShipmentDeliveryStates(
+  const uniqueIds = [...new Set(shopOrderIds)];
+  return loadEffectiveDeliveryStatuses(
     db,
-    rows.map((row) => row.shipmentId),
+    shopOrderIds,
+    sql`${shopOrderCaptureShipmentLinksSql(
+      sql`so.id::text`,
+      sql`so.id = ANY(${uuidArrayParam(uniqueIds)})`,
+    )}
+      UNION
+      SELECT so.id::text AS "ownerId", s.id::text AS "shipmentId"
+      FROM "ShopOrder" so
+      ${liveIncomingShipmentJoinSql(sql`s.id`)}
+      WHERE s."purchaseId" = so."linkedPurchaseId"
+        AND so.id = ANY(${uuidArrayParam(uniqueIds)}) AND ${notDeleted("so")}`,
   );
-  for (const id of shopOrderIds)
-    out.set(
-      id,
-      deriveEffectiveDeliveryStatus(
-        rows
-          .filter((row) => row.shopOrderId === id)
-          .flatMap((row) => states.get(row.shipmentId) ?? []),
-      ),
-    );
-  return out;
 }
 
 type OrderShipmentMatch = OrderShipmentMatchPort<ShipmentDeliveryState>;
@@ -945,10 +933,8 @@ export async function resolveOrderShipmentTargetsFromStates(
   reached: { shipmentIds: string[]; shopOrderIds: string[] },
   states: ReadonlyMap<string, ShipmentDeliveryState>,
 ): Promise<OrderShipmentMatch> {
-  const stateFor = (id: string) =>
-    states.get(id) ?? states.get(id.toLowerCase());
   const open = reached.shipmentIds.flatMap((id) => {
-    const state = stateFor(id);
+    const state = deliveryStateFor(states, id);
     return state?.lifecycle === "active" ? [state] : [];
   });
   if (!open.length) return { kind: "none" };
@@ -981,7 +967,7 @@ export async function resolveOrderShipmentTargetsFromStates(
             ...new Set([
               ...(input.purchaseIds ?? []),
               ...reached.shipmentIds.flatMap((id) => {
-                const purchaseId = stateFor(id)?.purchaseId;
+                const purchaseId = deliveryStateFor(states, id)?.purchaseId;
                 return purchaseId ? [purchaseId] : [];
               }),
             ]),

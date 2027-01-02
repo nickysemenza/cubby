@@ -182,15 +182,20 @@ function databaseCovers(db: Database): ThumbnailCovers {
         // another Product, while the image was fetched.
         if (await hasImage(tx, productId)) return;
         if ((await lineProduct(tx, purchaseId, title)) !== productId) return;
-        if (imported.created)
+        if (imported.created) {
+          const validProductUrl =
+            productUrl && URL.canParse(productUrl) ? productUrl : null;
           await tx
             .update(image)
             .set({
               source: "catalog",
-              sourcePageUrl: productUrl ?? null,
-              sourceName: productUrl ? new URL(productUrl).hostname : null,
+              sourcePageUrl: validProductUrl,
+              sourceName: validProductUrl
+                ? new URL(validProductUrl).hostname
+                : null,
             })
             .where(eq(image.id, imageId));
+        }
         await tx.insert(entityAttachment).values({
           entityId: productId,
           entityKind: "product",

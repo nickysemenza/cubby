@@ -76,18 +76,16 @@ final class AuditHistoryModel {
         isMarkingCaughtUp = true
         markCaughtUpError = nil
         defer { isMarkingCaughtUp = false }
-        do {
-            let seen = try await client.markActivitySeen()
-            watermark.record(seenAt: seen.activitySeenAt, host: host)
+        switch await watermark.markCaughtUp(client: client, host: host) {
+        case .recorded(let seenAt):
             if sinceOnly {
                 sinceOnly = false
-                await load(client: client, reset: true, sinceAt: seen.activitySeenAt)
+                await load(client: client, reset: true, sinceAt: seenAt)
             }
-        } catch is CancellationError {
+        case .cancelled:
             return
-        } catch {
-            markCaughtUpError = error.userMessage
-            Diagnostics.report(error, context: "observability.markActivitySeen")
+        case .failed(let message):
+            markCaughtUpError = message
         }
     }
 }
@@ -438,8 +436,8 @@ struct TodayView: View {
 
     /// Keeps the visible day, nutrition query, and breakdown link on one household-day value.
     /// Coalesces overlapping launch triggers (`.task(id: model.sessionGeneration)` + `.onChange(of: scenePhase)`)
-    /// onto one in-flight `batch~` read, and reuses `CubbyClient`'s shared 15-minute
-    /// shared 15-minute `plot.catalog` cache on routine launches and activations.
+    /// onto one in-flight `batch~` read, and reuses `CubbyClient`'s shared 15-minute `plot.catalog`
+    /// cache on routine launches and activations.
     private func synchronizeDay(trigger: SyncTrigger) async {
         guard model.phase == .signedIn, !Task.isCancelled else { return }
         let sessionChanged = loadedSession != model.sessionGeneration
@@ -598,7 +596,6 @@ struct TodayContent: View {
     var needsYou: TodayNeedsYouModel?
     /// The last 30 days' trend strip; nil (previews) leaves it out.
     var trends: TodayTrendsModel?
-    /// Runs a Needs you row's write; nil (previews) draws those controls inert.
     /// Opens the toolbar's own editors from an empty section; nil (previews) hides those rows.
     var onCreate: ((TodayCreation) -> Void)?
     @Environment(AppModel.self) private var model

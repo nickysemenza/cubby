@@ -530,88 +530,93 @@ const indexBeneficiaries = (rows: BeneficiaryRow[]) =>
 const indexPayments = (rows: PaymentDefault[]) =>
   groupByKey(rows, (row) => row.purchaseId);
 
-const resolveInheritedCandidate = (args: {
+type PartyDetailMap = Map<
+  LedgerPartyId,
+  Awaited<ReturnType<typeof loadIndividualParties>>[number]
+>;
+
+type PartyEvidenceFn = (id: LedgerPartyId | null) => {
+  id: string;
+  name: string;
+  kind: string;
+} | null;
+
+function buildBeneficiaryOwnershipStep(args: {
   acquisition: Acquisition;
-  parties: Map<LedgerPartyId, IndividualParty>;
-  partyDetails: Map<
-    LedgerPartyId,
-    Awaited<ReturnType<typeof loadIndividualParties>>[number]
-  >;
+  beneficiary: readonly BeneficiaryRow[];
   beneficiariesByExpense: Map<string, BeneficiaryRow[]>;
-  vendorDefaultById: Map<VendorAccountId, VendorDefault>;
-  paymentByPurchase: Map<PurchaseId, PaymentDefault[]>;
-}): InheritedCandidate => {
-  const { acquisition } = args;
-  const partyEvidence = (id: LedgerPartyId | null) => {
-    const party = id ? args.partyDetails.get(id) : undefined;
-    return party
-      ? { id: party.shortcode, name: party.name, kind: party.kind }
-      : null;
-  };
-  const beneficiary = acquisition.expenseIds.flatMap(
-    (id) => args.beneficiariesByExpense.get(id) ?? [],
-  );
-  const beneficiaryResolution = resolveBeneficiaryEvidence({
+  parties: Map<LedgerPartyId, IndividualParty>;
+  partyEvidence: PartyEvidenceFn;
+}): InventoryOwnershipStep {
+  const { acquisition, beneficiary, beneficiariesByExpense, parties } = args;
+  const resolution = resolveBeneficiaryEvidence({
     applicableExpenseIds: acquisition.expenseIds,
-    rows: beneficiary,
-    isIndividual: (id) => args.parties.has(id),
+    rows: [...beneficiary],
+    isIndividual: (id) => parties.has(id),
   });
-  const beneficiaryOwnerId =
-    beneficiaryResolution.status === "owner"
-      ? beneficiaryResolution.ownerId
-      : null;
+  const ownerId = resolution.status === "owner" ? resolution.ownerId : null;
   const firstExpense = acquisition.expenseIds[0];
-  const beneficiaryStep: InventoryOwnershipStep = {
+  const effect =
+    resolution.status === "none"
+      ? "fallback"
+      : resolution.status === "owner"
+        ? "used"
+        : "blocked";
+  const ref = acquisition.purchaseShortcode
+    ? ({
+        entityKind: "purchase",
+        entityId: acquisition.purchaseShortcode,
+      } as const)
+    : firstExpense
+      ? ({ entityKind: "expense", entityId: firstExpense } as const)
+      : null;
+  return {
     source: "inherited_beneficiary",
-    reason: beneficiaryResolution.reason,
-    effect:
-      beneficiaryResolution.status === "none"
-        ? "fallback"
-        : beneficiaryResolution.status === "owner"
-          ? "used"
-          : "blocked",
+    reason: resolution.reason,
+    effect,
     observed: acquisition.expenseIds.map((id) => ({
       label: "Expense beneficiaries",
       fields: ["beneficiaries"],
       entity: { entityKind: "expense", entityId: id },
       value: {
-        beneficiaries: (args.beneficiariesByExpense.get(id) ?? []).map(
-          (row) => ({
-            party: partyEvidence(row.ledgerPartyId),
-            partyPresent: row.ledgerPartyId !== null,
-            weight: row.weight,
-          }),
-        ),
+        beneficiaries: (beneficiariesByExpense.get(id) ?? []).map((row) => ({
+          party: args.partyEvidence(row.ledgerPartyId),
+          partyPresent: row.ledgerPartyId !== null,
+          weight: row.weight,
+        })),
       },
     })),
-    owner: beneficiaryOwnerId
-      ? (args.parties.get(beneficiaryOwnerId) ?? null)
-      : null,
-    decides: beneficiaryResolution.status !== "none",
-    ref: acquisition.purchaseShortcode
-      ? { entityKind: "purchase", entityId: acquisition.purchaseShortcode }
-      : firstExpense
-        ? { entityKind: "expense", entityId: firstExpense }
-        : null,
+    owner: ownerId ? (parties.get(ownerId) ?? null) : null,
+    decides: resolution.status !== "none",
+    ref,
   };
+}
 
-  const vendorDefault = acquisition.vendorAccountId
-    ? args.vendorDefaultById.get(acquisition.vendorAccountId)
-    : undefined;
-  const vendorStep: InventoryOwnershipStep = {
+function buildVendorOwnershipStep(args: {
+  vendorDefault: VendorDefault | undefined;
+  parties: Map<LedgerPartyId, IndividualParty>;
+  partyEvidence: PartyEvidenceFn;
+}): InventoryOwnershipStep {
+  const { vendorDefault, parties, partyEvidence } = args;
+  const usable = vendorDefault
+    ? parties.has(vendorDefault.ledgerPartyId)
+    : false;
+  const reason = !vendorDefault
+    ? "vendor_absent"
+    : !vendorDefault.enabled
+      ? "vendor_disabled"
+      : !usable
+        ? "vendor_unusable"
+        : "vendor_enabled";
+  const effect = !vendorDefault?.enabled
+    ? "fallback"
+    : usable
+      ? "used"
+      : "blocked";
+  return {
     source: "inherited_vendor_account",
-    reason: !vendorDefault
-      ? "vendor_absent"
-      : !vendorDefault.enabled
-        ? "vendor_disabled"
-        : !args.parties.has(vendorDefault.ledgerPartyId)
-          ? "vendor_unusable"
-          : "vendor_enabled",
-    effect: vendorDefault?.enabled
-      ? args.parties.has(vendorDefault.ledgerPartyId)
-        ? "used"
-        : "blocked"
-      : "fallback",
+    reason,
+    effect,
     observed: vendorDefault
       ? [
           {
@@ -630,29 +635,33 @@ const resolveInheritedCandidate = (args: {
         ]
       : [],
     owner: vendorDefault?.enabled
-      ? (args.parties.get(vendorDefault.ledgerPartyId) ?? null)
+      ? (parties.get(vendorDefault.ledgerPartyId) ?? null)
       : null,
     decides: vendorDefault?.enabled ?? false,
     ref: vendorDefault
       ? { entityKind: "vendorAccount", entityId: vendorDefault.shortcode }
       : null,
   };
+}
 
-  const payments = acquisition.purchaseId
-    ? (args.paymentByPurchase.get(acquisition.purchaseId) ?? [])
-    : [];
-  const paymentResolution = resolvePaymentEvidence({
-    rows: payments,
-    isIndividual: (id) => args.parties.has(id),
+function buildPaymentOwnershipStep(args: {
+  payments: readonly PaymentDefault[];
+  parties: Map<LedgerPartyId, IndividualParty>;
+  partyEvidence: PartyEvidenceFn;
+}): InventoryOwnershipStep {
+  const { payments, parties, partyEvidence } = args;
+  const resolution = resolvePaymentEvidence({
+    rows: [...payments],
+    isIndividual: (id) => parties.has(id),
   });
-  const paymentOwnerId = paymentResolution.ownerId;
+  const ownerId = resolution.ownerId;
   const paymentAccounts = [
     ...new Set(payments.map((row) => row.accountShortcode)),
   ];
-  const paymentStep: InventoryOwnershipStep = {
+  return {
     source: "inherited_payment_account",
-    reason: paymentResolution.reason,
-    effect: paymentOwnerId ? "used" : "blocked",
+    reason: resolution.reason,
+    effect: ownerId ? "used" : "blocked",
     observed: payments.map((row) => ({
       label: "Payment account",
       fields: ["ledgerPartyId"],
@@ -668,7 +677,7 @@ const resolveInheritedCandidate = (args: {
         allocationAmount: row.allocationAmount,
       },
     })),
-    owner: paymentOwnerId ? (args.parties.get(paymentOwnerId) ?? null) : null,
+    owner: ownerId ? (parties.get(ownerId) ?? null) : null,
     // The last rung always settles: no payment evidence is itself unresolved.
     decides: true,
     ref:
@@ -676,40 +685,100 @@ const resolveInheritedCandidate = (args: {
         ? { entityKind: "financialAccount", entityId: paymentAccounts[0] }
         : null,
   };
+}
+
+function buildInheritedFingerprintEvidence(args: {
+  winner: InventoryOwnershipStep;
+  beneficiaryStep: InventoryOwnershipStep;
+  vendorStep: InventoryOwnershipStep;
+  beneficiary: readonly BeneficiaryRow[];
+  vendorDefault: VendorDefault | undefined;
+  payments: readonly PaymentDefault[];
+}) {
+  if (args.winner === args.beneficiaryStep) {
+    return {
+      beneficiary: args.beneficiary
+        .map((row) => ({
+          expenseShortcode: row.expenseShortcode,
+          ledgerPartyId: row.ledgerPartyId,
+          weight: row.weight,
+        }))
+        .sort((a, b) =>
+          `${a.expenseShortcode}:${a.ledgerPartyId ?? ""}`.localeCompare(
+            `${b.expenseShortcode}:${b.ledgerPartyId ?? ""}`,
+          ),
+        ),
+    };
+  }
+  if (args.winner === args.vendorStep) {
+    return { vendorDefault: args.vendorDefault };
+  }
+  return {
+    payments: args.payments
+      .map((row) => ({
+        transactionId: row.transactionId,
+        accountId: row.accountId,
+        allocationAmount: row.allocationAmount,
+        soleAccess: row.soleAccess,
+        ledgerPartyId: row.ledgerPartyId,
+      }))
+      .sort((a, b) => a.transactionId.localeCompare(b.transactionId)),
+    vendorDefault: args.vendorDefault ?? null,
+  };
+}
+
+const resolveInheritedCandidate = (args: {
+  acquisition: Acquisition;
+  parties: Map<LedgerPartyId, IndividualParty>;
+  partyDetails: PartyDetailMap;
+  beneficiariesByExpense: Map<string, BeneficiaryRow[]>;
+  vendorDefaultById: Map<VendorAccountId, VendorDefault>;
+  paymentByPurchase: Map<PurchaseId, PaymentDefault[]>;
+}): InheritedCandidate => {
+  const { acquisition } = args;
+  const partyEvidence: PartyEvidenceFn = (id) => {
+    const party = id ? args.partyDetails.get(id) : undefined;
+    return party
+      ? { id: party.shortcode, name: party.name, kind: party.kind }
+      : null;
+  };
+  const beneficiary = acquisition.expenseIds.flatMap(
+    (id) => args.beneficiariesByExpense.get(id) ?? [],
+  );
+  const vendorDefault = acquisition.vendorAccountId
+    ? args.vendorDefaultById.get(acquisition.vendorAccountId)
+    : undefined;
+  const payments = acquisition.purchaseId
+    ? (args.paymentByPurchase.get(acquisition.purchaseId) ?? [])
+    : [];
+
+  const beneficiaryStep = buildBeneficiaryOwnershipStep({
+    acquisition,
+    beneficiary,
+    beneficiariesByExpense: args.beneficiariesByExpense,
+    parties: args.parties,
+    partyEvidence,
+  });
+  const vendorStep = buildVendorOwnershipStep({
+    vendorDefault,
+    parties: args.parties,
+    partyEvidence,
+  });
+  const paymentStep = buildPaymentOwnershipStep({
+    payments,
+    parties: args.parties,
+    partyEvidence,
+  });
 
   const steps = [beneficiaryStep, vendorStep, paymentStep];
-  const winner = steps.find((step) => step.decides) ?? paymentStep;
+  const winner = beneficiaryStep.decides
+    ? beneficiaryStep
+    : vendorStep.decides
+      ? vendorStep
+      : paymentStep;
   for (const step of steps.slice(steps.indexOf(winner) + 1))
     step.effect = "overridden";
-  const fingerprintEvidence =
-    winner === beneficiaryStep
-      ? {
-          beneficiary: beneficiary
-            .map((row) => ({
-              expenseShortcode: row.expenseShortcode,
-              ledgerPartyId: row.ledgerPartyId,
-              weight: row.weight,
-            }))
-            .sort((a, b) =>
-              `${a.expenseShortcode}:${a.ledgerPartyId ?? ""}`.localeCompare(
-                `${b.expenseShortcode}:${b.ledgerPartyId ?? ""}`,
-              ),
-            ),
-        }
-      : winner === vendorStep
-        ? { vendorDefault }
-        : {
-            payments: payments
-              .map((row) => ({
-                transactionId: row.transactionId,
-                accountId: row.accountId,
-                allocationAmount: row.allocationAmount,
-                soleAccess: row.soleAccess,
-                ledgerPartyId: row.ledgerPartyId,
-              }))
-              .sort((a, b) => a.transactionId.localeCompare(b.transactionId)),
-            vendorDefault: vendorDefault ?? null,
-          };
+
   return {
     owner: winner.owner,
     source:
@@ -717,7 +786,14 @@ const resolveInheritedCandidate = (args: {
         ? winner.source
         : "unresolved",
     acquisition,
-    fingerprintEvidence,
+    fingerprintEvidence: buildInheritedFingerprintEvidence({
+      winner,
+      beneficiaryStep,
+      vendorStep,
+      beneficiary,
+      vendorDefault,
+      payments,
+    }),
     steps: [acquisitionStep([acquisition]), ...steps],
   };
 };

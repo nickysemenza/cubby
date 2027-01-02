@@ -20,7 +20,6 @@ const loadWishlistItemQualityRecords = qualityRecords(
   },
 );
 
-/** Bump when the rules or their declared scoring metadata change. */
 const WISHLIST_ITEM_QUALITY_RULES_VERSION = 1;
 
 export const wishlistItemChecks = defineStoredEntityChecks({

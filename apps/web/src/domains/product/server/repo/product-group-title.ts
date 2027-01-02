@@ -3,6 +3,7 @@ import {
   differingGroupFactKeys,
   type ProductGroupFacts,
 } from "@cubby/schemas/product-group";
+import { escapeRegExp } from "es-toolkit";
 
 type TitledMember = { name: string; facts: ProductGroupFacts };
 
@@ -53,7 +54,7 @@ function withoutValues(name: string, values: readonly string[]): string {
     .sort((a, b) => b.length - a.length)
     .reduce((rest, value) => {
       const pattern = wordsOf(value)
-        .map((word) => word.replace(/[.*+?^${}()|[\]\\]/gu, String.raw`\$&`))
+        .map(escapeRegExp)
         .join(String.raw`\s+`);
       return pattern
         ? rest.replace(

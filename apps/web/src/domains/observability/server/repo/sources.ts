@@ -486,7 +486,9 @@ async function readSourceDaysByMember(db: Database, now = new Date()) {
       ${householdDayOfInstantSql(shopSyncWindowReceipt.completedAt)} AS day,
       count(*)::int AS count
     FROM ${shopSyncWindowReceipt}
-    LEFT JOIN ${ledgerParty} ON ${ledgerParty.id} = ${shopSyncWindowReceipt.ledgerPartyId}
+    LEFT JOIN ${ledgerParty}
+      ON ${ledgerParty.id} = ${shopSyncWindowReceipt.ledgerPartyId}
+      AND ${notDeleted(ledgerParty)}
     WHERE ${inWindow(sql`${shopSyncWindowReceipt.completedAt}`)}
     GROUP BY 2, 3
     UNION ALL
@@ -495,7 +497,9 @@ async function readSourceDaysByMember(db: Database, now = new Date()) {
       ${householdDayOfInstantSql(parcelSyncReceipt.completedAt)} AS day,
       count(*)::int AS count
     FROM ${parcelSyncReceipt}
-    LEFT JOIN ${ledgerParty} ON ${ledgerParty.id} = ${parcelSyncReceipt.ledgerPartyId}
+    LEFT JOIN ${ledgerParty}
+      ON ${ledgerParty.id} = ${parcelSyncReceipt.ledgerPartyId}
+      AND ${notDeleted(ledgerParty)}
     WHERE ${inWindow(sql`${parcelSyncReceipt.completedAt}`)}
     GROUP BY 2, 3
     UNION ALL
@@ -508,7 +512,7 @@ async function readSourceDaysByMember(db: Database, now = new Date()) {
       ON ${googleCalendarSource.id} = ${googleCalendarSyncReceipt.sourceId}
     LEFT JOIN ${ledgerParty}
       ON ${ledgerParty.id} = ${googleCalendarSource.memberId}
-      AND ${isNull(ledgerParty.deletedAt)}
+      AND ${notDeleted(ledgerParty)}
     WHERE ${inWindow(sql`${googleCalendarSyncReceipt.createdAt}`)}
     GROUP BY 2, 3
     UNION ALL
@@ -517,7 +521,9 @@ async function readSourceDaysByMember(db: Database, now = new Date()) {
       ${householdDayOfInstantSql(messageIntakeReceipt.createdAt)} AS day,
       count(*)::int AS count
     FROM ${messageIntakeReceipt}
-    LEFT JOIN ${ledgerParty} ON ${ledgerParty.id} = ${messageIntakeReceipt.ledgerPartyId}
+    LEFT JOIN ${ledgerParty}
+      ON ${ledgerParty.id} = ${messageIntakeReceipt.ledgerPartyId}
+      AND ${notDeleted(ledgerParty)}
     WHERE ${inWindow(sql`${messageIntakeReceipt.createdAt}`)}
     GROUP BY 2, 3
   `);

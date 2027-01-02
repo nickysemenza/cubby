@@ -1,6 +1,7 @@
 import CubbyDesignSystem
 import CubbyKit
 import Foundation
+import HealthKit
 import Testing
 
 @testable import Cubby
@@ -227,5 +228,123 @@ struct HealthSyncPresentationTests {
         #expect(size(7, last: 50) == 7)
         // 2,000 samples in the first quarter: about 8,000 in the whole part.
         #expect(size(2_000, last: 25) == 8_000)
+    }
+
+    @Test func wideningEarliestAuthorizedDateResetsHistoryETAFields() {
+        let later = Date(timeIntervalSinceReferenceDate: 1_000_000)
+        let earlier = Date(timeIntervalSinceReferenceDate: 500_000)
+        let narrow = Date(timeIntervalSinceReferenceDate: 1_500_000)
+
+        var checkpoint = HealthTypeCheckpoint()
+        checkpoint.earliestAuthorizedDate = later
+        checkpoint.anchorData = Data([1, 2, 3])
+        checkpoint.backfillComplete = true
+        checkpoint.recentPassComplete = true
+        checkpoint.estimatedSampleCount = 12_000
+        checkpoint.lastHistoryEstimateAttemptAt = later
+        checkpoint.drainedCount = 9_500
+
+        // Narrowing keeps the anchor and history ETA counters intact.
+        #expect(HealthSyncEngine.applyEarliestAuthorizedDate(narrow, to: &checkpoint))
+        #expect(checkpoint.earliestAuthorizedDate == narrow)
+        #expect(checkpoint.anchorData == Data([1, 2, 3]))
+        #expect(checkpoint.backfillComplete)
+        #expect(checkpoint.estimatedSampleCount == 12_000)
+        #expect(checkpoint.lastHistoryEstimateAttemptAt == later)
+        #expect(checkpoint.drainedCount == 9_500)
+
+        // Widening to an earlier date clears anchor and ETA counters so history re-estimates.
+        #expect(HealthSyncEngine.applyEarliestAuthorizedDate(earlier, to: &checkpoint))
+        #expect(checkpoint.earliestAuthorizedDate == earlier)
+        #expect(checkpoint.anchorData == nil)
+        #expect(!checkpoint.backfillComplete)
+        #expect(!checkpoint.recentPassComplete)
+        #expect(checkpoint.estimatedSampleCount == nil)
+        #expect(checkpoint.lastHistoryEstimateAttemptAt == nil)
+        #expect(checkpoint.drainedCount == 0)
+
+        // Widening from a limited date to unlimited (`nil`) also resets ETA counters.
+        checkpoint.anchorData = Data([4, 5])
+        checkpoint.backfillComplete = true
+        checkpoint.estimatedSampleCount = 3_000
+        checkpoint.lastHistoryEstimateAttemptAt = later
+        checkpoint.drainedCount = 3_000
+        #expect(HealthSyncEngine.applyEarliestAuthorizedDate(nil, to: &checkpoint))
+        #expect(checkpoint.earliestAuthorizedDate == nil)
+        #expect(checkpoint.anchorData == nil)
+        #expect(!checkpoint.backfillComplete)
+        #expect(checkpoint.estimatedSampleCount == nil)
+        #expect(checkpoint.lastHistoryEstimateAttemptAt == nil)
+        #expect(checkpoint.drainedCount == 0)
+    }
+
+    @Test func historyLowerBoundUsesPerTypePageLimitForHeavySeriesTypes() {
+        var ecg = HealthTypeCheckpoint()
+        ecg.estimatedSampleCount = 10
+        ecg.drainedCount = 10
+
+        var route = HealthTypeCheckpoint()
+        route.estimatedSampleCount = 20
+        route.drainedCount = 25
+
+        let ecgID = HKObjectType.electrocardiogramType().identifier
+        let routeID = HKSeriesType.workoutRoute().identifier
+        let estimate = HealthSyncEngine.historySamplesRemaining(for: [
+            (identifier: ecgID, checkpoint: ecg),
+            (identifier: routeID, checkpoint: route),
+        ])
+        #expect(estimate.isLowerBound)
+        #expect(estimate.samplesLeft == 15)
+    }
+
+    @Test func liveSummaryAttentionSummaryHonorsReferenceNow() throws {
+        let reportedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let retryAt = reportedAt.addingTimeInterval(300)
+        let run = HealthRun(
+            phase: .history, startedAt: reportedAt, typesPlanned: 1, typesDone: 0,
+            historyComplete: 0, historyTotal: 1, samples: 0, deletions: 0,
+            samplesPerSecond: nil, etaLowSeconds: nil, etaHighSeconds: nil,
+            etaIsLowerBound: false, active: [], next: nil, pausedReason: nil,
+            nextRetryAt: retryAt, lastSuccessAt: nil)
+        let encoder = JSONEncoder.cubby()
+        let runJSON = String(decoding: try encoder.encode(run), as: UTF8.self)
+        let iso = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+        let generation = "5b8f9c1e-0000-4000-8000-000000000001"
+        let json = """
+            {"member":"LPY-2222","owner":true,"members":[],"connected":true,
+             "generation":"\(generation)",
+             "types":["HKQuantityTypeIdentifierStepCount"],
+             "checks":[{"type":"HKQuantityTypeIdentifierStepCount","checkedAt":null,
+               "earliestAuthorized":null,"state":"failed"}],
+             "run":\(runJSON),"reportedAt":"\(iso.format(reportedAt))","coverage":[]}
+            """
+        let decoded = try JSONDecoder.cubby().decode(HealthStatus.self, from: Data(json.utf8))
+        let live = HealthLiveSyncProgress(
+            generation: generation,
+            isRunning: true,
+            isRefreshing: true,
+            pausedReason: nil,
+            run: run,
+            totalUploadedSamples: 0,
+            types: [
+                HealthLiveTypeSnapshot(
+                    identifier: "HKQuantityTypeIdentifierStepCount",
+                    state: .failed,
+                    backfillComplete: false,
+                    recentPassComplete: false,
+                    earliestAuthorizedDate: nil,
+                    lastSuccessAt: nil)
+            ])
+
+        // Evaluated before nextRetryAt: shows scheduled retry time.
+        let freshNow = reportedAt.addingTimeInterval(10)
+        let fresh = HealthArchiveSummary(status: decoded, live: live, now: freshNow)
+        #expect(fresh.statusBadge.text == "Syncing")
+        #expect(fresh.attentionSummary?.contains("retrying at ") == true)
+
+        // Evaluated after nextRetryAt: drops expired retry timestamp.
+        let staleNow = reportedAt.addingTimeInterval(600)
+        let stale = HealthArchiveSummary(status: decoded, live: live, now: staleNow)
+        #expect(stale.attentionSummary?.contains("retrying at ") == false)
     }
 }

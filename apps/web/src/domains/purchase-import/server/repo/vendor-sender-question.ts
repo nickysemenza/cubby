@@ -677,7 +677,7 @@ async function loadVendorSenderEmailContextsBatch(
 
   const latestOutcomeByEmailId = new Map<
     EmailId,
-    { completedAt: Date | null; result: unknown }
+    { completedAt: Date | null; mailOutcome: Record<string, unknown> }
   >();
   for (const op of outcomeRows) {
     const emailId = op.targetEntityId as EmailId | null;
@@ -695,7 +695,7 @@ async function loadVendorSenderEmailContextsBatch(
     if (mailOutcome?.checksum !== expectedChecksum) continue;
     latestOutcomeByEmailId.set(emailId, {
       completedAt: op.completedAt,
-      result: op.result,
+      mailOutcome,
     });
   }
 
@@ -729,15 +729,8 @@ async function loadVendorSenderEmailContextsBatch(
     const latestOutcomeRow = latestOutcomeByEmailId.get(row.id);
     if (latestOutcomeRow) {
       const parsedOutcomeJudgment =
-        latestOutcomeRow.result &&
-        typeof latestOutcomeRow.result === "object" &&
-        "mailOutcome" in latestOutcomeRow.result &&
-        typeof latestOutcomeRow.result.mailOutcome === "object" &&
-        latestOutcomeRow.result.mailOutcome !== null &&
-        "judgment" in latestOutcomeRow.result.mailOutcome
-          ? mailImportOutcome.safeParse(
-              latestOutcomeRow.result.mailOutcome.judgment,
-            )
+        "judgment" in latestOutcomeRow.mailOutcome
+          ? mailImportOutcome.safeParse(latestOutcomeRow.mailOutcome.judgment)
           : null;
       if (parsedOutcomeJudgment?.success) {
         recordedJudgment = parsedOutcomeJudgment.data;
@@ -1176,6 +1169,20 @@ export async function reconcilePrimaryVendorSenderQuestion(
   const openForEmail = lockedRows.filter((r) => r.primaryEntity === "email");
   if (openForEmail.length === 0) return;
 
+  const dismissQuestion = (id: typeof needsYouQuestion.$inferSelect.id) =>
+    q
+      .update(needsYouQuestion)
+      .set({
+        status: needsYouQuestionStatus.enum.dismissed,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(needsYouQuestion.id, id),
+          eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+        ),
+      );
+
   for (const existing of openForEmail) {
     const metadata = existing.metadata ?? {};
     const parsedSender =
@@ -1190,18 +1197,7 @@ export async function reconcilePrimaryVendorSenderQuestion(
       : null;
 
     if (!expectedSender || !expectedVendorId) {
-      await q
-        .update(needsYouQuestion)
-        .set({
-          status: needsYouQuestionStatus.enum.dismissed,
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(needsYouQuestion.id, existing.id),
-            eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-          ),
-        );
+      await dismissQuestion(existing.id);
       continue;
     }
 
@@ -1216,18 +1212,7 @@ export async function reconcilePrimaryVendorSenderQuestion(
     );
 
     if (replacements.length === 0) {
-      await q
-        .update(needsYouQuestion)
-        .set({
-          status: needsYouQuestionStatus.enum.dismissed,
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(needsYouQuestion.id, existing.id),
-            eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-          ),
-        );
+      await dismissQuestion(existing.id);
       continue;
     }
 

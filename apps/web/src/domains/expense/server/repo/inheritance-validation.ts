@@ -90,7 +90,7 @@ export async function validateLiveInheritedPolicies(
   scope: InheritanceScope,
 ): Promise<void> {
   await validateLiveEffectiveTrades(tx, scope);
-  await validateLiveProductPolicy(tx, { inherited: scope });
+  await validateProductPolicy(tx, { inherited: scope });
 }
 
 /**
@@ -143,27 +143,17 @@ type ProductPolicyScope =
   | { inherited: InheritanceScope };
 
 /**
- * The product policy for the Expenses a line-level write touched, for a
- * Vendor's Purchases, or for the whole graph after a change to a category or
- * classification policy.
- */
-export const validateProductPolicy = (
-  tx: Database | DrizzleTransaction,
-  scope: ProductPolicyScope,
-) => validateLiveProductPolicy(tx, scope);
-
-/**
  * A spending category with `productExpectation: not_allowed` (a restaurant
  * meal) forbids a Product on its Expenses. The category is the effective one
  * (override, Vendor food context, Product mapping, Purchase or Vendor
  * default), so a change to any of those can create a violation; the fix is a
  * line-level category override or unlinking the Product.
  */
-async function validateLiveProductPolicy(
+export async function validateProductPolicy(
   tx: Database | DrizzleTransaction,
   scope: ProductPolicyScope,
 ): Promise<void> {
-  if (scope && "expenseIds" in scope && scope.expenseIds.length === 0) return;
+  if ("expenseIds" in scope && scope.expenseIds.length === 0) return;
   const result = await unwrapDb(tx).execute<{
     shortcode: string;
     name: string;

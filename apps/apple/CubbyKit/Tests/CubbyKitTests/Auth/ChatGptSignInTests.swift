@@ -34,11 +34,8 @@
                 query[item.name] = try #require(item.value, "Missing value for \(item.name)")
             }
             #expect(query["client_id"] == "dynamic_agent_client")
-            let expectedChallenge = Data(SHA256.hash(data: Data(attempt.verifier.utf8)))
-                .base64EncodedString()
-                .replacingOccurrences(of: "+", with: "-")
-                .replacingOccurrences(of: "/", with: "_")
-                .replacingOccurrences(of: "=", with: "")
+            let expectedChallenge = AuthFlowTests.base64URL(
+                Data(SHA256.hash(data: Data(attempt.verifier.utf8))))
             #expect(query["code_challenge"] == expectedChallenge)
             #expect(query["resource"] == "https://api.openai.com/v1")
             let result = try attempt.authorization(

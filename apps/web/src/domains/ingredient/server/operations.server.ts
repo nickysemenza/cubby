@@ -1,9 +1,8 @@
 import { ingredientFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/ingredient";
 import {
-  type ingredientIdInput,
+  type ingredientMergeInput,
   ingredientWithFoodLeanOut,
   mergeSummary,
-  type ingredientMergeInput,
 } from "@cubby/schemas/ingredient";
 import type { z } from "zod";
 
@@ -16,7 +15,6 @@ import {
   findIngredientIdByName,
   getIngredientMatches,
 } from "~/domains/ingredient/server/repo/search";
-import type { Database } from "~/server/db";
 import { executeEntityAs } from "~/server/entity-kernel/execute";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
 import { readPublicEntityRows } from "~/server/generic/derived/service/public-read";
@@ -26,22 +24,6 @@ import { implementOperationDomain } from "~/server/operation-runtime/operation-d
 const ingredientOut = ingredientFieldEnvelopeSchemas.output;
 
 const ingredients = bindShortcodeResolver("ingredient");
-
-export async function recipeUsagesWorkflow(
-  db: Database,
-  input: z.input<typeof ingredientIdInput>,
-) {
-  const ingredientId = await ingredients.one(db, input.id);
-  return getRecipeUsagesForIngredient(db, ingredientId);
-}
-
-/**
- * Name → ingredient through the kernel `resolve`, creating the misses (an
- * ingredient is just a name). One entry per non-blank name in order; casing
- * variants share one row, and a name matching another ingredient's alias
- * resolves to it. `canonicalName`/`aliases` are the row's own.
- */
-export { resolveOrCreateIngredients };
 
 export async function mergeWorkflow(
   context: Parameters<typeof executeEntityAs>[0],
@@ -85,7 +67,10 @@ export const ingredientHandlers = implementOperationDomain(ingredientContract, {
         await ingredients.all(context.db, input.ids),
       ),
     }),
-  recipeUsages: (context, input) => recipeUsagesWorkflow(context.db, input),
+  recipeUsages: async (context, input) => {
+    const ingredientId = await ingredients.one(context.db, input.id);
+    return getRecipeUsagesForIngredient(context.db, ingredientId);
+  },
   resolveOrCreate: (context, input) =>
     resolveOrCreateIngredients(context, input.names),
   merge: mergeWorkflow,

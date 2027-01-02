@@ -41,6 +41,36 @@ import {
   ringImageProcessingCompanionsAfterCommit,
 } from "./image-processing-ring";
 
+export async function closeImageExecutionReceipt(
+  tx: DrizzleTransaction,
+  input: {
+    jobId: ImageJobId;
+    attemptId: string;
+    reason: string;
+    state?: "released" | "failed";
+    requireRunning?: boolean;
+  },
+): Promise<void> {
+  const currentReceipt = latestImageExecutionReceipt(
+    input.jobId,
+    input.attemptId,
+  );
+  const query = tx.select({ id: currentReceipt.id }).from(currentReceipt);
+  const [receipt] = input.requireRunning
+    ? await query.where(eq(currentReceipt.state, "running"))
+    : await query;
+  if (!receipt) return;
+  await appendExecutionReceipt(tx, {
+    id: input.attemptId,
+    jobId: input.jobId,
+    patch: {
+      state: input.state ?? "released",
+      completedAt: new Date().toISOString(),
+      error: input.reason,
+    },
+  });
+}
+
 export async function recordImageProcessingEvent(
   db: Database | DrizzleTransaction,
   input: {
@@ -122,6 +152,9 @@ export async function pruneImageProcessingEvents(
     ) DELETE FROM "ImageProcessingEvent" e USING doomed d WHERE e.id = d.id`);
 }
 
+const imageJobIdSubquery = (jobId: ImageJobId) =>
+  sql`(SELECT ${imageProcessingJob.id} FROM ${imageProcessingJob} WHERE ${imageJobReference(jobId)} LIMIT 1)`;
+
 /**
  * An attempt exists only once something took the lease: an executor
  * (`assignImageProcessingExecutor`) or a failure that bumps the retry count.
@@ -143,7 +176,7 @@ export async function appendInitialImageReceipt(
 ): Promise<number | null> {
   const dbc = unwrapDb(db);
   const receipt = latestImageExecutionReceipt(
-    sql`(SELECT id FROM "ImageProcessingJob" WHERE id = ${input.jobId}::uuid OR "askId" = ${input.jobId}::uuid LIMIT 1)`,
+    imageJobIdSubquery(input.jobId),
     input.attemptId,
   );
   const [previous] = await dbc.select({ id: receipt.id }).from(receipt);
@@ -269,7 +302,7 @@ export async function findImageProcessingDeviceAssignment(
   },
 ): Promise<boolean> {
   const receipt = latestImageExecutionReceipt(
-    sql`(SELECT id FROM "ImageProcessingJob" WHERE id = ${input.jobId}::uuid OR "askId" = ${input.jobId}::uuid LIMIT 1)`,
+    imageJobIdSubquery(input.jobId),
     input.attemptId,
   );
   const [attempt] = await getDb(db)
@@ -459,23 +492,12 @@ export async function deferImageProcessingJob(
       // Configuration or rendition waits resume on a writer wake. Ring timed device waits when due.
       if (!parked && row.lane === "device")
         await ringDeviceWorkAt(tx, input.until);
-      const currentReceipt = latestImageExecutionReceipt(
-        row.id,
-        input.attemptId,
-      );
-      const [receipt] = await tx
-        .select({ id: currentReceipt.id })
-        .from(currentReceipt);
-      if (receipt)
-        await appendExecutionReceipt(tx, {
-          id: input.attemptId,
-          jobId: row.id,
-          patch: {
-            state: input.spendAttempt ? "failed" : "released",
-            completedAt: new Date().toISOString(),
-            error: input.reason,
-          },
-        });
+      await closeImageExecutionReceipt(tx, {
+        jobId: row.id,
+        attemptId: input.attemptId,
+        reason: input.reason,
+        state: input.spendAttempt ? "failed" : "released",
+      });
       await recordImageProcessingEvent(tx, {
         jobId: row.id,
         eventKey: `${input.attemptId}:deferred`,

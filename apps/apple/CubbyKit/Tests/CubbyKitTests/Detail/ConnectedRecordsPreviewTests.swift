@@ -1,10 +1,13 @@
+import CubbyTestSupport
 import Foundation
 import Testing
 
 @testable import CubbyKit
 @testable import CubbyKitCore
 
-@Suite("ConnectedRecordsPreview")
+private typealias ConnectedStub = StubURLProtocol<ConnectedRecordsPreviewTests>
+
+@Suite("ConnectedRecordsPreview", .serialized)
 struct ConnectedRecordsPreviewTests {
     /// The preview carries no per-view hop range; each row's own `shortestHops` is its label.
     @Test func decodesViewsAndPaths() throws {
@@ -57,5 +60,26 @@ struct ConnectedRecordsPreviewTests {
                  "image":{"url":"https://images.example/original.heic"}}
                 """.utf8))
         #expect(event.imageURL?.absoluteString == "https://images.example/original.heic")
+    }
+
+    @Test @MainActor func cancellationDoesNotSurfaceUserFacingError() async throws {
+        defer { ConnectedStub.handler.withLock { $0 = nil } }
+        let store = InMemorySessionTokenStore()
+        try store.save(.bearer("tok"), for: "localhost:3000")
+        let client = CubbyClient(
+            baseURL: URL(string: "http://localhost:3000")!,
+            credentials: CredentialProvider(host: "localhost:3000", store: store),
+            session: ConnectedStub.session { _ in throw URLError(.cancelled) }
+        )
+        let source = EntityRef(entity: .product, id: "PRD-4K7M")
+        let previewModel = ConnectedRecordsPreviewModel(source: source, client: client)
+        await previewModel.refresh()
+        #expect(previewModel.error == nil)
+
+        let spec = try #require(
+            EntityKey.allCases.compactMap { EntityCatalog[$0].presentation.connectedViews.first }.first)
+        let sectionModel = ConnectedSectionModel(spec: spec, source: source, client: client)
+        await sectionModel.loadInitial()
+        #expect(sectionModel.error == nil)
     }
 }

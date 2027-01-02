@@ -75,7 +75,10 @@ export function editPhotoTableGroup(
   proposal: PhotoGroupProposal,
   patch: PhotoTableEdit,
 ): PhotoGroupProposalGroup {
-  const changed = Object.keys(patch) as PhotoTableField[];
+  const definedPatch = Object.fromEntries(
+    Object.entries(patch).filter(([, value]) => value !== undefined),
+  ) as PhotoTableEdit;
+  const changed = Object.keys(definedPatch) as PhotoTableField[];
   if (
     proposal.product.kind !== "create" ||
     !changed.length ||
@@ -84,7 +87,7 @@ export function editPhotoTableGroup(
     throw new Error("Open the item review to change these fields.");
 
   const stock = proposal.inventory;
-  const { locationId, amount, ...product } = patch;
+  const { locationId, amount, ...product } = definedPatch;
   const group = toGroupInput(
     proposal,
     locationId

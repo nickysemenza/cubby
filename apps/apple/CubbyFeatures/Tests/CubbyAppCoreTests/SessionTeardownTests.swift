@@ -359,6 +359,54 @@ struct SessionTeardownTests {
         #expect(model.entityMutationRevision == beforeMutation)
         await model.signOut()
     }
+
+    @Test func serverSwitchPreservesBackgroundNotificationPreferenceWhileSignOutClearsIt()
+        async throws
+    {
+        let first = try StubServer()
+        defer { first.cleanUp() }
+        let second = try StubServer()
+        defer { second.cleanUp() }
+
+        let previousEnabled = NotificationPreferences.shared.backgroundResultsEnabled
+        defer { NotificationPreferences.shared.backgroundResultsEnabled = previousEnabled }
+
+        let model = first.model()
+        await model.signIn(email: "a", password: "synthetic")
+        NotificationPreferences.shared.backgroundResultsEnabled = true
+
+        // Switching servers must not wipe the member's background-results preference.
+        model.baseURL = second.url
+        await model.restoreSession()
+        await model.finishCleanup()
+        #expect(NotificationPreferences.shared.backgroundResultsEnabled)
+
+        // Explicit sign-out still clears the preference.
+        await model.signIn(email: "a", password: "synthetic")
+        NotificationPreferences.shared.backgroundResultsEnabled = true
+        await model.signOut()
+        #expect(!NotificationPreferences.shared.backgroundResultsEnabled)
+    }
+
+    @Test func analysisPreferencesReadFromTheModelsDefaultsSuite() throws {
+        let first = try StubServer()
+        defer { first.cleanUp() }
+        let second = try StubServer()
+        defer { second.cleanUp() }
+
+        first.defaults.set(PhotoAnalysisWindow.all.rawValue, forKey: "photoAnalysisWindow")
+        first.defaults.set(true, forKey: "photoAnalysisPaused")
+        second.defaults.set(PhotoAnalysisWindow.last12Months.rawValue, forKey: "photoAnalysisWindow")
+        second.defaults.set(false, forKey: "photoAnalysisPaused")
+
+        let firstModel = first.model()
+        let secondModel = second.model()
+
+        #expect(firstModel.persistedAnalysisWindow == .all)
+        #expect(firstModel.persistedAnalysisPaused)
+        #expect(secondModel.persistedAnalysisWindow == .last12Months)
+        #expect(!secondModel.persistedAnalysisPaused)
+    }
 }
 
 extension AppModel {

@@ -139,11 +139,15 @@ export async function askMember(
   const sameSlot = memberRows.filter(({ ask: one }) => one.slot === ask.slot);
   const existing = sameSlot.find(({ row }) => row.stillOpen);
   const staleSameSlot = sameSlot.filter(({ row }) => !row.stillOpen);
-  if (held && !existing) return false;
-  if (!held) await recordRepairAsk(tx, ask);
+  if (held) {
+    for (const { row } of staleSameSlot)
+      await dismissNeedsYouByDedupeKey(tx, row.dedupeKey);
+    if (existing) await dismissNeedsYouByDedupeKey(tx, existing.row.dedupeKey);
+    return false;
+  }
+  await recordRepairAsk(tx, ask);
   // Only the Run and its page differ, and an answer works from either.
   if (
-    !held &&
     existing &&
     existing.ask.shown === ask.shown &&
     (await isAnswerable(tx, existing.ask))
@@ -166,10 +170,6 @@ export async function askMember(
   }
   for (const { row } of staleSameSlot)
     await dismissNeedsYouByDedupeKey(tx, row.dedupeKey);
-  if (held) {
-    if (existing) await dismissNeedsYouByDedupeKey(tx, existing.row.dedupeKey);
-    return false;
-  }
   const nextAsk = bySlot.get(ask.slot)!;
   await upsertNeedsYouQuestion(tx, {
     dedupeKey:

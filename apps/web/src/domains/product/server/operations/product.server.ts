@@ -23,7 +23,6 @@ import { productSearchInput } from "@cubby/schemas/product-workflow";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import type { z } from "zod";
 
-import { recomputeRecipesForPriceAffectedProducts } from "~/domains/expense/server/repo/price-affected-recipes";
 import { withImageVerificationScope } from "~/domains/image/server/repo/image";
 import { verifyProductImages } from "~/domains/image/server/service/image-verification.service";
 import {
@@ -344,12 +343,6 @@ export async function discardProductWorkflow(
       adjustInventory: input.adjustInventory,
     },
     context.actorContext,
-  );
-  await recomputeRecipesForPriceAffectedProducts(
-    context.db,
-    context.services.recipeCosting,
-    result.priceAffectedProductIds,
-    "product.discard",
   );
   return {
     expenseId: parseShortcodeFor("expense", result.expenseShortcode),

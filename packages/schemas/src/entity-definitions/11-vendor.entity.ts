@@ -58,7 +58,7 @@ export default defineEntity(
           label: "external ids",
           description: "Identifiers assigned by an external source.",
         },
-        order: 12,
+        order: 13,
         onDelete: {
           code: "soft-delete-metadata",
           effect: "soft-delete",
@@ -106,7 +106,7 @@ export default defineEntity(
           label: "brand colors",
           description: "What this brand's color names look like.",
         },
-        order: 16,
+        order: 17,
         onDelete: {
           code: "soft-delete-brand-colors",
           effect: "soft-delete",
@@ -203,7 +203,7 @@ export default defineEntity(
           description:
             "Charges whose statement label names this vendor though nothing was bought from it, such as cash from its ATM.",
         },
-        order: 15,
+        order: 16,
         onDelete: {
           code: "block-merchant-transactions",
           effect: "block",
@@ -349,7 +349,7 @@ export default defineEntity(
           description:
             "An optional brand mark for this vendor; absence falls back to the vendor monogram.",
         },
-        order: 9,
+        order: 10,
         onDelete: {
           code: "cascade-delete-attachment",
           effect: "soft-delete",
@@ -381,7 +381,7 @@ export default defineEntity(
           description:
             "A registered identifier source (a catalog, an export) that is this vendor; it names the vendor, it does not depend on it.",
         },
-        order: 11,
+        order: 12,
         onDelete: {
           code: "clear-source-vendor",
           effect: "detach",
@@ -427,7 +427,7 @@ export default defineEntity(
               "Preparation is an immutable capture; commit refuses a deleted or merged Vendor and the order must be prepared again.",
           },
         },
-        order: 10,
+        order: 11,
         onDelete: {
           code: "preserve-prepared-vendor",
           effect: "preserve",
@@ -460,7 +460,7 @@ export default defineEntity(
               "Order memory keeps the Vendor it was verified at; a deleted Vendor resolves no store.",
           },
         },
-        order: 13,
+        order: 14,
         onDelete: {
           code: "preserve-browser-companion",
           effect: "preserve",
@@ -492,7 +492,7 @@ export default defineEntity(
               "Product evidence keeps the Vendor it was observed at; a deleted Vendor resolves no store.",
           },
         },
-        order: 14,
+        order: 15,
         onDelete: {
           code: "preserve-browser-companion",
           effect: "preserve",
@@ -1689,10 +1689,7 @@ export default defineEntity(
           "createdAt",
           "updatedAt",
         ],
-        // Open on biggest spenders first: "where did the money go" is the
-        // question this roster exists to answer. Used to be a browser-registry
-        // `list.defaultSort` override on top of a generated "name" default;
-        // the product decision now lives on the declaration itself.
+        // Open on biggest spenders first.
       },
       intents: {
         fields: {

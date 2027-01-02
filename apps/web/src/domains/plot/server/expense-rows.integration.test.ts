@@ -1410,7 +1410,12 @@ describe("executePlotExpenseRows", () => {
     expect(Math.round(sankey.totals.linked * 100)).toBe(effAlex.total);
 
     // Finance anomalies completes cleanly with attribution scope.
-    expect(anomalies).toBeDefined();
+    expect(anomalies).toMatchObject({
+      missingRecurringBills: expect.any(Array),
+      categorySpikes: expect.any(Array),
+      unsettledPurchases: expect.any(Array),
+      unmatchedSettlements: expect.any(Array),
+    });
   });
 
   it("excludes guest shares from expense plots, drill rows, and Sankey without inflating member shares", async () => {

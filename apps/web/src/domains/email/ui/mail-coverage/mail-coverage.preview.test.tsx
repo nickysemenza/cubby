@@ -202,7 +202,6 @@ describe("Sources Mail view browser preview", () => {
     // Wait for ECharts SVG charts to paint before capturing.
     await new Promise((resolve) => setTimeout(resolve, 250));
 
-    // 1440 light — Both (Charges default tab)
     await setTheme("light");
     const chargesHeight = document.documentElement.scrollHeight;
     expect(chargesHeight).toBeLessThanOrEqual(1500);
@@ -213,7 +212,6 @@ describe("Sources Mail view browser preview", () => {
       });
     }
 
-    // 1440 dark — Both (Charges)
     await setTheme("dark");
     if (SHOT_DIR) {
       await page.screenshot({
@@ -310,7 +308,6 @@ describe("Sources Mail view browser preview", () => {
     ).toBeDisabled();
     await new Promise((resolve) => setTimeout(resolve, 250));
 
-    // 1440 light & dark — multi-select + floating BulkActionBar
     await setTheme("light");
     if (SHOT_DIR) {
       await page.screenshot({
@@ -342,7 +339,6 @@ describe("Sources Mail view browser preview", () => {
     await within(batchSection).findByText("18 matching messages");
     await new Promise((resolve) => setTimeout(resolve, 250));
 
-    // 1440 light & dark — batch inspector open with chips + live match preview
     await setTheme("light");
     if (SHOT_DIR) {
       await page.screenshot({
@@ -358,7 +354,6 @@ describe("Sources Mail view browser preview", () => {
       });
     }
 
-    // 375 phone light & dark — batch inspector detent sheet
     await page.viewport(375, 844);
     await new Promise((resolve) => setTimeout(resolve, 250));
     await setTheme("light");

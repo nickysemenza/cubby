@@ -39,12 +39,13 @@ import {
 } from "~/server/generic/entity-links/repo/entity-links";
 import { loadLiveLinkTargetIds } from "~/server/generic/entity-links/repo/live-link-target-ids";
 
-export async function listPurchasePaymentAccounts(
-  db: Database,
+import { detachPurchaseLinks } from "./purchase-products";
+
+async function queryLinkedPaymentAccounts(
+  dbc: DrizzleClient | DrizzleTransaction,
   purchaseId: PurchaseId,
-): Promise<PurchasePaymentAccountOut[]> {
-  const dbc = getDb(db);
-  const links = await dbc
+) {
+  return dbc
     .select({
       code: financialAccount.shortcode,
       name: financialAccount.name,
@@ -65,6 +66,14 @@ export async function listPurchasePaymentAccounts(
       ),
     )
     .orderBy(asc(financialAccount.name), asc(financialAccount.id));
+}
+
+export async function listPurchasePaymentAccounts(
+  db: Database,
+  purchaseId: PurchaseId,
+): Promise<PurchasePaymentAccountOut[]> {
+  const dbc = getDb(db);
+  const links = await queryLinkedPaymentAccounts(dbc, purchaseId);
   if (links.length > 0)
     return links.map((row) => ({
       accountId: parseShortcodeFor("financialAccount", row.code),
@@ -92,18 +101,8 @@ async function linkedAccountShortcodes(
   dbc: DrizzleClient | DrizzleTransaction,
   purchaseId: PurchaseId,
 ): Promise<string[]> {
-  const rows = await dbc
-    .select({ shortcode: financialAccount.shortcode })
-    .from(entityLink)
-    .innerJoin(financialAccount, eq(financialAccount.id, entityLink.toEntityId))
-    .where(
-      and(
-        eq(entityLink.fromEntityId, purchaseId),
-        liveLinks("purchasePaymentAccount"),
-      ),
-    )
-    .orderBy(asc(financialAccount.shortcode));
-  return rows.map((row) => row.shortcode);
+  const rows = await queryLinkedPaymentAccounts(dbc, purchaseId);
+  return rows.map((row) => row.code).toSorted();
 }
 
 async function paymentAccountPreflight(
@@ -242,35 +241,15 @@ async function detachPaymentAccounts(
   accountIds: FinancialAccountId[],
   actor: ActorContext,
 ): Promise<RelationMutationOut> {
-  const unique = uniq(accountIds);
-  return withTransaction(db, async (tx) => {
-    await acquireMoneyLock(tx);
-    const before = await linkedAccountShortcodes(tx, purchaseId);
-    const removed = await tx
-      .update(entityLink)
-      .set({ deletedAt: new Date() })
-      .where(
-        and(
-          eq(entityLink.fromEntityId, purchaseId),
-          inArray(entityLink.toEntityId, unique),
-          liveLinks("purchasePaymentAccount"),
-        ),
-      )
-      .returning({ id: entityLink.id });
-    const after = await linkedAccountShortcodes(tx, purchaseId);
-    if (removed.length > 0)
-      await logAuditEntry(tx, actor, {
-        entityKind: "purchase",
-        entityId: purchaseId,
-        action: "update",
-        changes: { paymentAccountIds: { from: before, to: after } },
-      });
-    return {
-      changed: removed.length,
-      attached: after.length,
-      alreadySatisfied: unique.length - removed.length,
-    };
-  });
+  return detachPurchaseLinks(
+    db,
+    purchaseId,
+    "purchasePaymentAccount",
+    accountIds,
+    "paymentAccountIds",
+    linkedAccountShortcodes,
+    actor,
+  );
 }
 
 export const purchasePaymentAccountsRelationAdapter = linkRelationAdapter<

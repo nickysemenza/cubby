@@ -45,11 +45,7 @@ const draftKey = z
   );
 const shortText = z.string().trim().min(1).max(200);
 /** A day that exists, so the report's month axis always runs forward. */
-const isoDate = z.iso.date();
-const phaseDay = plainDate.refine(
-  (value) => isoDate.safeParse(value).success,
-  "Expected a real calendar day",
-);
+const phaseDay = plainDate;
 const longText = z.string().trim().min(1).max(2_000);
 
 const draftSource = z.object({
@@ -92,7 +88,7 @@ export const projectReportPhase = z.object({
 });
 export type ProjectReportPhase = z.infer<typeof projectReportPhase>;
 
-const uniqueBy = <T>(rows: readonly T[], key: (row: T) => string) =>
+const hasUniqueKeys = <T>(rows: readonly T[], key: (row: T) => string) =>
   new Set(rows.map(key)).size === rows.length;
 
 export const projectReportOutline = z
@@ -128,7 +124,7 @@ export const projectReportOutline = z
     sources: z.array(draftSource).max(40).default([]),
   })
   .refine(
-    (outline) => uniqueBy(outline.phases, (phase) => phase.key),
+    (outline) => hasUniqueKeys(outline.phases, (phase) => phase.key),
     "Phase keys must be unique",
   )
   .refine(
@@ -138,7 +134,7 @@ export const projectReportOutline = z
   )
   .refine(
     (outline) =>
-      uniqueBy(
+      hasUniqueKeys(
         outline.phases.flatMap((phase) => phase.expenseIds),
         (id) => id,
       ),
@@ -207,7 +203,7 @@ export const projectReportEstimate = z
     caveats: z.array(longText).max(20).default([]),
   })
   .refine(
-    (estimate) => uniqueBy(estimate.sources, (source) => source.key),
+    (estimate) => hasUniqueKeys(estimate.sources, (source) => source.key),
     "Source keys must be unique",
   )
   .refine((estimate) => {

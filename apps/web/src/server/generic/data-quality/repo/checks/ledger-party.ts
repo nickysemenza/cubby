@@ -8,7 +8,6 @@ import { outer, related } from "~/server/db/helpers/related";
 import { financialAccount, ledgerParty } from "~/server/db/retained-tables";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
-/** Bump when the rules or their declared scoring metadata change. */
 const LEDGER_PARTY_QUALITY_RULES_VERSION = 2;
 
 export const ledgerPartyChecks = defineStoredEntityChecks({

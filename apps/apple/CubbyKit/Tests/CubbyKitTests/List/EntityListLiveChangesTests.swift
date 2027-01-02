@@ -13,19 +13,11 @@ private typealias LiveStub = StubURLProtocol<EntityListLiveChangesTests>
 @MainActor
 struct EntityListLiveChangesTests {
     private func makeClient() throws -> CubbyClient {
-        let store = InMemorySessionTokenStore()
-        try store.save(.bearer("tok"), for: "localhost:3000")
-        return CubbyClient(
-            baseURL: URL(string: "http://localhost:3000")!,
-            credentials: CredentialProvider(host: "localhost:3000", store: store),
-            session: LiveStub.session(parking: true))
+        try Fixtures.client(session: LiveStub.session(parking: true))
     }
 
     private nonisolated static func requestInput(_ request: URLRequest) -> JSONValue {
-        guard let data = try? StubNetworking.requestBody(request),
-            let envelope = try? JSONDecoder().decode(JSONValue.self, from: data)
-        else { return .null }
-        return envelope["input"] ?? .null
+        StubNetworking.operationInput(of: request) ?? .null
     }
 
     private nonisolated static func pageNumber(of input: JSONValue) -> Int {
@@ -36,14 +28,9 @@ struct EntityListLiveChangesTests {
         items: [JSONValue], page: Int, pageSize: Int = 1, total: Int? = nil
     ) -> Data {
         let totalCount = total ?? items.count
-        let hasMore = page * pageSize < totalCount
-        let meta: JSONValue = [
-            "pageIndex": .number(Double(page - 1)),
-            "pageSize": .number(Double(pageSize)),
-            "totalCount": .number(Double(totalCount)),
-            "hasNextPage": .bool(hasMore),
-        ]
-        return try! JSONEncoder().encode(JSONValue.object(["items": .array(items), "meta": meta]))
+        return ListPageTestFixture.encode(
+            items: items, pageIndex: page - 1, pageSize: pageSize, total: totalCount,
+            hasNextPage: page * pageSize < totalCount)
     }
 
     private nonisolated static func imageItem(_ id: String, status: String) -> JSONValue {

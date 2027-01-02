@@ -167,6 +167,26 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     return { tx, lump, allocExpense };
   }
 
+  async function setLumpAmount(
+    txId: typeof financialTransaction.$inferSelect.id,
+    purchaseId: typeof expense.$inferSelect.purchaseId,
+    amountMinor: bigint,
+  ) {
+    const db = getDb(ctx.db);
+    await db
+      .update(financialTransaction)
+      .set({ amount: amountMinor })
+      .where(eq(financialTransaction.id, txId));
+    await db
+      .update(expense)
+      .set({ cost: amountMinor })
+      .where(eq(expense.purchaseId, purchaseId!));
+    await db
+      .update(financialTransactionAllocation)
+      .set({ amountMinor })
+      .where(eq(financialTransactionAllocation.purchaseId, purchaseId!));
+  }
+
   it("blocks blind compact-name duplicate Vendor creation, surfaces collisions, and supports aliases or distinctFrom", async () => {
     const acme = await insertFieldsFixture(ctx.db, "vendor", {
       name: "Acme of Widgets",
@@ -515,18 +535,7 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     );
 
     // Stale digest check: mutating a lump invalidates the card and refreshes it.
-    await db
-      .update(financialTransaction)
-      .set({ amount: 4002n })
-      .where(eq(financialTransaction.id, plusCentTx.id));
-    await db
-      .update(expense)
-      .set({ cost: 4002n })
-      .where(eq(expense.purchaseId, plusCentLump.id));
-    await db
-      .update(financialTransactionAllocation)
-      .set({ amountMinor: 4002n })
-      .where(eq(financialTransactionAllocation.purchaseId, plusCentLump.id));
+    await setLumpAmount(plusCentTx.id, plusCentLump.id, 4002n);
     const keepDistinctAction = card!.actions.find(
       (a) => a.kind === "keep_distinct" && a.label === "Keep all distinct",
     )!;
@@ -938,7 +947,7 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     ).toEqual([]);
   });
 
-  it("rejects mixed purchase+refund donors ($110 + -$10) and split-transaction donors allocated to another Purchase (P1 #2)", async () => {
+  it("rejects mixed purchase+refund donors ($110 + -$10) and split-transaction donors allocated to another Purchase", async () => {
     const { member, account } = await seedMemberAndCard();
     const vendor = await insertFieldsFixture(ctx.db, "vendor", {
       name: "Synthetic Donor Guard Store",
@@ -1072,7 +1081,7 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     ).toEqual([]);
   });
 
-  it("invalidates reviewDigest and refuses reconciliation when a 2-lump subset shifts from $40+$60 to $45+$55 (P1 #3)", async () => {
+  it("invalidates reviewDigest and refuses reconciliation when a 2-lump subset shifts from $40+$60 to $45+$55", async () => {
     const db = getDb(ctx.db);
     const { member, account } = await seedMemberAndCard();
     const vendor = await insertFieldsFixture(ctx.db, "vendor", {
@@ -1119,31 +1128,8 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     const reconcileAction = card!.actions.find((a) => a.kind === "merge_same")!;
 
     // Shift legs from $40+$60 to $45+$55 (identical $100 total and same shortcodes).
-    await db
-      .update(financialTransaction)
-      .set({ amount: 4500n })
-      .where(eq(financialTransaction.id, txA.id));
-    await db
-      .update(expense)
-      .set({ cost: 4500n })
-      .where(eq(expense.purchaseId, legA.id));
-    await db
-      .update(financialTransactionAllocation)
-      .set({ amountMinor: 4500n })
-      .where(eq(financialTransactionAllocation.purchaseId, legA.id));
-
-    await db
-      .update(financialTransaction)
-      .set({ amount: 5500n })
-      .where(eq(financialTransaction.id, txB.id));
-    await db
-      .update(expense)
-      .set({ cost: 5500n })
-      .where(eq(expense.purchaseId, legB.id));
-    await db
-      .update(financialTransactionAllocation)
-      .set({ amountMinor: 5500n })
-      .where(eq(financialTransactionAllocation.purchaseId, legB.id));
+    await setLumpAmount(txA.id, legA.id, 4500n);
+    await setLumpAmount(txB.id, legB.id, 5500n);
 
     await expect(
       answerNeedsYouQuestion(
@@ -1170,7 +1156,7 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     expect(orderAllocs).toHaveLength(0);
   });
 
-  it("blocks merchant inference contamination from both explicit-true member portal links and card-only order-side attachments (P1 #4)", async () => {
+  it("blocks merchant inference contamination from both explicit-true member portal links and card-only order-side attachments", async () => {
     const db = getDb(ctx.db);
     const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
       name: "Synthetic policy reviewer",
@@ -1365,7 +1351,7 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     expect(await status()).toBe("dismissed");
   });
 
-  it("materializes grouped duplicate-settlement cards in Work from ordinary reconciliation and catch-up without manual open calls (P1 #5, P2 #1, P2 #5)", async () => {
+  it("materializes grouped duplicate-settlement cards in Work from ordinary reconciliation and catch-up without manual open calls", async () => {
     const db = getDb(ctx.db);
     const { member, account } = await seedMemberAndCard();
     const vendor = await insertFieldsFixture(ctx.db, "vendor", {
@@ -1603,7 +1589,7 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     ).toBe(false);
   });
 
-  it("serializes concurrent ordinary createVendor and mixed createVendor + findOrCreateVendor compact-name collisions (P1 #6)", async () => {
+  it("serializes concurrent ordinary createVendor and mixed createVendor + findOrCreateVendor compact-name collisions", async () => {
     const db = getDb(ctx.db);
 
     const ordinaryResults = await Promise.allSettled([
@@ -1666,7 +1652,7 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     ).toHaveLength(1);
   });
 
-  it("folds donors via purchase-fold preserving notes and linked documents, enforces dependency-tested undo, and refuses unsupported dependencies (P1 #7, P2 #6)", async () => {
+  it("folds donors via purchase-fold preserving notes and linked documents, enforces dependency-tested undo, and refuses unsupported dependencies", async () => {
     const db = getDb(ctx.db);
     const { member, account } = await seedMemberAndCard();
     const vendor = await insertFieldsFixture(ctx.db, "vendor", {
@@ -1685,7 +1671,7 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       .set({ notes: "Order note before fold" })
       .where(eq(purchase.id, order.id));
 
-    // Donor carries a member note, a linked document, and confirmsMerchant: false (P2 #6).
+    // Donor carries a member note, a linked document, and confirmsMerchant: false.
     const {
       lump,
       tx: lumpTx,
@@ -1740,7 +1726,7 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       },
     );
 
-    // P2 #6: Same-Vendor lump with confirmsMerchant: false must NOT report/audit true.
+    // Same-Vendor lump with confirmsMerchant: false must NOT report/audit true.
     expect(reconciled.confirmsMerchant).toBe(false);
     const orderAudits = await db
       .select()
@@ -1952,7 +1938,7 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     ).rejects.toThrow(/unsupported linked dependencies/u);
   });
 
-  it("keeps overflow-only grouped duplicate-settlement cards visible in Work (P2 #2, P2 #3)", async () => {
+  it("keeps overflow-only grouped duplicate-settlement cards visible in Work", async () => {
     const { member, account } = await seedMemberAndCard();
     const vendor = await insertFieldsFixture(ctx.db, "vendor", {
       name: "Synthetic Overflow Carrier",
@@ -2004,7 +1990,7 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     ]);
   });
 
-  it("downgrades prior confirmsMerchant: true on explicit false and sets confirmsMerchant: false on anchored full-order attachment with unmatched merchant (P1 #4)", async () => {
+  it("downgrades prior confirmsMerchant: true on explicit false and sets confirmsMerchant: false on anchored full-order attachment with unmatched merchant", async () => {
     const { member, account } = await seedMemberAndCard();
     const vendor = await insertFieldsFixture(ctx.db, "vendor", {
       name: "Synthetic Supply Depot",
@@ -2226,7 +2212,7 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     expect(createdAlloc?.confirmsMerchant).toBe(false);
   });
 
-  it("restores donor ExpenseAttribution children and transitive merge redirects on undo, and blocks undo on post-fold transaction or identity-decision edits (P1 #7)", async () => {
+  it("restores donor ExpenseAttribution children and transitive merge redirects on undo, and blocks undo on post-fold transaction or identity-decision edits", async () => {
     const { member, account } = await seedMemberAndCard();
     const vendor = await insertFieldsFixture(ctx.db, "vendor", {
       name: "Synthetic Undo Precision Co",
@@ -2452,7 +2438,7 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     });
   });
 
-  it("does not consume convergeFinanceDuplicatesPage question budget for already-open grouped duplicate reviews (P2 #1)", async () => {
+  it("does not consume convergeFinanceDuplicatesPage question budget for already-open grouped duplicate reviews", async () => {
     const { member, account } = await seedMemberAndCard();
     const vendor = await insertFieldsFixture(ctx.db, "vendor", {
       name: "Synthetic Budget Carrier",

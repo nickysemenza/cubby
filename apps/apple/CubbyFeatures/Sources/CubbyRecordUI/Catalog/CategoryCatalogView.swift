@@ -7,6 +7,13 @@ import SwiftUI
 /// Loads one category's catalog tables (`product.catalog`) and, only when subcategories can exist,
 /// its non-empty subcategory tiles from `product.catalogHome`.
 package struct CategoryCatalogView: View {
+    package static func subcategoryListFilters(categoryId: String) -> EntityFilterState {
+        EntityFilterState([
+            "categoryFilter": [categoryId],
+            "includeSubProductCategories": ["true"],
+        ])
+    }
+
     package let categoryId: String
     package let groupOnly: Bool
     package let subtreeProductCount: Int?
@@ -119,22 +126,7 @@ package struct CategoryCatalogView: View {
                             subtreeProductCount > catalog.productCount
                         {
                             let below = subtreeProductCount - catalog.productCount
-                            NavigationLink(
-                                value: Route.entityList(
-                                    .product,
-                                    filters: EntityFilterState([
-                                        "category": [categoryId],
-                                        "includeSubProductCategories": ["true"],
-                                    ]))
-                            ) {
-                                Text("\(ValueFormat.count(below)) more in subcategories")
-                                    .font(.footnote.weight(.medium))
-                                    .foregroundStyle(CubbyTokens.interaction)
-                                    .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("catalog.moreInSubcategories")
+                            moreInSubcategoriesLink("\(ValueFormat.count(below)) more in subcategories")
                         }
                         if canHaveSubcategories, let subError = subcategoriesLoad.failure {
                             InlineLoadFailure(message: subError) {
@@ -151,22 +143,8 @@ package struct CategoryCatalogView: View {
                             .font(.subheadline)
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                         if let subtreeProductCount, subtreeProductCount > 0 {
-                            NavigationLink(
-                                value: Route.entityList(
-                                    .product,
-                                    filters: EntityFilterState([
-                                        "category": [categoryId],
-                                        "includeSubProductCategories": ["true"],
-                                    ]))
-                            ) {
-                                Text("\(ValueFormat.count(subtreeProductCount)) in subcategories")
-                                    .font(.footnote.weight(.medium))
-                                    .foregroundStyle(CubbyTokens.interaction)
-                                    .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("catalog.moreInSubcategories")
+                            moreInSubcategoriesLink(
+                                "\(ValueFormat.count(subtreeProductCount)) in subcategories")
                         }
                     }
                 } else if !subcategories.isEmpty {
@@ -254,6 +232,22 @@ package struct CategoryCatalogView: View {
                     failed: catalogLoad.failure != nil))
         }
         await loadSubcategoriesIfNeeded()
+    }
+
+    private func moreInSubcategoriesLink(_ label: String) -> some View {
+        NavigationLink(
+            value: Route.entityList(
+                .product,
+                filters: Self.subcategoryListFilters(categoryId: categoryId))
+        ) {
+            Text(label)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(CubbyTokens.interaction)
+                .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("catalog.moreInSubcategories")
     }
 
     private func loadSubcategoriesIfNeeded() async {

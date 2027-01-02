@@ -45,7 +45,7 @@ import { externalIdsContainIsbn } from "~/domains/product/server/repo/update-hel
 import { purchaseDigestJsonSql } from "~/domains/purchase/server/repo/purchase-digest-sql";
 import {
   assertAssignableSpendingCategory,
-  countDirectSpendingCategoryAssignments,
+  assertNoDirectSpendingCategoryAssignments,
 } from "~/domains/spending-category/server/repo/assignable";
 import {
   assertReviewedSpendingClassification,
@@ -261,17 +261,12 @@ async function draftFor(
       .where(and(eq(spendingCategory.id, keepId), notDeleted(spendingCategory)))
       .limit(1);
     if (keeper?.groupOnly) {
-      const counts = await countDirectSpendingCategoryAssignments(db, loserIds);
-      if (
-        counts.expenses > 0 ||
-        counts.purchases > 0 ||
-        counts.vendors > 0 ||
-        counts.productCategories > 0
-      ) {
-        constraintViolation(
-          `Cannot merge direct assignments into group-only spending category ${keeper.name} (${keeper.shortcode}). Reassign them to a child category first.`,
-        );
-      }
+      await assertNoDirectSpendingCategoryAssignments(
+        db,
+        keepId,
+        "merge",
+        loserIds,
+      );
     }
     const categoryRedirects = loserIds.map((id) => ({ id, keepId }));
     return { categoryRedirects };

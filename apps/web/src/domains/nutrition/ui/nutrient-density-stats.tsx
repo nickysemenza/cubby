@@ -30,12 +30,13 @@ const INLINE_GLYPH = "mr-1 inline size-3.5 align-[-0.125em]";
  * because a package's weight/volume is never derivable from the USDA
  * nutrient record alone. Null when no such edge exists in `mappings`.
  */
-export function resolveBasisAmountPerEach(
+export function resolveUnitBasisAmount(
   mappings: UnitMapping[],
+  unit: "each" | "serving",
   basis: "g" | "ml",
 ): number | null {
   const result = safeConvertAmount(
-    { value: 1, unit: "each" },
+    { value: 1, unit },
     mappings,
     basis === "ml" ? "volume" : "weight",
   );
@@ -48,6 +49,13 @@ export function resolveBasisAmountPerEach(
     return result.value.value;
   }
   return null;
+}
+
+export function resolveBasisAmountPerEach(
+  mappings: UnitMapping[],
+  basis: "g" | "ml",
+): number | null {
+  return resolveUnitBasisAmount(mappings, "each", basis);
 }
 
 interface NutrientDensityFigures {

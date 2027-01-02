@@ -364,6 +364,8 @@ describe("ProductIdentifierEditor", () => {
     fireEvent.change(entry(), { target: { value: UPC } });
     fireEvent.click(lookupButton());
     fireEvent.change(entry(), { target: { value: "036000291452" } });
+    // Editing the barcode cancels the in-flight lookup immediately so Lookup is usable right away.
+    expect(lookupButton()).not.toHaveAttribute("aria-disabled", "true");
     await act(async () => first.resolve(providerMatch));
     expect(screen.queryByText(/Provider bracket/u)).toBeNull();
 

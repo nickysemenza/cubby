@@ -237,6 +237,133 @@ async function matchingStatementLumpPurchase(
 const normalizeLineTitle = (value: string) =>
   value.trim().toLowerCase().replace(/\s+/gu, " ");
 
+type PrincipalExpenseRow = {
+  shortcode: string;
+  name: string;
+  productId: string | null;
+  cost: bigint | null;
+};
+
+type ShopOrderLine = NonNullable<MappedShopOrder["candidate"]>["lines"][number];
+type ShopOrderSkuLine = ShopOrderLine & { sku: string };
+
+function pairUnlinkedShopExpenses(
+  principalExpenses: readonly PrincipalExpenseRow[],
+  indexedLines: readonly ShopOrderLine[],
+): Array<{ expenseRow: PrincipalExpenseRow; line: ShopOrderSkuLine }> {
+  const remainingExpenses = principalExpenses.filter(
+    (row) => row.cost !== null,
+  );
+  const remainingLines = indexedLines.filter((entry) => entry.amount !== null);
+  if (!remainingExpenses.length || !remainingLines.length) return [];
+
+  const lineKey = (title: string, cost: bigint) =>
+    `${normalizeLineTitle(title)}\u0000${cost}`;
+  const expenseGroups = groupBy(remainingExpenses, (row) =>
+    lineKey(row.name, row.cost!),
+  );
+  const lineGroups = groupBy(remainingLines, (entry) =>
+    lineKey(entry.title, moneyToMinor(entry.amount!)),
+  );
+  const paired: Array<{
+    expenseRow: PrincipalExpenseRow;
+    line: ShopOrderSkuLine;
+  }> = [];
+  for (const [key, expBucket] of Object.entries(expenseGroups)) {
+    const lineBucket = lineGroups[key];
+    const line = lineBucket?.[0];
+    if (
+      expBucket.length === 1 &&
+      lineBucket?.length === 1 &&
+      !expBucket[0]!.productId &&
+      line?.sku
+    ) {
+      paired.push({
+        expenseRow: expBucket[0]!,
+        line: { ...line, sku: line.sku },
+      });
+    }
+  }
+  return paired;
+}
+
+async function resolveOrCreateShopLineProduct(input: {
+  tx: Database;
+  actor: ActorContext;
+  line: ShopOrderSkuLine;
+  owners: Awaited<ReturnType<typeof loadVariantOwners>>;
+  candidates: NonNullable<
+    ReturnType<Awaited<ReturnType<typeof prepareProductCandidates>>["get"]>
+  >;
+  sourceState: { created: boolean };
+}) {
+  const { tx, actor, line, owners, candidates, sourceState } = input;
+  const owner = owners.get(line.sku);
+  if (owner === null) return null;
+  const proven = candidates.filter((hit) => hit.proofTier === "proven");
+  const exact = candidates.filter((hit) => hit.exactIdentifierMatch);
+  if (
+    proven.length > 1 ||
+    exact.length > 1 ||
+    (owner &&
+      [...exact, ...proven].some((hit) => hit.productId !== owner.shortcode))
+  ) {
+    return null;
+  }
+  if (proven[0]) return parseShortcodeFor("product", proven[0].productId);
+
+  // Match bookConnectedOrder's hold policy. An item_number owner from
+  // another source is a reason to hold, even if ranking omitted it.
+  if (
+    owner ||
+    isAmbiguousReceiptTitle(line.title) ||
+    candidates.some(
+      (hit) =>
+        hit.exactIdentifierMatch ||
+        hit.exactNameMatch ||
+        hit.convergenceTier === "review_queue" ||
+        hit.proofTier === "inferred" ||
+        Boolean(hit.matchReason),
+    )
+  ) {
+    return null;
+  }
+  const created = await createProductRecord(
+    tx,
+    {
+      ...productCreateInput.parse({
+        name: line.title,
+        ...(line.productUrl ? { url: line.productUrl } : {}),
+      }),
+      categoryId: null,
+      growsPlantId: null,
+      ingredientId: null,
+    },
+    actor,
+  );
+  if (!sourceState.created) {
+    await ensureExternalSources(tx, ["shopify"]);
+    sourceState.created = true;
+  }
+  await getDb(tx)
+    .insert(entityExternalId)
+    .values({
+      entityId: created.entityId,
+      entityKind: "product",
+      source: "shopify",
+      kind: "item_number",
+      externalId: line.sku,
+      url: line.productUrl ?? null,
+      isPrimary: true,
+    });
+  owners.set(line.sku, {
+    id: created.entityId,
+    shortcode: created.output.id,
+    name: line.title,
+  });
+  return parseShortcodeFor("product", created.output.id);
+}
+
 /**
  * For already-booked Shop Purchases whose checksum did not change, link or
  * deterministically create Products for any principal lines left without a
@@ -249,8 +376,7 @@ async function healUnlinkedShopLines(
   purchaseId: PurchaseId,
   candidate: NonNullable<MappedShopOrder["candidate"]>,
 ) {
-  const q = getDb(tx);
-  const principalExpenses = await q
+  const principalExpenses = await getDb(tx)
     .select({
       shortcode: expense.shortcode,
       name: expense.name,
@@ -271,119 +397,31 @@ async function healUnlinkedShopLines(
   );
   if (!indexedLines.length) return;
 
-  const paired: Array<{
-    expenseRow: (typeof principalExpenses)[number];
-    line: (typeof indexedLines)[number];
-  }> = [];
-
   // Require both a known cost and a strictly unique 1-to-1 `(normalizedTitle, minorCost)` match.
-  const remainingExpenses = principalExpenses.filter(
-    (row) => row.cost !== null,
-  );
-  const remainingLines = indexedLines.filter((entry) => entry.amount !== null);
-  if (remainingExpenses.length && remainingLines.length) {
-    const lineKey = (title: string, cost: bigint) =>
-      `${normalizeLineTitle(title)}\u0000${cost}`;
-    const expenseGroups = groupBy(remainingExpenses, (row) =>
-      lineKey(row.name, row.cost!),
-    );
-    const lineGroups = groupBy(remainingLines, (entry) =>
-      lineKey(entry.title, moneyToMinor(entry.amount!)),
-    );
-    for (const [key, expBucket] of Object.entries(expenseGroups)) {
-      const lineBucket = lineGroups[key];
-      if (
-        expBucket.length === 1 &&
-        lineBucket?.length === 1 &&
-        !expBucket[0]!.productId &&
-        lineBucket[0]!.sku
-      ) {
-        paired.push({
-          expenseRow: expBucket[0]!,
-          line: lineBucket[0]!,
-        });
-      }
-    }
-  }
+  const paired = pairUnlinkedShopExpenses(principalExpenses, indexedLines);
   if (!paired.length) return;
 
   const owners = await loadVariantOwners(
     tx,
-    paired.map(({ line }) => line.sku!),
+    paired.map(({ line }) => line.sku),
   );
   const candidatesByLine = await prepareProductCandidates(
     tx,
     vendorId,
     paired.map(({ line }) => line),
   );
-  let createdSource = false;
+  const sourceState = { created: false };
   const productLinks: Parameters<typeof updateExpenses>[1][number][] = [];
   for (const { expenseRow, line } of paired) {
-    if (!line.sku) continue;
-    const owner = owners.get(line.sku);
-    if (owner === null) continue;
-    const candidates = candidatesByLine.get(line) ?? [];
-    const proven = candidates.filter((hit) => hit.proofTier === "proven");
-    const exact = candidates.filter((hit) => hit.exactIdentifierMatch);
-    if (
-      proven.length > 1 ||
-      exact.length > 1 ||
-      (owner &&
-        [...exact, ...proven].some((hit) => hit.productId !== owner.shortcode))
-    )
-      continue;
-    let productCode = proven[0]
-      ? parseShortcodeFor("product", proven[0].productId)
-      : null;
-    if (!productCode) {
-      // Match bookConnectedOrder's hold policy. An item_number owner from
-      // another source is a reason to hold, even if ranking omitted it.
-      if (
-        owner ||
-        isAmbiguousReceiptTitle(line.title) ||
-        candidates.some(
-          (hit) =>
-            hit.exactIdentifierMatch ||
-            hit.exactNameMatch ||
-            hit.convergenceTier === "review_queue" ||
-            hit.proofTier === "inferred" ||
-            Boolean(hit.matchReason),
-        )
-      )
-        continue;
-      const created = await createProductRecord(
-        tx,
-        {
-          ...productCreateInput.parse({
-            name: line.title,
-            ...(line.productUrl ? { url: line.productUrl } : {}),
-          }),
-          categoryId: null,
-          growsPlantId: null,
-          ingredientId: null,
-        },
-        actor,
-      );
-      if (!createdSource) {
-        await ensureExternalSources(tx, ["shopify"]);
-        createdSource = true;
-      }
-      await q.insert(entityExternalId).values({
-        entityId: created.entityId,
-        entityKind: "product",
-        source: "shopify",
-        kind: "item_number",
-        externalId: line.sku,
-        url: line.productUrl ?? null,
-        isPrimary: true,
-      });
-      productCode = parseShortcodeFor("product", created.output.id);
-      owners.set(line.sku, {
-        id: created.entityId,
-        shortcode: created.output.id,
-        name: line.title,
-      });
-    }
+    const productCode = await resolveOrCreateShopLineProduct({
+      tx,
+      actor,
+      line,
+      owners,
+      candidates: candidatesByLine.get(line) ?? [],
+      sourceState,
+    });
+    if (!productCode) continue;
     productLinks.push({
       id: parseShortcodeFor("expense", expenseRow.shortcode),
       data: { productId: productCode, productQuantity: line.quantity },

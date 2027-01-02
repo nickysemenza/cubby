@@ -210,7 +210,7 @@ function stepCounts(
     left,
     fraction:
       mode === "count" && total
-        ? Math.min(1, (total - (left ?? 0)) / total)
+        ? Math.max(0, Math.min(1, (total - (left ?? 0)) / total))
         : null,
   };
 }

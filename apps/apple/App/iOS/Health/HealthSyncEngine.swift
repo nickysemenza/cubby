@@ -239,15 +239,7 @@ public actor HealthSyncEngine {
         if let scope = requestedScope, lifecycleGeneration == generation, acceptsResult(for: scope) {
             for identifier in targetIDs {
                 var cp = loadCheckpoint(scope: scope, identifier: identifier)
-                let newDate = result[identifier]
-                if cp.earliestAuthorizedDate != newDate {
-                    // A wider grant can make older samples visible behind the last saved anchor.
-                    if let old = cp.earliestAuthorizedDate, newDate == nil || (newDate ?? old) < old {
-                        cp.setAnchor(nil)
-                        cp.backfillComplete = false
-                        cp.recentPassComplete = false
-                    }
-                    cp.earliestAuthorizedDate = newDate
+                if Self.applyEarliestAuthorizedDate(result[identifier], to: &cp) {
                     checkpointRevisions[identifier, default: 0] += 1
                     saveCheckpoint(cp, scope: scope, identifier: identifier)
                 }
@@ -256,6 +248,25 @@ public actor HealthSyncEngine {
         }
 
         return result
+    }
+
+    /// Applies an updated `earliestAuthorizedDate` to a checkpoint. When the grant widens (moves
+    /// earlier or becomes unlimited), resets the anchor and history ETA counters so older samples
+    /// are re-sized and re-drained cleanly.
+    static func applyEarliestAuthorizedDate(
+        _ newDate: Date?, to checkpoint: inout HealthTypeCheckpoint
+    ) -> Bool {
+        guard checkpoint.earliestAuthorizedDate != newDate else { return false }
+        if let old = checkpoint.earliestAuthorizedDate, newDate == nil || (newDate ?? old) < old {
+            checkpoint.setAnchor(nil)
+            checkpoint.backfillComplete = false
+            checkpoint.recentPassComplete = false
+            checkpoint.estimatedSampleCount = nil
+            checkpoint.lastHistoryEstimateAttemptAt = nil
+            checkpoint.drainedCount = 0
+        }
+        checkpoint.earliestAuthorizedDate = newDate
+        return true
     }
 
     // MARK: - Start / Update / Stop
@@ -878,7 +889,9 @@ public actor HealthSyncEngine {
             checkpoint.estimatedSampleCount = try await estimateHistory(
                 sampleType: sampleType, earliestAuthorizedDate: checkpoint.earliestAuthorizedDate)
             checkpoint.lastHistoryEstimateAttemptAt = .now
-            checkpoint.drainedCount = max(checkpoint.drainedCount, checkpoint.totalUploadedSampleCount)
+            if checkpoint.anchorData != nil {
+                checkpoint.drainedCount = max(checkpoint.drainedCount, checkpoint.totalUploadedSampleCount)
+            }
             if checkpointReplaced(identifier, since: revision) { return }
             try commitCheckpoint(checkpoint, scope: scope, identifier: identifier)
         }
@@ -1394,6 +1407,28 @@ public actor HealthSyncEngine {
 
     // MARK: - Error Classification & Backoff (Strictly Non-PHI)
 
+    private func recordErrorEvent(
+        checkpoint: HealthTypeCheckpoint,
+        scope: HealthSyncScope,
+        identifier: String,
+        category: HealthSyncErrorCategory,
+        domain: String,
+        code: Int,
+        retryable: Bool
+    ) {
+        saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
+        callbacks.onError?(
+            HealthSyncErrorEvent(
+                typeIdentifier: identifier,
+                category: category,
+                domain: domain,
+                code: code,
+                retryable: retryable
+            )
+        )
+        broadcastStatus()
+    }
+
     private func handleControlError(
         _ error: HealthSyncControlError,
         scope: HealthSyncScope,
@@ -1401,55 +1436,31 @@ public actor HealthSyncEngine {
     ) -> Bool {
         guard acceptsResult(for: scope), pausedReason == nil else { return true }
         var cp = loadCheckpoint(scope: scope, identifier: identifier)
-        let event: HealthSyncErrorEvent
 
-        switch error {
-        case .consentRevoked:
-            pausedReason = "consentRevoked"
-            cp.lastErrorSummary = "consentRevoked"
-            event = HealthSyncErrorEvent(
-                typeIdentifier: identifier,
-                category: .consentRevoked,
+        let pauseSpec: (reason: String, category: HealthSyncErrorCategory, code: Int)? =
+            switch error {
+            case .consentRevoked: ("consentRevoked", .consentRevoked, 1)
+            case .unauthorized: ("unauthorized", .unauthorized, 2)
+            case .scopeSuperseded: ("scopeSuperseded", .scopeSuperseded, 3)
+            case .temporarilyUnavailable: nil
+            }
+
+        if let pauseSpec {
+            pausedReason = pauseSpec.reason
+            cp.lastErrorSummary = pauseSpec.reason
+            recordErrorEvent(
+                checkpoint: cp,
+                scope: scope,
+                identifier: identifier,
+                category: pauseSpec.category,
                 domain: "HealthSyncControlError",
-                code: 1,
+                code: pauseSpec.code,
                 retryable: false
             )
-            saveCheckpoint(cp, scope: scope, identifier: identifier)
-            callbacks.onError?(event)
-            broadcastStatus()
             return true
+        }
 
-        case .unauthorized:
-            pausedReason = "unauthorized"
-            cp.lastErrorSummary = "unauthorized"
-            event = HealthSyncErrorEvent(
-                typeIdentifier: identifier,
-                category: .unauthorized,
-                domain: "HealthSyncControlError",
-                code: 2,
-                retryable: false
-            )
-            saveCheckpoint(cp, scope: scope, identifier: identifier)
-            callbacks.onError?(event)
-            broadcastStatus()
-            return true
-
-        case .scopeSuperseded:
-            pausedReason = "scopeSuperseded"
-            cp.lastErrorSummary = "scopeSuperseded"
-            event = HealthSyncErrorEvent(
-                typeIdentifier: identifier,
-                category: .scopeSuperseded,
-                domain: "HealthSyncControlError",
-                code: 3,
-                retryable: false
-            )
-            saveCheckpoint(cp, scope: scope, identifier: identifier)
-            callbacks.onError?(event)
-            broadcastStatus()
-            return true
-
-        case .temporarilyUnavailable(let retryAfterSeconds):
+        if case .temporarilyUnavailable(let retryAfterSeconds) = error {
             cp.consecutiveFailures += 1
             let delay: TimeInterval =
                 if let retryAfterSeconds, retryAfterSeconds.isFinite, retryAfterSeconds >= 0 {
@@ -1459,19 +1470,17 @@ public actor HealthSyncEngine {
                 }
             cp.nextRetryAt = Date().addingTimeInterval(delay)
             cp.lastErrorSummary = "uploadFailed:temporarilyUnavailable"
-            saveCheckpoint(cp, scope: scope, identifier: identifier)
-            callbacks.onError?(
-                HealthSyncErrorEvent(
-                    typeIdentifier: identifier,
-                    category: .uploadFailed,
-                    domain: "HealthSyncControlError",
-                    code: 503,
-                    retryable: true
-                )
+            recordErrorEvent(
+                checkpoint: cp,
+                scope: scope,
+                identifier: identifier,
+                category: .uploadFailed,
+                domain: "HealthSyncControlError",
+                code: 503,
+                retryable: true
             )
-            broadcastStatus()
-            return false
         }
+        return false
     }
 
     private func handleQueryError(
@@ -1484,57 +1493,32 @@ public actor HealthSyncEngine {
         var cp = loadCheckpoint(scope: scope, identifier: identifier)
 
         if let hkError = error as? HKError {
-            switch hkError.code {
-            case .errorDatabaseInaccessible:
-                cp.waitingForUnlock = true
-                cp.lastErrorSummary = "databaseInaccessible:\(nsError.domain)#\(nsError.code)"
-                saveCheckpoint(cp, scope: scope, identifier: identifier)
-                callbacks.onError?(
-                    HealthSyncErrorEvent(
-                        typeIdentifier: identifier,
-                        category: .databaseInaccessible,
-                        domain: nsError.domain,
-                        code: nsError.code,
-                        retryable: true
-                    )
+            let hkSpec: (category: HealthSyncErrorCategory, retryable: Bool)? =
+                switch hkError.code {
+                case .errorDatabaseInaccessible:
+                    (.databaseInaccessible, true)
+                case .errorAuthorizationDenied, .errorAuthorizationNotDetermined,
+                    .errorRequiredAuthorizationDenied:
+                    (.authorizationRequired, false)
+                case .errorHealthDataUnavailable, .errorHealthDataRestricted:
+                    (.healthDataUnavailable, false)
+                default:
+                    nil
+                }
+            if let hkSpec {
+                if hkSpec.category == .databaseInaccessible { cp.waitingForUnlock = true }
+                if hkSpec.category == .authorizationRequired { cp.needsAuthorization = true }
+                cp.lastErrorSummary = "\(hkSpec.category.rawValue):\(nsError.domain)#\(nsError.code)"
+                recordErrorEvent(
+                    checkpoint: cp,
+                    scope: scope,
+                    identifier: identifier,
+                    category: hkSpec.category,
+                    domain: nsError.domain,
+                    code: nsError.code,
+                    retryable: hkSpec.retryable
                 )
-                broadcastStatus()
                 return
-
-            case .errorAuthorizationDenied, .errorAuthorizationNotDetermined,
-                .errorRequiredAuthorizationDenied:
-                cp.needsAuthorization = true
-                cp.lastErrorSummary = "authorizationRequired:\(nsError.domain)#\(nsError.code)"
-                saveCheckpoint(cp, scope: scope, identifier: identifier)
-                callbacks.onError?(
-                    HealthSyncErrorEvent(
-                        typeIdentifier: identifier,
-                        category: .authorizationRequired,
-                        domain: nsError.domain,
-                        code: nsError.code,
-                        retryable: false
-                    )
-                )
-                broadcastStatus()
-                return
-
-            case .errorHealthDataUnavailable, .errorHealthDataRestricted:
-                cp.lastErrorSummary = "healthDataUnavailable:\(nsError.domain)#\(nsError.code)"
-                saveCheckpoint(cp, scope: scope, identifier: identifier)
-                callbacks.onError?(
-                    HealthSyncErrorEvent(
-                        typeIdentifier: identifier,
-                        category: .healthDataUnavailable,
-                        domain: nsError.domain,
-                        code: nsError.code,
-                        retryable: false
-                    )
-                )
-                broadcastStatus()
-                return
-
-            default:
-                break
             }
         }
 
@@ -1545,17 +1529,15 @@ public actor HealthSyncEngine {
         let delay = backoffInterval(failures: cp.consecutiveFailures)
         cp.nextRetryAt = Date().addingTimeInterval(delay)
         cp.lastErrorSummary = "\(category.rawValue):\(nsError.domain)#\(nsError.code)"
-        saveCheckpoint(cp, scope: scope, identifier: identifier)
-        callbacks.onError?(
-            HealthSyncErrorEvent(
-                typeIdentifier: identifier,
-                category: category,
-                domain: nsError.domain,
-                code: nsError.code,
-                retryable: true
-            )
+        recordErrorEvent(
+            checkpoint: cp,
+            scope: scope,
+            identifier: identifier,
+            category: category,
+            domain: nsError.domain,
+            code: nsError.code,
+            retryable: true
         )
-        broadcastStatus()
     }
 
     private func backoffInterval(failures: Int) -> TimeInterval {
@@ -1846,7 +1828,9 @@ public actor HealthSyncEngine {
         }
 
         let remaining = run.planned.subtracting(run.done)
-        let remainingCheckpoints = remaining.compactMap { checkpoints[$0] }
+        let remainingEntries = remaining.compactMap { id in
+            checkpoints[id].map { (identifier: id, checkpoint: $0) }
+        }
         let recentRemaining = remaining.filter(needsRecentWindow)
         // Count the same types as the history bar, unless this run only covers others.
         let automaticPlanned = run.planned.intersection(automatic.map(\.identifier))
@@ -1856,7 +1840,7 @@ public actor HealthSyncEngine {
             phase = .paused
         } else if !recentRemaining.isEmpty {
             phase = .recent
-        } else if remainingCheckpoints.contains(where: { !$0.backfillComplete }) {
+        } else if remainingEntries.contains(where: { !$0.checkpoint.backfillComplete }) {
             phase = .history
         } else {
             phase = .catchUp
@@ -1867,26 +1851,16 @@ public actor HealthSyncEngine {
         var etaLow: Double?
         var etaHigh: Double?
         var lowerBound = false
-        let unfinished = remainingCheckpoints.filter { !$0.backfillComplete }
+        let unfinished = remainingEntries.filter { !$0.checkpoint.backfillComplete }
         // Wait until every unfinished type is sized, or the first figures would be far too low.
-        let sized = unfinished.allSatisfy { $0.estimatedSampleCount != nil }
+        let sized = unfinished.allSatisfy { $0.checkpoint.estimatedSampleCount != nil }
         var samplesLeft: Int?
         if phase == .history, sized {
-            // Samples left, from each type's estimated size. A type past its estimate with more
-            // pages pending makes the figure a floor.
-            var left = 0
-            for checkpoint in unfinished {
-                let estimate = checkpoint.estimatedSampleCount ?? 0
-                if checkpoint.drainedCount >= estimate {
-                    lowerBound = true
-                    left += HealthSyncConfiguration.maxSamplesPerBatch
-                } else {
-                    left += estimate - checkpoint.drainedCount
-                }
-            }
-            samplesLeft = left
+            let estimate = Self.historySamplesRemaining(for: unfinished)
+            lowerBound = estimate.isLowerBound
+            samplesLeft = estimate.samplesLeft
             if let rate {
-                let eta = Double(left) / rate
+                let eta = Double(estimate.samplesLeft) / rate
                 etaLow = eta * 0.5
                 etaHigh = eta * 2
             }
@@ -1908,6 +1882,29 @@ public actor HealthSyncEngine {
             etaLowSeconds: etaLow, etaHighSeconds: etaHigh, etaIsLowerBound: lowerBound,
             active: Array(active.prefix(16)), next: next, pausedReason: pausedReason,
             nextRetryAt: nextRetryAt, lastSuccessAt: lastSuccessAt)
+    }
+
+    /// Samples left across unfinished history types. A type past its estimate with more pages
+    /// pending contributes one page at its own `pageLimit` and marks the figure a floor.
+    static func historySamplesRemaining(
+        for unfinished: [(identifier: String, checkpoint: HealthTypeCheckpoint)]
+    ) -> (samplesLeft: Int, isLowerBound: Bool) {
+        var left = 0
+        var lowerBound = false
+        for (identifier, checkpoint) in unfinished {
+            let estimate = checkpoint.estimatedSampleCount ?? 0
+            if checkpoint.drainedCount >= estimate {
+                lowerBound = true
+                let pageLimit =
+                    HealthKitCatalog.descriptor(for: identifier)
+                    .map { syncLimits(for: $0.kind).pageLimit }
+                    ?? HealthSyncConfiguration.maxSamplesPerBatch
+                left += pageLimit
+            } else {
+                left += estimate - checkpoint.drainedCount
+            }
+        }
+        return (left, lowerBound)
     }
 
     /// Samples per second over the last minute of uploads. A gap means iOS suspended the app, so

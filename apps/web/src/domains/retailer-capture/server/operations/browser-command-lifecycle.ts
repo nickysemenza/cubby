@@ -2398,8 +2398,21 @@ export async function reportBrowserCommandResult(
       .innerJoin(runTable, eq(runTable.id, browserAgentCommand.runId))
       .where(eq(browserAgentCommand.id, commandId));
     // A Run nobody asked for keeps no picture but those of a listing it kept.
-    if (owner && isUnattended(owner) && !owner.kept?.images.length)
-      await releasePictures(db, grant, input.observation);
+    if (owner && isUnattended(owner)) {
+      const keptKeys = new Set(
+        (owner.kept?.images ?? []).flatMap(
+          (image) => image.stagedMediaKey ?? [],
+        ),
+      );
+      const unkeptImages = input.observation.images.filter(
+        (image) => image.stagedMediaKey && !keptKeys.has(image.stagedMediaKey),
+      );
+      if (unkeptImages.length)
+        await releasePictures(db, grant, {
+          ...input.observation,
+          images: unkeptImages,
+        });
+    }
   }
 
   const signal = settled.signal;

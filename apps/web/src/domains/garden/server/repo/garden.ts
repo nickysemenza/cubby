@@ -241,6 +241,7 @@ export const gardenEntryScaffold = listScaffold("gardenEntry", gardenEntry, {
       SELECT entry."id", journal_planting."id"
       FROM "GardenEntry" entry
       JOIN "Planting" journal_planting ON journal_planting."locationId" = entry."locationId"
+        AND ${notDeleted("journal_planting")}
         AND entry."observedOn" >= COALESCE(journal_planting."sowedOn", journal_planting."transplantedOn", ${householdDaySql(sql`journal_planting."createdAt"`)})
         AND (journal_planting."finishedOn" IS NULL OR entry."observedOn" <= journal_planting."finishedOn")
       WHERE NOT EXISTS (

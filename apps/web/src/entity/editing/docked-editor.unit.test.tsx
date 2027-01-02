@@ -21,8 +21,6 @@ import {
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { installFeatures } from "~/domains/registry";
 import { entityDetailFor } from "~/entity/entity-detail";
-import type { EntityMutationTransport } from "~/entity/entity-mutation-command";
-import { entityMutation } from "~/integrations/tanstack-query/generated/domains/entityMutation.gen";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { OperationError } from "~/lib/operation-error";
 import { mock } from "~/lib/test/mock-schema";
@@ -38,8 +36,8 @@ import {
   useCreateDockedEditorHost,
 } from "./docked-editor-guard";
 import { EntityEditDialog } from "./entity-edit-dialog";
+import { createTestEntityMutationPort } from "./mutation-port.fixtures";
 import type { EntityMutationPort } from "./types";
-import { createEntityMutationPort } from "./use-entity-commands";
 
 const expenseOut = expenseFieldEnvelopeSchemas.output;
 const vendorOut = vendorFieldEnvelopeSchemas.output;
@@ -101,12 +99,10 @@ function createPort(
       sideEffects: {},
     });
   });
-  const mutation = entityMutation.mutate.withTransport(transport);
-  const entityTransport: EntityMutationTransport = {
-    execute: async (command) =>
-      await mutation.forEntity(command.entity).call(command),
+  return {
+    mutationPort: createTestEntityMutationPort(transport),
+    transport,
   };
-  return { mutationPort: createEntityMutationPort(entityTransport), transport };
 }
 
 function DockedVendorHarness({

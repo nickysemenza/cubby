@@ -170,6 +170,13 @@ extension EntityDescriptor {
             return next
         }
         guard case .param(let name) = filter.wire else { return nil }
+        if none, filter.kind != .presence {
+            guard let presence = filter.presenceParam else { return nil }
+            next.remove(name)
+            if let subtreeParam = filter.subtreeParam { next.remove(subtreeParam) }
+            next.set([PresenceFilterValue.none.rawValue], for: presence)
+            return next
+        }
         switch filter.kind {
         case .presence:
             guard key == "true" || key == "false" else { return nil }
@@ -178,24 +185,11 @@ extension EntityDescriptor {
                 for: name)
             return next
         case .boolean:
-            if none {
-                guard let presence = filter.presenceParam else { return nil }
-                next.remove(name)
-                next.set([PresenceFilterValue.none.rawValue], for: presence)
-                return next
-            }
             guard key == "true" || key == "false" else { return nil }
             next.set([key], for: name)
             if let presence = filter.presenceParam { next.remove(presence) }
             return next
         default:
-            if none {
-                guard let presence = filter.presenceParam else { return nil }
-                next.remove(name)
-                if let subtreeParam = filter.subtreeParam { next.remove(subtreeParam) }
-                next.set([PresenceFilterValue.none.rawValue], for: presence)
-                return next
-            }
             next.set([key], for: name)
             if let presence = filter.presenceParam { next.remove(presence) }
             if let subtreeParam = filter.subtreeParam {

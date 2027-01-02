@@ -1343,7 +1343,7 @@ function buildOverlayOption(input: PlotMainOptionInput): EChartsCoreOption {
   const barsPresent = lines.length === 1 && isBarSeriesForPlot(lines[0]!);
   const sharedOverlayAxis = plotted.length > 1;
   const overlayScaleMode =
-    !sharedOverlayAxis && plotted.length === 1
+    plotted.length === 1
       ? (input.seriesDisplay?.[plotted[0]!.requestId]?.scaleMode ??
         input.scaleMode ??
         "auto")

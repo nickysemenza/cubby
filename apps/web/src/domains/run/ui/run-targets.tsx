@@ -1,4 +1,5 @@
 import { runTargetState } from "@cubby/schemas/purchase-import";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { sentenceCase } from "@cubby/schemas/values/text-case";
 import { useMemo, useState } from "react";
 
@@ -179,12 +180,15 @@ export function RunTargetsTable({ rows }: { rows: readonly RunTarget[] }) {
                 filterType: "select",
                 placeholder: "Filter status",
                 options: [...new Set(rows.map((row) => row.state))].map(
-                  (state) => ({
-                    value: state,
-                    label: runTargetState.safeParse(state).success
-                      ? RUN_TARGET_STATE_LABEL[runTargetState.parse(state)]
-                      : state,
-                  }),
+                  (state) => {
+                    const parsed = runTargetState.safeParse(state);
+                    return {
+                      value: state,
+                      label: parsed.success
+                        ? RUN_TARGET_STATE_LABEL[parsed.data]
+                        : state,
+                    };
+                  },
                 ),
                 facetCount: true,
               },
@@ -236,6 +240,11 @@ export function RunTargetsTable({ rows }: { rows: readonly RunTarget[] }) {
   // An update may resolve the inspected target. Keep its evidence open until the member closes it.
   const open = admitted.find((row) => row.id === openId);
   const close = () => setOpenId(null);
+  const unlinkedBlockedCount = admitted.filter(
+    (row) =>
+      ["unresolved", "needs_evidence", "unavailable"].includes(row.state) &&
+      !row.targetShortcode,
+  ).length;
   return (
     <div className="min-w-0" data-testid="run-targets">
       <div className="mb-2 flex flex-wrap items-center gap-2">
@@ -266,7 +275,7 @@ export function RunTargetsTable({ rows }: { rows: readonly RunTarget[] }) {
               ]);
             }}
           >
-            Show {arrivals.length} new items
+            Show {countLabel(arrivals.length, "new item")}
           </Button>
         ) : null}
       </div>
@@ -300,13 +309,8 @@ export function RunTargetsTable({ rows }: { rows: readonly RunTarget[] }) {
       <p className="py-2 text-xs text-muted-foreground">
         {table.getFilteredRowModel().rows.length} shown · {admitted.length}{" "}
         recorded targets loaded.{" "}
-        {rows.some(
-          (row) =>
-            ["unresolved", "needs_evidence", "unavailable"].includes(
-              row.state,
-            ) && !row.targetShortcode,
-        )
-          ? `${rows.filter((row) => ["unresolved", "needs_evidence", "unavailable"].includes(row.state) && !row.targetShortcode).length} blocked targets without record links in Results. `
+        {unlinkedBlockedCount
+          ? `${countLabel(unlinkedBlockedCount, "blocked target")} without record links in Results. `
           : ""}
         Opening evidence does not change a record.
       </p>

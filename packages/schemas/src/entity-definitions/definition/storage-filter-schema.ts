@@ -367,13 +367,6 @@ export const buildStorageFilterSchemas = (p: SchemaPrimitives) => {
     }),
   });
 
-  /**
-   * The compiler imports executable literals, so this schema covers every
-   * stable declaration section before semantic cross-entity validation. The
-   * relation, filter, and contract contents stay opaque here because their
-   * diagnostic-rich semantic validation depends on the whole catalog.
-   */
-
   return {
     entityFilterDescriptorMetadataSchema,
     entityTableStorageMetadataSchema,

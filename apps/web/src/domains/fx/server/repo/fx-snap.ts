@@ -310,9 +310,35 @@ async function executeForeignPurchaseFxSnap(
   return plans.length;
 }
 
+async function loadForeignPurchaseRates(
+  db: Database,
+  ids: readonly PurchaseId[],
+  lookup: (
+    baseCurrency: string,
+    date: string | null,
+  ) => Promise<CachedExchangeRate | null>,
+): Promise<Map<string, CachedExchangeRate | null> | null> {
+  const candidates = await getDb(db)
+    .select({
+      sourceCurrency: purchase.sourceCurrency,
+      date: purchase.date,
+    })
+    .from(purchase)
+    .where(foreignPurchases(ids));
+  if (!candidates.length) return null;
+
+  const rates = new Map<string, CachedExchangeRate | null>();
+  for (const { sourceCurrency, date } of candidates) {
+    const key = rateKey(sourceCurrency!, date);
+    if (rates.has(key)) continue;
+    rates.set(key, await lookup(sourceCurrency!, date));
+  }
+  return rates;
+}
+
 /**
- * Execute FX snap inside an already-open money-locked transaction using only
- * cached DB exchange rates (zero network I/O, no nested money lock).
+ * Move foreign-currency Purchases' USD figures using only already-open
+ * transaction context and cached DB exchange rates (zero network I/O, no nested money lock).
  */
 export async function snapForeignPurchasesFxInTransaction(
   txDb: Database,
@@ -321,27 +347,12 @@ export async function snapForeignPurchasesFxInTransaction(
 ): Promise<number> {
   const ids = uniq(purchaseIds);
   if (!ids.length) return 0;
-  const candidates = await getDb(txDb)
-    .select({
-      sourceCurrency: purchase.sourceCurrency,
-      date: purchase.date,
-    })
-    .from(purchase)
-    .where(foreignPurchases(ids));
-  if (!candidates.length) return 0;
-
-  const rates = new Map<string, CachedExchangeRate | null>();
-  for (const { sourceCurrency, date } of candidates) {
-    const key = rateKey(sourceCurrency!, date);
-    if (rates.has(key)) continue;
-    rates.set(
-      key,
-      await getCachedExchangeRate(txDb, {
-        baseCurrency: sourceCurrency!,
-        date,
-      }),
-    );
-  }
+  const rates = await loadForeignPurchaseRates(
+    txDb,
+    ids,
+    (baseCurrency, date) => getCachedExchangeRate(txDb, { baseCurrency, date }),
+  );
+  if (!rates) return 0;
 
   const openTx = boundTransaction(txDb);
   if (openTx) {
@@ -370,32 +381,19 @@ export async function snapForeignPurchasesFx(
   const ids = uniq(purchaseIds);
   if (!ids.length) return 0;
   try {
-    const candidates = await getDb(db)
-      .select({
-        sourceCurrency: purchase.sourceCurrency,
-        date: purchase.date,
-      })
-      .from(purchase)
-      .where(foreignPurchases(ids));
-    if (!candidates.length) return 0;
-
-    const rates = new Map<string, CachedExchangeRate | null>();
-    for (const { sourceCurrency, date } of candidates) {
-      const key = rateKey(sourceCurrency!, date);
-      if (rates.has(key)) continue;
-      rates.set(
-        key,
-        await getOrFetchExchangeRate(
-          db,
-          { baseCurrency: sourceCurrency!, date },
-          options,
-        ).catch((error: unknown) => {
-          if (retryOnFailure) throw error;
-          Sentry.captureException(error);
-          return null;
-        }),
-      );
-    }
+    const rates = await loadForeignPurchaseRates(
+      db,
+      ids,
+      (baseCurrency, date) =>
+        getOrFetchExchangeRate(db, { baseCurrency, date }, options).catch(
+          (error: unknown) => {
+            if (retryOnFailure) throw error;
+            Sentry.captureException(error);
+            return null;
+          },
+        ),
+    );
+    if (!rates) return 0;
 
     return await withMoneyLock(db, (database) =>
       withTransaction(database, (tx) =>

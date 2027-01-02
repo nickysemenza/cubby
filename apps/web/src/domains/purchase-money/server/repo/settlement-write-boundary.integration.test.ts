@@ -247,7 +247,6 @@ describe("settlement write-boundary parity (commitSettlementAllocations & commit
       confirmsMerchant: true,
     });
 
-    // 2. Normalized financialTransaction AuditLog emitted with allocations + merchantConfirmations.
     const audits = await db
       .select({ changes: auditLog.changes })
       .from(auditLog)
@@ -275,7 +274,6 @@ describe("settlement write-boundary parity (commitSettlementAllocations & commit
       ]),
     );
 
-    // 3. Purchase.updatedAt touched and foreign FX snapped after commit.
     const [snappedPurchase] = await db
       .select()
       .from(purchase)
@@ -345,7 +343,6 @@ describe("settlement write-boundary parity (commitSettlementAllocations & commit
       "3333",
     );
 
-    // 1. Deleted Purchase refused by assertPurchasesLive (PURCHASE_NOT_FOUND).
     const deletedPurchase = await createPurchaseEventRecord(
       ctx.db,
       "purchase",
@@ -378,7 +375,6 @@ describe("settlement write-boundary parity (commitSettlementAllocations & commit
       ),
     ).rejects.toMatchObject({ reason: "PURCHASE_NOT_FOUND" });
 
-    // 2. Party conflict refused by commitFinancialBooking (Member B card on Member A order).
     const alphaOrder = await createPurchaseEventRecord(
       ctx.db,
       "purchase",
@@ -425,7 +421,6 @@ describe("settlement write-boundary parity (commitSettlementAllocations & commit
       commitFinancialBooking(ctx.db, partyReview, ctx.actor),
     ).rejects.toThrow(/order's member/);
 
-    // 3. Tender conflict refused by commitFinancialBooking (Card 3333 on order paid by Card 1111).
     await db.insert(purchasePaymentEvidence).values({
       purchaseId: alphaOrder.id,
       tender: "card",
@@ -453,7 +448,6 @@ describe("settlement write-boundary parity (commitSettlementAllocations & commit
       commitFinancialBooking(ctx.db, tenderReview, ctx.actor),
     ).rejects.toThrow(/accounts that paid/);
 
-    // Confirm zero allocations persisted after both refusals.
     const refusedAllocs = await db
       .select()
       .from(financialTransactionAllocation)
@@ -468,7 +462,6 @@ describe("settlement write-boundary parity (commitSettlementAllocations & commit
       );
     expect(refusedAllocs).toHaveLength(0);
 
-    // 4. Explicit acknowledgeSettlementConflicts permits acknowledged write and returns persisted ID.
     const ack = await commitSettlementAllocations(
       ctx.db,
       [
@@ -522,7 +515,6 @@ describe("settlement write-boundary parity (commitSettlementAllocations & commit
       merchant: vendor.name,
     });
 
-    // Unbalanced split refused.
     await expect(
       commitSettlementAllocations(
         ctx.db,
@@ -539,7 +531,6 @@ describe("settlement write-boundary parity (commitSettlementAllocations & commit
       ),
     ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
 
-    // Valid split persists exact minor units and returns stable IDs.
     const first = await commitSettlementAllocations(
       ctx.db,
       [
@@ -558,7 +549,6 @@ describe("settlement write-boundary parity (commitSettlementAllocations & commit
     const p1AllocId = initialSlices.find((r) => r.purchaseId === p1!.id)!.id;
     const p2AllocId = initialSlices.find((r) => r.purchaseId === p2!.id)!.id;
 
-    // In-place update preserves allocation IDs.
     const updated = await commitSettlementAllocations(
       ctx.db,
       [
@@ -620,7 +610,6 @@ describe("settlement write-boundary parity (commitSettlementAllocations & commit
     );
     expect(persisted).toHaveLength(2);
 
-    // Empty set clears allocations cleanly.
     const cleared = await commitSettlementAllocations(
       ctx.db,
       [{ transactionId: splitCharge.id, next: [] }],
@@ -632,7 +621,6 @@ describe("settlement write-boundary parity (commitSettlementAllocations & commit
     );
     expect(afterClear.get(splitCharge.id) ?? []).toEqual([]);
 
-    // Mixed-sign income split is permitted when it sums to transaction amount.
     const incomeTx = await seedBankTransaction(ctx.db, {
       accountId: card.id,
       kind: "income",

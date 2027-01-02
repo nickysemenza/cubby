@@ -24,8 +24,8 @@ import {
 import { memberShopAccount } from "./member-account";
 
 const reviewProgress = z.object({
-  waitingUntil: z.iso.datetime().optional(),
-  deferredUntil: z.iso.datetime().optional(),
+  waitingUntil: z.iso.datetime({ offset: true }).optional(),
+  deferredUntil: z.iso.datetime({ offset: true }).optional(),
 });
 
 async function reviewShopSource(

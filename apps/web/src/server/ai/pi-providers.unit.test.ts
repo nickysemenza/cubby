@@ -50,10 +50,7 @@ it("restarts a credit-refused generation on the subscription with its actual mod
           },
           { status: 400 },
         );
-      return new Response(
-        `data: ${JSON.stringify({ type: "response.completed", response: { id: "synthetic-response", status: "completed", output: [], usage: { input_tokens: 100, output_tokens: 10, total_tokens: 110 } } })}\n\n`,
-        { headers: { "content-type": "text/event-stream" } },
-      );
+      return openAiCompleted();
     },
     { policy: { mode: "tier" } },
   ))
@@ -138,10 +135,7 @@ it("advances past a credit attempt the egress object refuses from its recorded r
           },
           funding,
         );
-      return new Response(
-        `data: ${JSON.stringify({ type: "response.completed", response: { id: "synthetic-response", status: "completed", output: [], usage: { input_tokens: 100, output_tokens: 10, total_tokens: 110 } } })}\n\n`,
-        { headers: { "content-type": "text/event-stream" } },
-      );
+      return openAiCompleted();
     },
     { policy: { mode: "tier" } },
   ))
@@ -1108,7 +1102,7 @@ describe("cubbyPiClassifierProviders", () => {
     expect(clef).toBeDefined();
     expect(clefFlash).toBeDefined();
     expect(luna).toBeDefined();
-    if (!jev || !luna) return;
+    if (!jev || !luna) throw new Error("Expected jev and luna models");
 
     const jevResult = await models.classify(jev, context, { maxRetries: 0 });
     expect(jevResult.stopReason).toBe("stop");
@@ -1246,7 +1240,7 @@ describe("typed ChatAttemptOutcome and direct routing", () => {
     expect(chatAttemptOutcome(result)?.refusal != null).toBe(false);
   });
 
-  it("distinguishes direct implicit plan, direct paid, direct credit-only, and local paid refusal", async () => {
+  it("defaults omitted direct funding to route provider credit", async () => {
     for (const selectedTransport of ["chatgpt", "gateway"] as const) {
       const models = createModels();
       for (const provider of cubbyPiProviders(
@@ -1420,6 +1414,29 @@ describe("typed ChatAttemptOutcome and direct routing", () => {
       funding: "subscriber_credit",
       kind: "credit_exhausted",
       local: false,
+    });
+  });
+
+  it("maps subscription funding to billingReason plan in piTokenUsage", async () => {
+    const models = createModels();
+    for (const provider of cubbyPiProviders(
+      (_route, markUnbilled, funding, onTransport) => async () => {
+        expect(funding).toBe("subscription");
+        onTransport?.("chatgpt");
+        markUnbilled?.();
+        return openAiCompleted();
+      },
+      { policy: { mode: "direct", funding: "subscription" } },
+    ))
+      models.setProvider(provider);
+    const model = models.getModel("openai", QUALITY_MODEL);
+    if (!model) throw new Error("Missing Sol");
+    const result = await models.complete(model, syntheticContext, {
+      maxRetries: 0,
+    });
+    expect(piTokenUsage(result)).toMatchObject({
+      chargedCost: 0,
+      costEvidence: { billingReason: "plan" },
     });
   });
 });

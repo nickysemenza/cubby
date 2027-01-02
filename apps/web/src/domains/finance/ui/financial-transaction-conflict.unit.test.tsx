@@ -25,6 +25,10 @@ import { installFeatures } from "~/domains/registry";
 import { EntityEditDialog } from "~/entity/editing/entity-edit-dialog";
 import { ensureEntityWebPlugin } from "~/entity/plugin-registry";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
+import type {
+  OperationResult,
+  OperationWireValue,
+} from "~/lib/operation-result";
 import { mock } from "~/lib/test/mock-schema";
 
 installFeatures();
@@ -100,6 +104,94 @@ function ManualPaymentDialog({
 let harness: ReturnType<typeof createEditorBrowserTestHarness>;
 let restoreDispatch: (() => void) | undefined;
 
+function installConflictDispatch(options: {
+  stateReads: (input: unknown) => Promise<OperationResult<OperationWireValue>>;
+  writes: (input: unknown) => Promise<OperationResult<OperationWireValue>>;
+  includePurchaseList?: boolean;
+}) {
+  return overrideOperationDispatch(async (operation, input) => {
+    if (operation === "financialTransaction.purchasePaymentState") {
+      return await options.stateReads(input);
+    }
+    if (operation === "financialTransaction.vendorInference") {
+      return { ok: true, data: { status: "none", candidates: [] } };
+    }
+    if (operation === "entity.mutate") {
+      return await options.writes(input);
+    }
+    if (operation === "entity.detail") {
+      const parsed = z
+        .object({ entity: z.string(), shortcode: z.string() })
+        .parse(input);
+      if (parsed.entity === "purchase") {
+        return {
+          ok: true,
+          data: {
+            ...mock(entityFieldEnvelopeSchemas.purchase.detail, {
+              seed: 31,
+              overrides: {
+                id: PURCHASE_ID,
+                displayName: "Synthetic Hardware Order",
+                vendorName: "Synthetic Hardware",
+                date: "2026-08-10",
+              },
+            }),
+            actions: [],
+          },
+        };
+      }
+      return { ok: true, data: null };
+    }
+    if (operation === "entity.list") {
+      if (options.includePurchaseList) {
+        const parsed = z.object({ entity: z.string() }).parse(input);
+        if (parsed.entity === "purchase") {
+          return {
+            ok: true,
+            data: {
+              items: [
+                {
+                  ...mock(entityFieldEnvelopeSchemas.purchase.list, {
+                    seed: 31,
+                    overrides: {
+                      id: PURCHASE_ID,
+                      displayName: "Synthetic Hardware Order",
+                      vendorName: "Synthetic Hardware",
+                      date: "2026-08-10",
+                    },
+                  }),
+                  actions: [],
+                },
+              ],
+              selectedFields: [],
+              meta: {
+                hasNextPage: false,
+                totalCount: 1,
+                pageIndex: 0,
+                pageSize: 20,
+              },
+            },
+          };
+        }
+      }
+      return {
+        ok: true,
+        data: {
+          items: [],
+          selectedFields: [],
+          meta: {
+            hasNextPage: false,
+            totalCount: 0,
+            pageIndex: 0,
+            pageSize: 20,
+          },
+        },
+      };
+    }
+    throw new Error(`Unexpected operation ${operation}`);
+  });
+}
+
 beforeEach(async () => {
   await ensureEntityWebPlugin("financialTransaction");
   harness = createEditorBrowserTestHarness();
@@ -131,59 +223,7 @@ describe("manual payment conflict guard", () => {
         },
       });
 
-    restoreDispatch = overrideOperationDispatch(async (operation, input) => {
-      if (operation === "financialTransaction.purchasePaymentState") {
-        return await stateReads(input);
-      }
-      if (operation === "financialTransaction.vendorInference") {
-        return {
-          ok: true,
-          data: { status: "none", candidates: [] },
-        };
-      }
-      if (operation === "entity.mutate") {
-        return await writes(input);
-      }
-      if (operation === "entity.detail") {
-        const parsed = z
-          .object({ entity: z.string(), shortcode: z.string() })
-          .parse(input);
-        if (parsed.entity === "purchase") {
-          return {
-            ok: true,
-            data: {
-              ...mock(entityFieldEnvelopeSchemas.purchase.detail, {
-                seed: 31,
-                overrides: {
-                  id: PURCHASE_ID,
-                  displayName: "Synthetic Hardware Order",
-                  vendorName: "Synthetic Hardware",
-                  date: "2026-08-10",
-                },
-              }),
-              actions: [],
-            },
-          };
-        }
-        return { ok: true, data: null };
-      }
-      if (operation === "entity.list") {
-        return {
-          ok: true,
-          data: {
-            items: [],
-            selectedFields: [],
-            meta: {
-              hasNextPage: false,
-              totalCount: 0,
-              pageIndex: 0,
-              pageSize: 20,
-            },
-          },
-        };
-      }
-      throw new Error(`Unexpected operation ${operation}`);
-    });
+    restoreDispatch = installConflictDispatch({ stateReads, writes });
 
     const onSuccess = vi.fn();
     await act(async () => {
@@ -289,56 +329,10 @@ describe("manual payment conflict guard", () => {
       .mockResolvedValueOnce(staleConflict)
       .mockResolvedValueOnce(duplicateRefusal);
 
-    restoreDispatch = overrideOperationDispatch(async (operation, input) => {
-      if (operation === "financialTransaction.purchasePaymentState") {
-        const parsed = z.object({ purchaseId: z.string() }).parse(input);
-        return await stateReads(parsed);
-      }
-      if (operation === "financialTransaction.vendorInference") {
-        return { ok: true, data: { status: "none", candidates: [] } };
-      }
-      if (operation === "entity.mutate") {
-        return await writes(input);
-      }
-      if (operation === "entity.detail") {
-        const parsed = z
-          .object({ entity: z.string(), shortcode: z.string() })
-          .parse(input);
-        if (parsed.entity === "purchase") {
-          return {
-            ok: true,
-            data: {
-              ...mock(entityFieldEnvelopeSchemas.purchase.detail, {
-                seed: 31,
-                overrides: {
-                  id: PURCHASE_ID,
-                  displayName: "Synthetic Hardware Order",
-                  vendorName: "Synthetic Hardware",
-                  date: "2026-08-10",
-                },
-              }),
-              actions: [],
-            },
-          };
-        }
-        return { ok: true, data: null };
-      }
-      if (operation === "entity.list") {
-        return {
-          ok: true,
-          data: {
-            items: [],
-            selectedFields: [],
-            meta: {
-              hasNextPage: false,
-              totalCount: 0,
-              pageIndex: 0,
-              pageSize: 20,
-            },
-          },
-        };
-      }
-      throw new Error(`Unexpected operation ${operation}`);
+    restoreDispatch = installConflictDispatch({
+      stateReads: (input) =>
+        stateReads(z.object({ purchaseId: z.string() }).parse(input)),
+      writes,
     });
 
     await act(async () => {
@@ -391,84 +385,10 @@ describe("manual payment conflict guard", () => {
         },
       });
 
-    restoreDispatch = overrideOperationDispatch(async (operation, input) => {
-      if (operation === "financialTransaction.purchasePaymentState") {
-        return await stateReads(input);
-      }
-      if (operation === "financialTransaction.vendorInference") {
-        return { ok: true, data: { status: "none", candidates: [] } };
-      }
-      if (operation === "entity.mutate") {
-        return await writes(input);
-      }
-      if (operation === "entity.detail") {
-        const parsed = z
-          .object({ entity: z.string(), shortcode: z.string() })
-          .parse(input);
-        if (parsed.entity === "purchase") {
-          return {
-            ok: true,
-            data: {
-              ...mock(entityFieldEnvelopeSchemas.purchase.detail, {
-                seed: 31,
-                overrides: {
-                  id: PURCHASE_ID,
-                  displayName: "Synthetic Hardware Order",
-                  vendorName: "Synthetic Hardware",
-                  date: "2026-08-10",
-                },
-              }),
-              actions: [],
-            },
-          };
-        }
-        return { ok: true, data: null };
-      }
-      if (operation === "entity.list") {
-        const parsed = z.object({ entity: z.string() }).parse(input);
-        if (parsed.entity === "purchase") {
-          return {
-            ok: true,
-            data: {
-              items: [
-                {
-                  ...mock(entityFieldEnvelopeSchemas.purchase.list, {
-                    seed: 31,
-                    overrides: {
-                      id: PURCHASE_ID,
-                      displayName: "Synthetic Hardware Order",
-                      vendorName: "Synthetic Hardware",
-                      date: "2026-08-10",
-                    },
-                  }),
-                  actions: [],
-                },
-              ],
-              selectedFields: [],
-              meta: {
-                hasNextPage: false,
-                totalCount: 1,
-                pageIndex: 0,
-                pageSize: 20,
-              },
-            },
-          };
-        }
-        return {
-          ok: true,
-          data: {
-            items: [],
-            selectedFields: [],
-            meta: {
-              hasNextPage: false,
-              totalCount: 0,
-              pageIndex: 0,
-              pageSize: 20,
-            },
-          },
-        };
-      }
-      throw new Error(`Unexpected operation ${operation}`);
+    restoreDispatch = installConflictDispatch({
+      stateReads,
+      writes,
+      includePurchaseList: true,
     });
 
     function UnseededDialog() {
@@ -575,56 +495,7 @@ describe("manual payment conflict guard", () => {
       },
     });
 
-    restoreDispatch = overrideOperationDispatch(async (operation, input) => {
-      if (operation === "financialTransaction.purchasePaymentState") {
-        return await stateReads(input);
-      }
-      if (operation === "financialTransaction.vendorInference") {
-        return { ok: true, data: { status: "none", candidates: [] } };
-      }
-      if (operation === "entity.mutate") {
-        return await writes(input);
-      }
-      if (operation === "entity.detail") {
-        const parsed = z
-          .object({ entity: z.string(), shortcode: z.string() })
-          .parse(input);
-        if (parsed.entity === "purchase") {
-          return {
-            ok: true,
-            data: {
-              ...mock(entityFieldEnvelopeSchemas.purchase.detail, {
-                seed: 31,
-                overrides: {
-                  id: PURCHASE_ID,
-                  displayName: "Synthetic Hardware Order",
-                  vendorName: "Synthetic Hardware",
-                  date: "2026-08-10",
-                },
-              }),
-              actions: [],
-            },
-          };
-        }
-        return { ok: true, data: null };
-      }
-      if (operation === "entity.list") {
-        return {
-          ok: true,
-          data: {
-            items: [],
-            selectedFields: [],
-            meta: {
-              hasNextPage: false,
-              totalCount: 0,
-              pageIndex: 0,
-              pageSize: 20,
-            },
-          },
-        };
-      }
-      throw new Error(`Unexpected operation ${operation}`);
-    });
+    restoreDispatch = installConflictDispatch({ stateReads, writes });
 
     let firstRender!: ReturnType<typeof render>;
     await act(async () => {

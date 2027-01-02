@@ -66,7 +66,7 @@ export const renderKernelBindingsArtifacts = (
             ],
           ),
           // List-only relation ports (Product purchases) are declared
-          // runtime ports too (#2275).
+          // runtime ports too.
           ...entity.relationLists.flatMap(({ rowSchema, adapter }) => [
             rowSchema,
             adapter,

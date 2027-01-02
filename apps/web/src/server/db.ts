@@ -107,13 +107,9 @@ const createPoolRuntime = (
 };
 
 declare const __CF_WORKERS__: boolean | undefined;
-const isCloudflareWorkerBuild = (
+const isCFWorkers =
   // oxlint-disable-next-line unicorn/no-typeof-undefined -- compile-time Vite define absent under Node/Vitest.
-  flag: boolean | undefined = typeof __CF_WORKERS__ === "undefined"
-    ? undefined
-    : __CF_WORKERS__,
-): flag is true => flag === true;
-const isCFWorkers = isCloudflareWorkerBuild();
+  typeof __CF_WORKERS__ !== "undefined" && __CF_WORKERS__;
 
 const MODULE_DATABASE_RUNTIME = Symbol.for("cubby.database.runtime");
 interface GlobalDatabaseRuntime {

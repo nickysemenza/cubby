@@ -738,7 +738,7 @@ async function updateSectionIngredients(
     .map((ing) => ing.id!);
 
   const ingredientsToDelete = existingIngredients.filter(
-    (ing) => !updatedIngredientIds.includes(ing.id),
+    (ing) => ing.deletedAt === null && !updatedIngredientIds.includes(ing.id),
   );
 
   if (ingredientsToDelete.length > 0) {

@@ -2,7 +2,7 @@ import { galleryEntities } from "@cubby/schemas/entity-manifest";
 import { testShortcode } from "@cubby/schemas/testing";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/client/validators/ajv";
 import { McpServer } from "@modelcontextprotocol/server";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { type JSONType, z } from "zod";
 
 import { toWire } from "~/lib/operation-wire";
@@ -708,5 +708,19 @@ describe("MCP tool JSON Schema — toWire parity", () => {
     expect(JSON.stringify(described.actions[0]?.inputSchema)).toContain(
       '"product"',
     );
+  });
+
+  it("logs conversion failures in safeToJsonSchema before returning the fallback object schema", () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const fallback = safeToJsonSchema(
+        {} as unknown as z.core.$ZodType,
+        "output",
+      );
+      expect(fallback).toEqual({ type: "object", additionalProperties: true });
+      expect(errorSpy).toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });

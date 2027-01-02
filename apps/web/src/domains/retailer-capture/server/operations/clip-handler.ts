@@ -1335,6 +1335,7 @@ async function attachProductClipCovers(
         }),
       );
     } catch (error) {
+      if (error instanceof GrantFenceError) throw error;
       coverFailed = true;
       clipLog.warn("Saved Product cover failed", {
         productShortcode,
@@ -1420,30 +1421,8 @@ async function maybeSetProductBrand(
   }
 }
 
-async function maybeRecordProductEvidence(
-  ports: ClipPorts,
-  storeVendor: ClipStoreVendor | null,
-  productShortcode: string,
-  url: string,
-  sku: string | null,
-): Promise<void> {
-  if (!storeVendor || !ports.recordProductEvidence) return;
-  await ports.recordProductEvidence({
-    vendorId: storeVendor.vendorId,
-    productShortcode,
-    url,
-    sku,
-  });
-}
-
 const validProductAsin = (asin: string | null): string | null =>
   asin && /^[A-Z0-9]{10}$/u.test(asin) ? asin : null;
-
-const storeAddedNote = (
-  storeVendor: ClipStoreVendor | null,
-  created: boolean,
-): string | null =>
-  created && storeVendor ? `Added ${storeVendor.vendorName} as a store` : null;
 
 const clipStoreNote = (input: {
   storeVendor: ClipStoreVendor | null;
@@ -1454,7 +1433,9 @@ const clipStoreNote = (input: {
   wishlistNote: string | null;
   review: boolean | undefined;
 }): string | null =>
-  storeAddedNote(input.storeVendor, input.storeCreated) ??
+  (input.storeCreated && input.storeVendor
+    ? `Added ${input.storeVendor.vendorName} as a store`
+    : null) ??
   (input.isChosen &&
   !input.storeVendor &&
   !input.attachedMedia.length &&
@@ -1463,6 +1444,22 @@ const clipStoreNote = (input: {
   !input.review
     ? "No store added: Cubby couldn’t tell which store this is"
     : null);
+
+function extractClipProductIdentifiers(
+  identifiers: readonly { kind: string; value: string }[],
+  storeCanonicalUrl: string | undefined,
+  pageUrl: string,
+) {
+  const asin =
+    identifiers.find((identifier) => identifier.kind === "asin")?.value ??
+    extractUrlAsin(storeCanonicalUrl) ??
+    extractUrlAsin(pageUrl);
+  const sku =
+    identifiers.find((identifier) =>
+      ["sku", "mpn", "variant_id"].includes(identifier.kind),
+    )?.value ?? null;
+  return { asin, sku };
+}
 
 async function clipProduct(
   ports: ClipPorts,
@@ -1483,14 +1480,11 @@ async function clipProduct(
   const reader = isPublished ? null : await readPage();
   const extracted = isPublished ? tier1 : (reader ?? tier1);
   const identifiers = extracted?.identifiers ?? [];
-  const asin =
-    identifiers.find((identifier) => identifier.kind === "asin")?.value ??
-    extractUrlAsin(storeCanonicalUrl) ??
-    extractUrlAsin(input.pageUrl);
-  const sku =
-    identifiers.find((identifier) =>
-      ["sku", "mpn", "variant_id"].includes(identifier.kind),
-    )?.value ?? null;
+  const { asin, sku } = extractClipProductIdentifiers(
+    identifiers,
+    storeCanonicalUrl,
+    input.pageUrl,
+  );
   const name = extracted?.title ?? input.title;
   const knownPrice = resolveClipProductPrice(input, tier1, reader);
 
@@ -1580,13 +1574,13 @@ async function clipProduct(
     },
   );
   await maybeSetProductBrand(ports, isChosen, productRef.shortcode, brandId);
-  await maybeRecordProductEvidence(
-    ports,
-    storeVendor,
-    productRef.shortcode,
-    storeListingUrl,
-    sku,
-  );
+  if (storeVendor && ports.recordProductEvidence)
+    await ports.recordProductEvidence({
+      vendorId: storeVendor.vendorId,
+      productShortcode: productRef.shortcode,
+      url: storeListingUrl,
+      sku,
+    });
   const review = await reviewClipLabel(ports, input, existing?.shortcode);
   const wishlistNote = await maybeSaveClipToWishlist(
     ports,

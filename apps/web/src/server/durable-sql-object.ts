@@ -85,7 +85,7 @@ function admitStatement(
 function readResult(
   cursor: SqlStorageCursor<Record<string, SqlStorageValue>>,
   write: boolean,
-): DurableSqlResult {
+): Extract<DurableSqlResult, { ok: true }> {
   const columns = cursor.columnNames;
   let bytes = encoder.encode(JSON.stringify(columns)).length;
   const rows: DurableSqlCell[][] = [];
@@ -138,7 +138,7 @@ export abstract class SqlDurableObject extends DurableObject<Env> {
           isWrite,
         );
       const result = isWrite ? this.ctx.storage.transactionSync(run) : run();
-      if (isWrite && result.ok && this.onOperatorWrite) {
+      if (isWrite && this.onOperatorWrite) {
         const hook = this.onOperatorWrite.bind(this);
         this.ctx.waitUntil(
           Promise.resolve()

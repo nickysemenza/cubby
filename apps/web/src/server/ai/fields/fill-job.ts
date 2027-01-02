@@ -1002,6 +1002,37 @@ async function runAnalysisQuestion(db: Database, recordId: string) {
   };
 }
 
+async function handleAnalysisDeferral(
+  error: unknown,
+  entity: RecordAnalysisJobInput["entity"],
+  recordId: string,
+  inputHash: string | null,
+  enqueue: FieldFillPorts["enqueue"],
+): Promise<{ inputHash: string | null; produced: boolean }> {
+  const wait = findFundingWait(error) ?? findWorkDeferred(error);
+  if (!wait) throw error;
+  if (wait.probe === "configuration" || wait.probe === "rendition") {
+    log.warn("record_analysis_parked_probe", {
+      entity,
+      recordId,
+      probe: wait.probe,
+      message: wait.message,
+    });
+    return { inputHash, produced: false };
+  }
+  await deferPrediction(
+    wait,
+    {
+      version: 4,
+      kind: "record_analysis",
+      entity,
+      recordId,
+    },
+    enqueue,
+  );
+  return { inputHash, produced: false };
+}
+
 /**
  * Describe a Location's photos or summarize an ended Run, storing the result
  * as the record's newest `Answer` (`location-ai-description.ts`,
@@ -1020,28 +1051,13 @@ export async function runRecordAnalysisJob(
         parseEntityId("location", recordId),
       );
     } catch (error) {
-      const wait = findFundingWait(error) ?? findWorkDeferred(error);
-      if (!wait) throw error;
-      if (wait.probe === "configuration" || wait.probe === "rendition") {
-        log.warn("record_analysis_parked_probe", {
-          entity: input.entity,
-          recordId,
-          probe: wait.probe,
-          message: wait.message,
-        });
-        return { inputHash: null, produced: false };
-      }
-      await deferPrediction(
-        wait,
-        {
-          version: 4,
-          kind: "record_analysis",
-          entity: "location",
-          recordId,
-        },
+      return handleAnalysisDeferral(
+        error,
+        input.entity,
+        recordId,
+        null,
         ports.enqueue,
       );
-      return { inputHash: null, produced: false };
     }
   }
   const question = await runAnalysisQuestion(db, recordId);
@@ -1073,29 +1089,13 @@ export async function runRecordAnalysisJob(
     }),
   );
   if (produced.status === "failed") {
-    const wait =
-      findFundingWait(produced.error) ?? findWorkDeferred(produced.error);
-    if (!wait) throw produced.error;
-    if (wait.probe === "configuration" || wait.probe === "rendition") {
-      log.warn("record_analysis_parked_probe", {
-        entity: input.entity,
-        recordId,
-        probe: wait.probe,
-        message: wait.message,
-      });
-      return { inputHash, produced: false };
-    }
-    await deferPrediction(
-      wait,
-      {
-        version: 4,
-        kind: "record_analysis",
-        entity: input.entity,
-        recordId,
-      },
+    return handleAnalysisDeferral(
+      produced.error,
+      input.entity,
+      recordId,
+      inputHash,
       ports.enqueue,
     );
-    return { inputHash, produced: false };
   }
   await insertAnswer(db, {
     inputHash,

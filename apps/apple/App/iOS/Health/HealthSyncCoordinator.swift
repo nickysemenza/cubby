@@ -175,9 +175,7 @@ final class HealthSyncCoordinator {
                         HealthProgressChecksItem(
                             type: row.identifier, checkedAt: row.lastSuccessAt,
                             earliestAuthorized: row.earliestAuthorizedDate,
-                            state: HealthProgressChecksItemState.allCases.first {
-                                $0.rawValue == row.state.rawValue
-                            } ?? .idle)
+                            state: HealthProgressChecksItemState(row.state))
                     }
                     let progress = HealthProgress(
                         generation: scope.generation, checks: checks, run: .value(HealthRun(snapshot.run)))
@@ -247,7 +245,7 @@ final class HealthSyncCoordinator {
 extension HealthRun {
     init(_ run: HealthSyncRunProgress) {
         self.init(
-            phase: HealthRunPhase.allCases.first { $0.rawValue == run.phase.rawValue } ?? .idle,
+            phase: HealthRunPhase(run.phase),
             startedAt: run.startedAt, typesPlanned: run.typesPlanned, typesDone: run.typesDone,
             historyComplete: run.historyComplete, historyTotal: run.historyTotal, samples: run.samples,
             deletions: run.deletions, samplesPerSecond: run.samplesPerSecond,
@@ -279,8 +277,20 @@ extension HealthLiveSyncProgress {
     }
 }
 
-private extension HealthLiveTypeState {
-    init(_ state: HealthTypeSyncState) {
+private nonisolated protocol HealthTypeStateTarget {
+    static var idle: Self { get }
+    static var syncing: Self { get }
+    static var upToDate: Self { get }
+    static var possiblyStale: Self { get }
+    static var waitingForUnlock: Self { get }
+    static var needsAuthorization: Self { get }
+    static var pausedForConsent: Self { get }
+    static var unavailable: Self { get }
+    static var failed: Self { get }
+}
+
+private extension HealthTypeStateTarget {
+    nonisolated init(_ state: HealthTypeSyncState) {
         switch state {
         case .idle: self = .idle
         case .syncing: self = .syncing
@@ -291,6 +301,21 @@ private extension HealthLiveTypeState {
         case .pausedForConsent: self = .pausedForConsent
         case .unavailable: self = .unavailable
         case .failed: self = .failed
+        }
+    }
+}
+
+extension HealthLiveTypeState: HealthTypeStateTarget {}
+extension HealthProgressChecksItemState: HealthTypeStateTarget {}
+
+private extension HealthRunPhase {
+    init(_ phase: HealthSyncRunPhase) {
+        switch phase {
+        case .idle: self = .idle
+        case .recent: self = .recent
+        case .history: self = .history
+        case .catchUp: self = .catchUp
+        case .paused: self = .paused
         }
     }
 }

@@ -21,17 +21,14 @@ import type { GeneratedAuditFieldMap } from "./generated/entity-literal-types.ge
  * Default values elided from compact generated filter descriptors.
  * Keeping defaults in one table ensures compact <-> hydrate is lossless.
  */
-const FILTER_DESCRIPTOR_DEFAULTS = {
+const SHARED_FILTER_DEFAULTS = {
   field: null,
   options: null,
-  optionsRef: null,
   optionsKey: null,
   label: null,
   schemaDescription: null,
   deriveSchema: false,
   schemaFromRead: false,
-  brandRef: null,
-  expandRef: null,
   schemaRef: null,
   stored: null,
   anyOf: null,
@@ -48,28 +45,15 @@ const FILTER_DESCRIPTOR_DEFAULTS = {
   sentinels: null,
 } as const;
 
+const FILTER_DESCRIPTOR_DEFAULTS = {
+  ...SHARED_FILTER_DEFAULTS,
+  optionsRef: null,
+  brandRef: null,
+  expandRef: null,
+} as const;
+
 const BROWSER_FILTER_DEFAULTS = {
-  field: null,
-  options: null,
-  optionsKey: null,
-  label: null,
-  schemaDescription: null,
-  deriveSchema: false,
-  schemaFromRead: false,
-  schemaRef: null,
-  stored: null,
-  anyOf: null,
-  derived: null,
-  range: null,
-  nullable: null,
-  match: null,
-  exclude: null,
-  subtree: null,
-  currentMember: false,
-  singleValue: null,
-  exclusiveGroup: null,
-  aliasOf: null,
-  sentinels: null,
+  ...SHARED_FILTER_DEFAULTS,
   expandRule: null,
   brand: null,
   optionSource: null,

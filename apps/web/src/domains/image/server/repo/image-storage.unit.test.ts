@@ -381,6 +381,46 @@ describe("image storage ports", () => {
       input.filename,
     ]);
   });
+
+  it("uses .jpg fallback extension for browser uploads with image/jpeg contentType", async () => {
+    const { service, storage } = setup();
+    await service.stageBrowserUploads(database, [
+      { contentType: "image/jpeg", byteLength: 512 },
+    ]);
+    expect(storage.createdPending[0]?.filename).toBe("browser-clip-1.jpg");
+  });
+
+  it("verifies R2 object existence and bytes when importing an untracked same-bucket URL", async () => {
+    const { service, storage } = setup();
+    storage.isOurBucket = true;
+    storage.imageByKey = null;
+    storage.stagedObject = new Response(null, { status: 404 });
+
+    expect(
+      await service.importImageFromUrl(database, {
+        sourceUrl: "https://images.example/missing.png",
+        filenamePrefix: "missing",
+      }),
+    ).toBeNull();
+    expect(storage.createdUploads).toEqual([]);
+
+    const bytes = Buffer.from(PNG_BASE64, "base64");
+    storage.stagedObject = new Response(bytes, {
+      status: 200,
+      headers: { "content-type": "image/png" },
+    });
+    const imported = await service.importImageFromUrl(database, {
+      sourceUrl: "https://images.example/existing.png",
+      filenamePrefix: "existing",
+    });
+    expect(imported?.created).toBe(true);
+    expect(storage.createdUploads[0]).toMatchObject({
+      size: bytes.byteLength,
+      contentType: "image/png",
+      filename: "existing.png",
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+    });
+  });
 });
 
 describe("attachFileToEntity", () => {

@@ -321,17 +321,7 @@ package struct PeriodReadout: View {
     private let resting: String
     private let meta: String?
     private let locked: Bool
-    private let onUnlock: (() -> Void)?
-
-    package init(
-        points: [PeriodPoint], selection: MarkSelection, resting: String, meta: String? = nil
-    ) {
-        point = points.first { $0.id == selection.active }
-        self.resting = resting
-        self.meta = meta
-        locked = selection.isLocked
-        onUnlock = nil
-    }
+    private let onUnlock: () -> Void
 
     package init(
         points: [PeriodPoint], selection: Binding<MarkSelection>, resting: String, meta: String? = nil
@@ -352,29 +342,24 @@ package struct PeriodReadout: View {
                     .fontWeight(.medium)
                     .foregroundStyle(CubbyTokens.foreground)
                 if locked {
-                    if let onUnlock {
-                        Button(action: onUnlock) {
-                            HStack(spacing: CubbyTokens.Space.xs) {
-                                Image(.lock).imageScale(.small)
-                                Text("Locked")
-                            }
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(CubbyTokens.info)
-                            .padding(.horizontal, CubbyTokens.Space.xs)
-                            // token-ok: 2pt micro-padding inside compact inline lock chip
-                            .padding(.vertical, 2)
-                            .background(
-                                CubbyTokens.infoSurface,
-                                in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip)
-                            )
+                    Button(action: onUnlock) {
+                        HStack(spacing: CubbyTokens.Space.xs) {
+                            Image(.lock).imageScale(.small)
+                            Text("Locked")
                         }
-                        .buttonStyle(.plain)
-                        .help("Locked. Tap or press Escape to release.")
-                        .accessibilityLabel("Unlock selected period")
-                    } else {
-                        Image(.lock).imageScale(.small).foregroundStyle(CubbyTokens.graphiteSecondary)
-                            .help("Locked. Press Escape or click the bar again to release.")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(CubbyTokens.info)
+                        .padding(.horizontal, CubbyTokens.Space.xs)
+                        // token-ok: 2pt micro-padding inside compact inline lock chip
+                        .padding(.vertical, 2)
+                        .background(
+                            CubbyTokens.infoSurface,
+                            in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip)
+                        )
                     }
+                    .buttonStyle(.plain)
+                    .help("Locked. Tap or press Escape to release.")
+                    .accessibilityLabel("Unlock selected period")
                 }
             } else {
                 Text(resting).foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -390,7 +375,7 @@ package struct PeriodReadout: View {
         .lineLimit(1)
         .minimumScaleFactor(0.85)
         // The chart already speaks the active bucket unless an unlock button is shown.
-        .accessibilityHidden(point != nil && !(locked && onUnlock != nil))
+        .accessibilityHidden(point != nil && !locked)
     }
 }
 

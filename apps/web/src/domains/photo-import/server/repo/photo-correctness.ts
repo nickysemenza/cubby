@@ -295,8 +295,7 @@ export function printedPhotoText(photo: {
 function printedTerms(value: string): PrintedTerm[] {
   const text = withoutLabelNumbers(value)
     .replace(/\b(?:men['’]?s|women['’]?s|male|female|unisex)\b/gi, " ")
-    .replace(/made[ \t]+in[ \t]+[\p{L} \t]+/giu, " ")
-    .replace(/\b\d+(?:\.\d+)?\s*%/g, " ");
+    .replace(/made[ \t]+in[ \t]+[\p{L} \t]+/giu, " ");
   const terms: PrintedTerm[] = [];
   const numericSpans: { start: number; end: number }[] = [];
   for (const match of text.matchAll(
@@ -879,7 +878,7 @@ export function photoGroupSteps(input: {
       step.blockedReason = null;
     }
   else if (skipOnly)
-    for (const step of steps.slice(0, 3)) {
+    for (const step of steps) {
       step.status = "not_needed";
       step.blockedReason = null;
     }

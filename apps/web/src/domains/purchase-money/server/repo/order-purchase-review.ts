@@ -194,16 +194,6 @@ const line = alias(expense, "candidate_line");
  * `limit` bounds only a display; the prepare guard reads every candidate, and
  * `lumpAmount` keeps only lumps of that exact total before any limit.
  */
-/**
- * A mail order with no target must not silently become a second Purchase of
- * an order Cubby already holds. When no Purchase carries its order id, every
- * existing-order candidate (a Purchase from the same thread whose order id
- * does not differ, a statement lump of the printed total, or a Purchase with
- * the order's receipt identity on any member's account) must be the target
- * or named in `distinctFromPurchases`. Candidacy alone never chooses the
- * target. Prepare runs it and commit runs it again under the gate, where a
- * candidate that appeared since preparation refuses.
- */
 export async function readOrderReviewCandidates(
   db: Database,
   input: {
@@ -385,7 +375,7 @@ export async function readOrderReviewCandidates(
               WHERE v.id = ${purchase.vendorId} AND ${notDeleted("v")} AND (key = ${normalizedOrderIdSql(purchase.orderId)}
                 OR ${compact(sql`key`)} = ${compact(sql`v.name || ${purchase.orderId}`)}
                 OR ${compact(sql`v.name || key`)} = ${compact(purchase.orderId)}))) IS NOT TRUE)
-          FROM ${acceptedOrdersBoundToSql((id) => sql`${id} = ${purchase.id}`)} o LEFT JOIN ${emailTable} e ON e.id = o."emailId"), false)`,
+          FROM ${acceptedOrdersBoundToSql((id) => sql`${id} = ${purchase.id}`)} o LEFT JOIN ${emailTable} e ON e.id = o."emailId" AND ${notDeleted("e")}), false)`,
         statedTotal: purchase.statedTotal,
         spent,
         lines: sql<(string | null)[] | null>`(${database
@@ -449,31 +439,32 @@ export async function readOrderReviewCandidates(
       date: row.date,
       amount: row.amount === null ? null : Number(row.amount),
     })),
-    ...receipts
-      .filter((row) => !listed.has(row.shortcode))
-      .map((row) => ({
-        id: parseShortcodeFor("purchase", row.shortcode),
-        basis: "receipt_identity" as const,
-        orderId: row.orderId,
-        date: row.date,
-        amount: minorToMoney(row.statedTotal ?? BigInt(row.spent)),
-        sameLines:
-          receipt !== null &&
-          receipt !== undefined &&
-          sortedAmounts(pricedLines(row.lines)) ===
-            sortedAmounts(receipt.lineAmountsMinor),
-        differentLines:
-          !!receipt &&
-          !receipt.cited &&
-          !row.cited &&
-          pricedLines(row.lines).length >= 2 &&
-          receipt.lineAmountsMinor.length >= 2 &&
-          sortedAmounts(pricedLines(row.lines)) !==
-            sortedAmounts(receipt.lineAmountsMinor),
-        otherMember:
-          row.accountPartyId !== null &&
-          row.accountPartyId !== input.ledgerPartyId,
-      })),
+    ...(receipt
+      ? receipts
+          .filter((row) => !listed.has(row.shortcode))
+          .map((row) => ({
+            id: parseShortcodeFor("purchase", row.shortcode),
+            basis: "receipt_identity" as const,
+            orderId: row.orderId,
+            date: row.date,
+            amount: minorToMoney(row.statedTotal ?? BigInt(row.spent)),
+            sameLines:
+              receipt.lineAmountsMinor.length > 0 &&
+              pricedLines(row.lines).length > 0 &&
+              sortedAmounts(pricedLines(row.lines)) ===
+                sortedAmounts(receipt.lineAmountsMinor),
+            differentLines:
+              !receipt.cited &&
+              !row.cited &&
+              pricedLines(row.lines).length >= 2 &&
+              receipt.lineAmountsMinor.length >= 2 &&
+              sortedAmounts(pricedLines(row.lines)) !==
+                sortedAmounts(receipt.lineAmountsMinor),
+            otherMember:
+              row.accountPartyId !== null &&
+              row.accountPartyId !== input.ledgerPartyId,
+          }))
+      : []),
   ];
 }
 
@@ -647,6 +638,16 @@ async function otherPaidInThread(
   );
 }
 
+/**
+ * A mail order with no target must not silently become a second Purchase of
+ * an order Cubby already holds. When no Purchase carries its order id, every
+ * existing-order candidate (a Purchase from the same thread whose order id
+ * does not differ, a statement lump of the printed total, or a Purchase with
+ * the order's receipt identity on any member's account) must be the target
+ * or named in `distinctFromPurchases`. Candidacy alone never chooses the
+ * target. Prepare runs it and commit runs it again under the gate, where a
+ * candidate that appeared since preparation refuses.
+ */
 async function assertExistingOrdersReviewed(
   db: Database,
   input: {
@@ -1063,6 +1064,7 @@ export async function fittingCharge(
     .where(
       and(
         eq(purchase.shortcode, order.code),
+        eq(purchase.vendorId, order.vendorId),
         notDeleted(purchase),
         order.heldNumber
           ? eq(purchase.orderId, order.heldNumber)
@@ -1341,10 +1343,6 @@ async function resolveOrderOwner(
   return own;
 }
 
-/**
- * Order-phase target and graph basis. Prepare returns the target to review.
- * Commit supplies the stored target and verifies the same basis under the money gate.
- */
 /** Promote one historical accepted source to its observation; null when it has none. */
 type PromoteAcceptedObservation = (
   tx: DrizzleTransaction,
@@ -1546,6 +1544,10 @@ function orderTargetFingerprint(value: {
   return sha256Hex(JSON.stringify(value));
 }
 
+/**
+ * Order-phase target and graph basis. Prepare returns the target to review.
+ * Commit supplies the stored target and verifies the same basis under the money gate.
+ */
 export async function reviewOrderTarget(db: Database, given: ReviewOrderInput) {
   const orderId = canonicalOrderId(given.candidate.orderId);
   const { id: requestedId, memberChooses } = await requestedTarget(
@@ -1828,6 +1830,7 @@ export async function lockOrderLinkTargets(
   db: Database,
   ids: readonly PurchaseId[],
 ) {
+  const uniqueIds = [...new Set(ids)];
   const targets = await getDb(db)
     .select({
       id: purchase.id,
@@ -1846,10 +1849,10 @@ export async function lockOrderLinkTargets(
         notDeleted(vendorAccount),
       ),
     )
-    .where(and(inArray(purchase.id, ids), notDeleted(purchase)))
+    .where(and(inArray(purchase.id, uniqueIds), notDeleted(purchase)))
     .orderBy(purchase.id)
     .for("update", { of: purchase });
-  if (targets.length !== ids.length)
+  if (targets.length !== uniqueIds.length)
     throw createAppError(
       "PURCHASE_NOT_FOUND",
       "A reviewed Purchase no longer exists.",
@@ -1902,71 +1905,89 @@ export async function readKeyedOrderTargets(
   const sameVendorFilter = input.vendorId
     ? eq(purchase.vendorId, input.vendorId)
     : undefined;
-  const sameVendorMatch = and(
-    sameVendorFilter,
-    // The printed order id, a Shop identity retained on the Purchase or its
-    // linked ShopOrder, or—when the Purchase has no orderId yet—a linked
-    // Shipment's orderId so mail citing it converges on the same Purchase.
-    or(
-      vendorOrderIdsSql(purchase.orderId, orderKeys),
-      sql`EXISTS (SELECT 1 FROM "EntityExternalId" x
-        WHERE x."entityKind" = ${"purchase"} AND x."entityId" = ${purchase.id} AND ${notDeleted("x")}
-          AND x.kind IN (${entityExternalIdKind.enum.platform_order_id}, ${entityExternalIdKind.enum.order_status_token})
-          AND upper(x."externalId") = ANY(${textArrayParam(orderKeys)}))`,
-      sql`EXISTS (SELECT 1 FROM "ShopOrder" so
-        WHERE so."linkedPurchaseId" = ${purchase.id} AND ${notDeleted("so")}
-          AND upper(so."shopifyOrderId") = ANY(${textArrayParam(orderKeys)}))`,
-      and(
-        isNull(purchase.orderId),
-        sql`EXISTS (SELECT 1 FROM "Shipment" s
-          WHERE s."purchaseId" = ${purchase.id} AND ${notDeleted("s")}
-            AND ${vendorOrderIdsSql(sql`s."orderId"`, orderKeys)})`,
-      ),
-    ),
-  );
+  const directOrderMatchSql = vendorOrderIdsSql(purchase.orderId, orderKeys);
   // Sibling lookup matches strictly by exact printed orderId (never alias/Shop/Shipment).
   const siblingMatch = siblingIds.length
-    ? and(
-        inArray(purchase.vendorId, siblingIds),
-        vendorOrderIdsSql(purchase.orderId, orderKeys),
-      )
+    ? and(inArray(purchase.vendorId, siblingIds), directOrderMatchSql)
     : undefined;
+  // The printed order id, a Shop identity retained on the Purchase or its
+  // linked ShopOrder, or—when the Purchase has no orderId yet—a linked
+  // Shipment's orderId so mail citing it converges on the same Purchase.
+  const candidatePurchases = getDb(db)
+    .$with("candidate_purchases")
+    .as(
+      getDb(db)
+        .select({
+          id: purchase.id,
+          shortcode: purchase.shortcode,
+          vendorId: purchase.vendorId,
+          vendorShortcode: sql<string>`${vendor.shortcode}`.as(
+            "vendor_shortcode",
+          ),
+          orderId: purchase.orderId,
+          date: purchase.date,
+          override: purchase.purchaserOverrideId,
+          accountPartyId: vendorAccount.ledgerPartyId,
+          accountVendorId: sql<VendorId | null>`${vendorAccount.vendorId}`.as(
+            "account_vendor_id",
+          ),
+          directOrderMatch: sql<boolean>`(${directOrderMatchSql})`.as(
+            "direct_order_match",
+          ),
+          aliasKey: sql<string | null>`CASE
+            WHEN ${directOrderMatchSql} THEN NULL
+            ELSE coalesce(
+              (SELECT upper(x."externalId") FROM "EntityExternalId" x
+                WHERE x."entityKind" = ${"purchase"} AND x."entityId" = ${purchase.id} AND ${notDeleted("x")}
+                  AND x.kind IN (${entityExternalIdKind.enum.platform_order_id}, ${entityExternalIdKind.enum.order_status_token})
+                  AND upper(x."externalId") = ANY(${textArrayParam(orderKeys)}) LIMIT 1),
+              (SELECT upper(so."shopifyOrderId") FROM "ShopOrder" so
+                WHERE so."linkedPurchaseId" = ${purchase.id} AND ${notDeleted("so")}
+                  AND upper(so."shopifyOrderId") = ANY(${textArrayParam(orderKeys)}) LIMIT 1),
+              CASE WHEN ${purchase.orderId} IS NULL THEN
+                (SELECT s."orderId" FROM "Shipment" s
+                  WHERE s."purchaseId" = ${purchase.id} AND ${notDeleted("s")}
+                    AND ${vendorOrderIdsSql(sql`s."orderId"`, orderKeys)} LIMIT 1)
+              END)
+          END`.as("alias_key"),
+        })
+        .from(purchase)
+        .innerJoin(vendor, eq(vendor.id, purchase.vendorId))
+        .leftJoin(
+          vendorAccount,
+          and(
+            eq(vendorAccount.id, purchase.vendorAccountId),
+            notDeleted(vendorAccount),
+          ),
+        )
+        .where(
+          and(
+            siblingMatch
+              ? or(sameVendorFilter, siblingMatch)
+              : sameVendorFilter,
+            notDeleted(purchase),
+          ),
+        ),
+    );
   const rows = await getDb(db)
+    .with(candidatePurchases)
     .select({
-      id: purchase.id,
-      shortcode: purchase.shortcode,
-      vendorId: purchase.vendorId,
-      vendorShortcode: vendor.shortcode,
-      orderId: purchase.orderId,
-      date: purchase.date,
-      override: purchase.purchaserOverrideId,
-      accountPartyId: vendorAccount.ledgerPartyId,
-      accountVendorId: vendorAccount.vendorId,
-      aliasKey: sql<string | null>`coalesce(
-        (SELECT upper(x."externalId") FROM "EntityExternalId" x
-          WHERE x."entityKind" = ${"purchase"} AND x."entityId" = ${purchase.id} AND ${notDeleted("x")}
-            AND x.kind IN (${entityExternalIdKind.enum.platform_order_id}, ${entityExternalIdKind.enum.order_status_token})
-            AND upper(x."externalId") = ANY(${textArrayParam(orderKeys)}) LIMIT 1),
-        (SELECT upper(so."shopifyOrderId") FROM "ShopOrder" so
-          WHERE so."linkedPurchaseId" = ${purchase.id} AND ${notDeleted("so")}
-            AND upper(so."shopifyOrderId") = ANY(${textArrayParam(orderKeys)}) LIMIT 1),
-        (SELECT s."orderId" FROM "Shipment" s
-          WHERE s."purchaseId" = ${purchase.id} AND ${notDeleted("s")}
-            AND ${vendorOrderIdsSql(sql`s."orderId"`, orderKeys)} LIMIT 1))`,
+      id: candidatePurchases.id,
+      shortcode: candidatePurchases.shortcode,
+      vendorId: candidatePurchases.vendorId,
+      vendorShortcode: candidatePurchases.vendorShortcode,
+      orderId: candidatePurchases.orderId,
+      date: candidatePurchases.date,
+      override: candidatePurchases.override,
+      accountPartyId: candidatePurchases.accountPartyId,
+      accountVendorId: candidatePurchases.accountVendorId,
+      aliasKey: candidatePurchases.aliasKey,
     })
-    .from(purchase)
-    .innerJoin(vendor, eq(vendor.id, purchase.vendorId))
-    .leftJoin(
-      vendorAccount,
-      and(
-        eq(vendorAccount.id, purchase.vendorAccountId),
-        notDeleted(vendorAccount),
-      ),
-    )
+    .from(candidatePurchases)
     .where(
-      and(
-        siblingMatch ? or(sameVendorMatch, siblingMatch) : sameVendorMatch,
-        notDeleted(purchase),
+      or(
+        eq(candidatePurchases.directOrderMatch, true),
+        isNotNull(candidatePurchases.aliasKey),
       ),
     );
   const siblingIdSet = new Set(siblingIds);

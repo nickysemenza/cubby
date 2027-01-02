@@ -137,10 +137,6 @@ const matchFilter = z
   .optional()
   .describe("all: every picked value");
 
-const enumOf = <const Values extends readonly [string, ...string[]]>(
-  values: Values,
-) => z.enum(values);
-
 const dateBoundSchema = dateRangeFields("d").dFrom;
 const idFilters = new Map<ShortcodeEntity, z.ZodType>();
 
@@ -190,7 +186,7 @@ type ResolvedBaseSchema<
   : Spec["schema"] extends z.ZodType
     ? Spec["schema"]
     : Spec["options"] extends readonly [string, ...string[]]
-      ? ReturnType<typeof enumOf<Spec["options"]>>
+      ? z.ZodEnum<{ [K in Spec["options"][number]]: K }>
       : z.ZodString;
 
 type NonNullFilterSchema<S> =

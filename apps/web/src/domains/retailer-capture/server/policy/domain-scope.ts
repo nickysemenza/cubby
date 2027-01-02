@@ -101,14 +101,6 @@ export function ownStoreDomain(host: string): string | null {
   return domain;
 }
 
-/** Whether a domain is a shared multi-merchant platform host itself. */
-const isMultiMerchantDomain = (domain: string): boolean =>
-  MULTI_MERCHANT_DOMAINS.has(domain);
-
-/** Whether a domain is a shared storefront-hosting platform (tenant subdomains only). */
-const isHostingPlatformDomain = (domain: string): boolean =>
-  HOSTING_PLATFORM_DOMAINS.has(domain);
-
 /**
  * The tenant scope of a host on a shared platform: the one label directly
  * under the platform domain (`acme.square.site` for
@@ -124,7 +116,7 @@ function tenantScope(host: string, platform: string): string | null {
 
 /** The narrowest safe scope for `domain` on `host`, or null. */
 function safeScope(host: string, domain: string): string | null {
-  if (isHostingPlatformDomain(domain)) return tenantScope(host, domain);
+  if (HOSTING_PLATFORM_DOMAINS.has(domain)) return tenantScope(host, domain);
   // A recorded domain that is itself a public suffix (`co.uk`) names nobody.
   return registrableDomain(domain) ? domain : null;
 }
@@ -163,15 +155,7 @@ function isRootWebsiteForHost(
     : `https://${trimmed}`;
   const parsed = URL.parse(withScheme);
   if (!parsed) return false;
-  if (
-    parsed.username ||
-    parsed.password ||
-    parsed.port ||
-    (parsed.pathname && parsed.pathname !== "/") ||
-    parsed.search ||
-    parsed.hash
-  )
-    return false;
+  if (parsed.pathname && parsed.pathname !== "/") return false;
   const domain = normalizeBrowserDomain(parsed.hostname);
   return (
     domain !== null &&
@@ -291,8 +275,8 @@ export function resolveVendorCandidates<T extends VendorDomainRow>(
   );
   const registrable = registrableDomain(normalized);
   const multiMerchantTie =
-    (registrable !== null && isMultiMerchantDomain(registrable)) ||
-    [...winningDomains].some((domain) => isMultiMerchantDomain(domain));
+    (registrable !== null && MULTI_MERCHANT_DOMAINS.has(registrable)) ||
+    [...winningDomains].some((domain) => MULTI_MERCHANT_DOMAINS.has(domain));
   const primaryTie =
     candidates.length > 1 && !multiMerchantTie && candidates.every(isPrimary);
   return { candidates, primaryTie };
@@ -315,7 +299,7 @@ export function approvalScope(host: string): string | null {
     // its public registrable domain is the platform.
     (() => {
       const publicDomain = getDomain(normalized);
-      return publicDomain && isHostingPlatformDomain(publicDomain)
+      return publicDomain && HOSTING_PLATFORM_DOMAINS.has(publicDomain)
         ? tenantScope(normalized, publicDomain)
         : null;
     })()
@@ -334,7 +318,7 @@ export function runSite(host: string): string | null {
 /** Whether each subdomain of `domain` is an unrelated store. A marketplace's
  * subdomains are its own. */
 export const holdsManyStores = (domain: string) =>
-  isHostingPlatformDomain(domain) ||
+  HOSTING_PLATFORM_DOMAINS.has(domain) ||
   TENANT_HOST_DOMAINS.some((host) => host === domain);
 
 /** Whether two hosts belong to the same registrable (or tenant) domain. */

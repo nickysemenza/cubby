@@ -212,12 +212,7 @@ struct GenericEntityEditModelTests {
     }
 
     private func makeClient() throws -> CubbyClient {
-        let store = InMemorySessionTokenStore()
-        try store.save(.bearer("tok"), for: "localhost:3000")
-        let credentials = CredentialProvider(host: "localhost:3000", store: store)
-        return CubbyClient(
-            baseURL: URL(string: "http://localhost:3000")!, credentials: credentials,
-            session: EditStub.session())
+        try Fixtures.client(session: EditStub.session())
     }
 
     /// Installs a handler that records every request and answers with `respond`.

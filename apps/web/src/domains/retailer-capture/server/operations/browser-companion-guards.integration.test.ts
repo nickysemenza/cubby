@@ -84,6 +84,7 @@ import { ingredient } from "~/server/generated/identity-storage-tables.gen";
 import { buildEntityReport } from "~/server/generic/entity-report/repo";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { PINNED_CHROME_EXTENSION_ORIGIN } from "~/server/http/capture-origin";
 import { verifyR2Grant } from "~/server/http/r2-grants";
 import {
   deleteThroughKernel,
@@ -109,9 +110,9 @@ import { readPurchaseStates } from "../repo/purchase-state";
 import { resolveStoreVendor } from "../repo/store-resolver";
 import {
   BROWSER_INSTANCE_HEADER,
-  PINNED_CHROME_EXTENSION_ORIGIN,
+  createCaptureHandlers,
 } from "./capture-endpoint";
-import { captureDepsForDatabase, captureForDatabase } from "./capture-routes";
+import { captureDepsForDatabase } from "./capture-routes";
 import { bookingCaptureHandlers } from "./clip-booking.fixtures";
 import { ledgerCorroborates } from "./clip-vendor";
 import { matchProduct } from "./context-lookup";
@@ -443,7 +444,7 @@ describe("Browser Companion guards", () => {
 
   /** Clip an order page that prints its receipt as text, read by the model. */
   const clipOrder = async (
-    endpoint: ReturnType<typeof captureForDatabase>,
+    endpoint: ReturnType<typeof createCaptureHandlers>,
     who: Member,
     order: Parameters<typeof jsonLdOrder>[0],
   ) => {
@@ -460,11 +461,11 @@ describe("Browser Companion guards", () => {
     return response.body as BrowserClipOut;
   };
 
-  const observationFor = async (
+  const observationsFor = (
     db: Awaited<ReturnType<typeof setup>>["db"],
     orderId: string,
-  ) => {
-    const [row] = await repositoryQueries(db)
+  ) =>
+    repositoryQueries(db)
       .select()
       .from(sourceOrderObservation)
       .where(
@@ -473,7 +474,35 @@ describe("Browser Companion guards", () => {
           `clip:${SHOP_HOST}:${orderId}`,
         ),
       );
-    return row ?? null;
+
+  const observationFor = async (
+    db: Awaited<ReturnType<typeof setup>>["db"],
+    orderId: string,
+  ) => (await observationsFor(db, orderId))[0] ?? null;
+
+  const stageMediaUpload = async (
+    t: Awaited<ReturnType<typeof setup>>,
+    who: Member,
+    file: { contentType: string; byteLength: number; filename?: string },
+    objects?: Map<string, Uint8Array<ArrayBuffer>>,
+  ) => {
+    const out = await who.post(
+      t.endpoint.mediaUpload,
+      "/api/capture/media-upload",
+      { files: [file] },
+    );
+    expect(out.status).toBe(200);
+    const [upload] = (out.body as BrowserMediaUploadOut).uploads;
+    if (!upload) throw new Error("Expected staged upload");
+    const { stagedMediaKey } = upload;
+    if (objects) {
+      const [row] = await repositoryQueries(t.db)
+        .select({ key: image.key })
+        .from(image)
+        .where(eq(image.shortcode, stagedMediaKey));
+      objects.set(row!.key, new Uint8Array(ONE_PIXEL_PNG));
+    }
+    return stagedMediaKey;
   };
 
   const purchasesFor = (
@@ -705,21 +734,13 @@ describe("Browser Companion guards", () => {
       return row!.key;
     };
 
-    const upload = async (who: Member, byteLength: number) => {
-      const out = await who.post(
-        t.endpoint.mediaUpload,
-        "/api/capture/media-upload",
-        { files: [{ contentType: "image/png", byteLength }] },
+    const upload = (who: Member, byteLength: number) =>
+      stageMediaUpload(
+        t,
+        who,
+        { contentType: "image/png", byteLength },
+        objects,
       );
-      expect(out.status).toBe(200);
-      const [file] = (out.body as BrowserMediaUploadOut).uploads;
-      // The extension's PUT lands the real bytes at the staged key.
-      objects.set(
-        await stagedKey(file!.stagedMediaKey),
-        new Uint8Array(ONE_PIXEL_PNG),
-      );
-      return file!.stagedMediaKey;
-    };
     const attach = (who: Member, productShortcode: string, key: string) =>
       who.post(t.endpoint.clip, "/api/capture/clip", {
         destination: "product",
@@ -929,20 +950,6 @@ describe("Browser Companion guards", () => {
       });
     expect((await lookup(second)).status).toBe(200);
   });
-
-  const observationsFor = (
-    db: Awaited<ReturnType<typeof setup>>["db"],
-    orderId: string,
-  ) =>
-    repositoryQueries(db)
-      .select()
-      .from(sourceOrderObservation)
-      .where(
-        eq(
-          sourceOrderObservation.sourceExternalKey,
-          `clip:${SHOP_HOST}:${orderId}`,
-        ),
-      );
 
   const accountDecisions = async (
     db: Awaited<ReturnType<typeof setup>>["db"],
@@ -2025,23 +2032,12 @@ describe("Browser Companion guards", () => {
     const { db, actor, first: a } = t;
     const objects = memoryBucket();
     const mine = await a.ownPurchase("SYN-3101");
-    const stage = async () => {
-      const out = await a.post(
-        t.endpoint.mediaUpload,
-        "/api/capture/media-upload",
-        {
-          files: [
-            {
-              contentType: "application/pdf",
-              byteLength: 64,
-              filename: "receipt.pdf",
-            },
-          ],
-        },
-      );
-      expect(out.status).toBe(200);
-      return (out.body as BrowserMediaUploadOut).uploads[0]!.stagedMediaKey;
-    };
+    const stage = () =>
+      stageMediaUpload(t, a, {
+        contentType: "application/pdf",
+        byteLength: 64,
+        filename: "receipt.pdf",
+      });
     const keyOf = async (shortcode: string) =>
       (
         await repositoryQueries(db)
@@ -2289,29 +2285,34 @@ describe("Browser Companion guards", () => {
   });
 
   describe("store-agnostic capture", () => {
-    const stagedUpload = async (
+    const stagedUpload = (
       t: Awaited<ReturnType<typeof setup>>,
       who: Member,
       objects: Map<string, Uint8Array<ArrayBuffer>>,
-    ) => {
-      const out = await who.post(
-        t.endpoint.mediaUpload,
-        "/api/capture/media-upload",
-        {
-          files: [
-            { contentType: "image/png", byteLength: ONE_PIXEL_PNG.length },
-          ],
-        },
+    ) =>
+      stageMediaUpload(
+        t,
+        who,
+        { contentType: "image/png", byteLength: ONE_PIXEL_PNG.length },
+        objects,
       );
-      expect(out.status).toBe(200);
-      const [file] = (out.body as BrowserMediaUploadOut).uploads;
-      const [row] = await repositoryQueries(t.db)
-        .select({ key: image.key })
-        .from(image)
-        .where(eq(image.shortcode, file!.stagedMediaKey));
-      objects.set(row!.key, new Uint8Array(ONE_PIXEL_PNG));
-      return file!.stagedMediaKey;
-    };
+    const moneySnapshot = async (
+      db: Awaited<ReturnType<typeof setup>>["db"],
+      purchaseId: PurchaseId,
+    ) => ({
+      purchase: await repositoryQueries(db)
+        .select()
+        .from(purchase)
+        .where(eq(purchase.id, purchaseId)),
+      expenses: await repositoryQueries(db)
+        .select()
+        .from(expense)
+        .where(eq(expense.purchaseId, purchaseId))
+        .orderBy(expense.id),
+      allocations: await repositoryQueries(db)
+        .select({ id: financialTransactionAllocation.id })
+        .from(financialTransactionAllocation),
+    });
 
     it("fetches a saved recipe's photo without the browser, and one delete removes both", async () => {
       const t = await setup();
@@ -2684,20 +2685,7 @@ describe("Browser Companion guards", () => {
           purchaseId: order.id,
           productId,
         });
-      const money = async () => ({
-        purchase: await repositoryQueries(db)
-          .select()
-          .from(purchase)
-          .where(eq(purchase.id, order.id)),
-        expenses: await repositoryQueries(db)
-          .select()
-          .from(expense)
-          .where(eq(expense.purchaseId, order.id))
-          .orderBy(expense.id),
-        allocations: await repositoryQueries(db)
-          .select({ id: financialTransactionAllocation.id })
-          .from(financialTransactionAllocation),
-      });
+      const money = () => moneySnapshot(db, order.id);
       const before = await money();
       const staged = await stagedUpload(t, a, objects);
       const locator = `https://${SHOP_HOST}/account/orders/5550007001`;
@@ -3004,20 +2992,7 @@ describe("Browser Companion guards", () => {
             ...(productId ? { productId } : {}),
           });
         }
-        const money = async () => ({
-          purchase: await repositoryQueries(db)
-            .select()
-            .from(purchase)
-            .where(eq(purchase.id, order.id)),
-          expenses: await repositoryQueries(db)
-            .select()
-            .from(expense)
-            .where(eq(expense.purchaseId, order.id))
-            .orderBy(expense.id),
-          allocations: await repositoryQueries(db)
-            .select({ id: financialTransactionAllocation.id })
-            .from(financialTransactionAllocation),
-        });
+        const money = () => moneySnapshot(db, order.id);
         const before = await money();
         const shared = await stagedUpload(t, a, objects);
         const pageUrl = `https://${SHOP_HOST}/account/orders/5550007101`;

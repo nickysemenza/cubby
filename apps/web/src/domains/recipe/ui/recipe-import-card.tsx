@@ -135,7 +135,7 @@ function RecipeImportCardImpl({
           </span>
           {recipe.meta.recipe_yield && (
             <Description as="span" size="xs">
-              {recipe.meta.recipe_yield ?? ""}
+              {recipe.meta.recipe_yield}
             </Description>
           )}
           <Badge variant={badge.variant}>{badge.label}</Badge>
@@ -311,8 +311,9 @@ function PhotoStatus({ result }: { result: PhotoResult }) {
       <span className="text-muted-foreground">Existing photo preserved</span>
     );
   }
-  if (result.status !== "missing-bytes" && result.status !== "error")
+  if (result.status !== "missing-bytes" && result.status !== "error") {
     return null;
+  }
   return (
     <span className="text-warning-ink">
       {result.message}

@@ -17,7 +17,7 @@ import { PDF_CONTENT_TYPE } from "@cubby/schemas/image";
 import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
 import { completeEstimateStatus } from "@cubby/schemas/nutrition";
 import {
-  recipeLineOptionAsInput,
+  recipeLineAsInput,
   type RecipeLineOptionOut,
   type RecipeSectionLineRead,
   recipeSourceValues,
@@ -1040,9 +1040,9 @@ export const createRecipeReturningId = async (
 
     // Associate images if provided. `pendingImageIds` arrives as public
     // `IMG-` shortcodes (what `image.create_file_upload`/`image.uploadImage` hand
-    // back), resolved to uuids here since `associateUploadedImages` writes
-    // straight into `RecipeImage.imageId`, an unbranded uuid FK. A code that
-    // doesn't resolve is dropped rather than thrown on.
+    // back), resolved to uuids here for `associateUploadedImages` on
+    // `entityAttachment`. A code that doesn't resolve is dropped rather than
+    // thrown on.
     if (pendingImageIds && pendingImageIds.length > 0) {
       const resolvedImageIds = await resolveAllPresent(
         tx,
@@ -1108,7 +1108,7 @@ export const createRecipe = defineMutationWriter({
 /**
  * Provenance for a recipe duplicate, derived from the source's strong
  * `RecipeOut.source` union — NOT re-derived from `meta.url`, which is null for
- * anything but a Website recipe (see `dbRecipeToTopLevelShape`). Using
+ * anything but a Website recipe (see `dbRecipeToTopLevel`). Using
  * `webProvenance(meta.url)` unconditionally silently coerced every duplicate to
  * `SourceType: 'Website'`, dropping `cookbookId` for Book recipes — 94% of live
  * recipes on production.
@@ -1174,36 +1174,7 @@ export const duplicateRecipe = async (
       instructions: section.instructions.map((inst) => ({
         instruction: inst.instruction,
       })),
-      ingredients: section.ingredients.map((ing) => {
-        const sharedProvenance = {
-          amounts: ing.amounts,
-          options: ing.options?.map(recipeLineOptionAsInput),
-          rawLine: ing.rawLine,
-          modifier: ing.modifier,
-          parserVersion: ing.parserVersion,
-          optional: ing.optional,
-          usage: ing.usage,
-          form: ing.form,
-          densityQualifier: ing.densityQualifier,
-          itemsRelation: ing.itemsRelation,
-          quantity: ing.quantity,
-          parseQuality: ing.parseQuality,
-          retainedFraction: ing.retainedFraction,
-        };
-        return ing.type === "ingredient"
-          ? {
-              type: "ingredient" as const,
-              ingredientId: ing.ingredient.id,
-              recipeId: null,
-              ...sharedProvenance,
-            }
-          : {
-              type: "recipe" as const,
-              recipeId: ing.recipe.id,
-              ingredientId: null,
-              ...sharedProvenance,
-            };
-      }),
+      ingredients: section.ingredients.map(recipeLineAsInput),
     })),
   };
 
@@ -1213,17 +1184,16 @@ export const duplicateRecipe = async (
     actor,
     provenance,
     async (tx, createdRecipeId) => {
-      // RecipeImage is a plain (recipeId, imageId) join table, so cloning it
-      // means inserting new join rows that point at the SAME Image row — no R2
-      // copy, no new Image row. Two recipes sharing an Image row is expected
-      // and harmless: Image lifetime is governed by its own reference count
-      // (how many join rows still point at it), not by recipe ownership.
+      // Cloning gallery images inserts new `entityAttachment` rows that point
+      // at the SAME Image row — no R2 copy, no new Image row. Two recipes
+      // sharing an Image row is expected and harmless: Image lifetime is
+      // governed by its own reference count, not by recipe ownership.
       //
       // `source.images[].id` are public `IMG-` shortcodes (`readRecipeById`'s
-      // own output) — resolved back to uuids here since `RecipeImage.imageId`
-      // is the FK. A miss would mean an image `source` just read moments ago
-      // vanished mid-duplicate, so this throws rather than silently cloning a
-      // shorter image list.
+      // own output) — resolved back to uuids here for `entityAttachment`. A
+      // miss would mean an image `source` just read moments ago vanished
+      // mid-duplicate, so this throws rather than silently cloning a shorter
+      // image list.
       if (source.images.length > 0) {
         const imageIds = await resolveAllOrThrow(
           tx,
@@ -1396,9 +1366,24 @@ const upsertRecipeMatching = async (
 
   if (provenance.sourceType === "Book") {
     return withTransactionDatabase(db, async (txDb) => {
-      const lockKey = `cookbook-recipe:${provenance.cookbookId}:${provenance.cookbookSourceRecipeId ?? normalizeTitle(input.name)}`;
+      const lockKeys = [
+        `cookbook-recipe:${provenance.cookbookId}:title:${normalizeTitle(input.name)}`,
+        ...(provenance.cookbookSourceRecipeId
+          ? [
+              `cookbook-recipe:${provenance.cookbookId}:source:${provenance.cookbookSourceRecipeId}`,
+            ]
+          : []),
+      ];
       await getDb(txDb).execute(
-        sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}::text, 0))`,
+        sql`SELECT pg_advisory_xact_lock(k)
+          FROM (
+            SELECT DISTINCT hashtextextended(key, 0) AS k
+            FROM unnest(ARRAY[${sql.join(
+              lockKeys.map((key) => sql`${key}::text`),
+              sql`, `,
+            )}]) AS key
+            ORDER BY k
+          ) ordered`,
       );
       const matches = await getDb(txDb)
         .select({ id: recipe.id })
@@ -1426,7 +1411,7 @@ const upsertRecipeMatching = async (
     return updateMatched(db, existingRecipe.id);
   }
 
-  // No match: create. `createRecipe` owns its transaction, so if a concurrent
+  // No match: create. `createRecipeReturningId` owns its transaction, so if a concurrent
   // request created the same recipe between our SELECT and this INSERT, its txn
   // aborts on `constraint` and fully rolls back. runWithConflictRecovery then
   // re-SELECTs the committed winner and takes the update path instead of 500ing.

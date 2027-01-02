@@ -84,39 +84,47 @@ function mutationMeta(entity: ShortcodeEntity): CubbyOperationMeta {
   };
 }
 
+function mutationBase(entity: ShortcodeEntity, action: StandardAction) {
+  return {
+    mutationKey: ["operation", "entity.mutate", entity, action],
+    meta: mutationMeta(entity),
+  };
+}
+
+async function executeBulkUpdateMutation(
+  entity: ShortcodeEntity,
+  variables: { ids: unknown; data: unknown },
+  transport?: EntityMutationTransport,
+) {
+  const result = await executeEntityMutationCommand(
+    entity,
+    {
+      action: "bulkUpdate",
+      entity,
+      ids: variables.ids,
+      data: variables.data,
+    },
+    transport,
+  );
+  if (result.action !== "bulkUpdate")
+    throw new Error("Expected bulk update result");
+  return {
+    updated: result.updatedReferences.length,
+    sideEffects: result.sideEffects,
+    receipt: result,
+  };
+}
+
 /** Bulk editing also serves update-only entities, such as imported Cookbooks. */
 export function bulkUpdateMutationOptionsFactory(
   entity: ShortcodeEntity,
   transport?: EntityMutationTransport,
 ) {
   return () => ({
-    mutationKey: ["operation", "entity.mutate", entity, "bulkUpdate"],
-    meta: mutationMeta(entity),
-    mutationFn: async (variables: { ids: string[]; data: unknown }) => {
-      const result = await executeEntityMutationCommand(
-        entity,
-        { action: "bulkUpdate", entity, ...variables },
-        transport,
-      );
-      if (result.action !== "bulkUpdate")
-        throw new Error("Expected bulk update result");
-      return {
-        updated: result.updatedReferences.length,
-        sideEffects: result.sideEffects,
-        receipt: result,
-      };
-    },
+    ...mutationBase(entity, "bulkUpdate"),
+    mutationFn: (variables: { ids: string[]; data: unknown }) =>
+      executeBulkUpdateMutation(entity, variables, transport),
   });
-}
-
-function mutationBase<E extends StandardEntity>(
-  entity: E,
-  action: StandardAction,
-) {
-  return {
-    mutationKey: ["operation", "entity.mutate", entity, action],
-    meta: mutationMeta(entity),
-  };
 }
 
 /** Typed mutation options for compiled browser CRUD entities. */
@@ -161,6 +169,13 @@ export function entityMutationOptionsFactory<E extends StandardEntity>(
         );
       }
       const values = z.record(z.string(), z.unknown()).parse(variables);
+      if (action === "bulkUpdate") {
+        return executeBulkUpdateMutation(
+          entity,
+          { ids: values.ids, data: values.data },
+          transport,
+        );
+      }
       const result = await executeEntityMutationCommand(
         entity,
         action === "update"
@@ -173,9 +188,7 @@ export function entityMutationOptionsFactory<E extends StandardEntity>(
                 ? {}
                 : { expectedRevision: values.expectedRevision }),
             }
-          : action === "bulkUpdate"
-            ? { action, entity, ids: values.ids, data: values.data }
-            : { action, entity, ids: values.ids },
+          : { action, entity, ids: values.ids },
         transport,
       );
       if (action === "update") {
@@ -184,13 +197,6 @@ export function entityMutationOptionsFactory<E extends StandardEntity>(
       if (result.action === "delete") {
         return {
           deleted: countPrimaryDeletedReferences(result),
-          sideEffects: result.sideEffects,
-          receipt: result,
-        };
-      }
-      if (result.action === "bulkUpdate") {
-        return {
-          updated: result.updatedReferences.length,
           sideEffects: result.sideEffects,
           receipt: result,
         };

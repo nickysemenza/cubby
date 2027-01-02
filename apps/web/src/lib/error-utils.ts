@@ -9,11 +9,15 @@ import {
 } from "@cubby/schemas/values/error-utils";
 import { z } from "zod";
 
-import type { PublicStartValidationIssue } from "~/lib/operation-result";
+import {
+  publicStartValidationIssueSchema,
+  type PublicStartValidationIssue,
+} from "~/lib/operation-result";
 
 import {
   type ErrorDiagnostics,
   errorDiagnosticsSchema,
+  findErrorCause,
 } from "./error-diagnostics";
 import { OperationError } from "./operation-error";
 
@@ -58,32 +62,21 @@ const NETWORK_CAUSE_CODES = new Set([
   "ERR_NETWORK",
 ]);
 
-function hasNetworkCauseCode(error: unknown): boolean {
-  const visited = new Set<unknown>();
-  let current: unknown = error;
-  while (current !== undefined && current !== null && !visited.has(current)) {
-    visited.add(current);
-    if (
-      typeof current === "object" &&
-      "code" in current &&
-      typeof current.code === "string"
-    ) {
-      const code = current.code;
-      if (
-        NETWORK_CAUSE_CODES.has(code) ||
-        code.startsWith("UND_ERR_") ||
-        code.startsWith("ERR_SOCKET_")
-      ) {
-        return true;
-      }
-    }
-    if (typeof current === "object" && "cause" in current) {
-      current = current.cause;
-      continue;
-    }
-    break;
+function isNetworkCauseCodeError(value: unknown): value is { code: string } {
+  if (typeof value !== "object" || value === null || !("code" in value)) {
+    return false;
   }
-  return false;
+  const { code } = value;
+  return (
+    typeof code === "string" &&
+    (NETWORK_CAUSE_CODES.has(code) ||
+      code.startsWith("UND_ERR_") ||
+      code.startsWith("ERR_SOCKET_"))
+  );
+}
+
+function hasNetworkCauseCode(error: unknown): boolean {
+  return findErrorCause(error, isNetworkCauseCodeError) !== undefined;
 }
 
 /**
@@ -122,31 +115,25 @@ function hasDirectAbortName(error: UnparsedError): boolean {
   return details?.name === "AbortError";
 }
 
+function isDirectOrDiagnosticAbort(value: unknown): value is unknown {
+  if (hasDirectAbortName(value)) return true;
+  // Start may deserialize an OperationError as a plain transport envelope.
+  const diagnostics =
+    value instanceof OperationError
+      ? value.data.diagnostics
+      : transportErrorSchema.safeParse(value).data?.data.diagnostics;
+  return (
+    diagnostics?.causes.some((cause) => cause.name === "AbortError") ?? false
+  );
+}
+
 /**
  * Matches direct `AbortError`s as well as transport errors that wrapped an
- * unsignalled `AbortError` via `cause` or serialized `diagnostics.causes`.
+ * unsignalled `AbortError` via `cause`, `originalError`, `errors`, or
+ * serialized `diagnostics.causes`.
  */
 export function isAbortError(error: UnparsedError): boolean {
-  const visited = new Set<unknown>();
-  let current: unknown = error;
-  while (current !== undefined && current !== null && !visited.has(current)) {
-    visited.add(current);
-    if (hasDirectAbortName(current)) return true;
-    // Start may deserialize an OperationError as a plain transport envelope.
-    const diagnostics =
-      current instanceof OperationError
-        ? current.data.diagnostics
-        : transportErrorSchema.safeParse(current).data?.data.diagnostics;
-    if (diagnostics?.causes.some((cause) => cause.name === "AbortError")) {
-      return true;
-    }
-    if (current instanceof Error && "cause" in current) {
-      current = current.cause;
-      continue;
-    }
-    break;
-  }
-  return false;
+  return findErrorCause(error, isDirectOrDiagnosticAbort) !== undefined;
 }
 
 function isDefiniteHttpClientRefusal(status: number | undefined): boolean {
@@ -202,12 +189,6 @@ export function isSupersededViewTransitionError(error: UnparsedError): boolean {
   );
 }
 
-const validationIssueSchema = z.object({
-  code: z.string(),
-  path: z.array(z.union([z.string(), z.number()])),
-  message: z.string(),
-});
-
 const transportErrorSchema = z.object({
   message: z.string(),
   data: z.object({
@@ -217,7 +198,7 @@ const transportErrorSchema = z.object({
     reason: appErrorReasonSchema.optional().catch(undefined),
     blockers: z.array(publicImpactItemSchema).optional().catch(undefined),
     validationIssues: z
-      .array(validationIssueSchema)
+      .array(publicStartValidationIssueSchema)
       .optional()
       .catch(undefined),
   }),
@@ -243,45 +224,26 @@ type AppErrorDetails = {
 };
 
 export function getAppErrorDetails(error: UnparsedError): AppErrorDetails {
-  if (error instanceof OperationError) {
-    const { data } = error;
+  const normalized =
+    error instanceof OperationError
+      ? { message: error.message, data: error.data }
+      : transportErrorSchema.safeParse(error).data;
+  if (normalized) {
+    const { message: rawMessage, data } = normalized;
     const reason = appErrorReasonSchema.safeParse(data.reason);
     const resolvedReason = reason.success ? reason.data : undefined;
     const message =
       resolvedReason === "RUN_OPERATION_OUTCOME_UNCERTAIN" ||
       resolvedReason === "DATABASE_WRITE_OUTCOME_UNCERTAIN"
         ? UNCERTAIN_SAVE_MESSAGE
-        : error.message;
+        : rawMessage;
     const details: AppErrorDetails = { message };
     if (data.requestId) details.requestId = data.requestId;
     if (data.diagnostics) details.diagnostics = data.diagnostics;
-    details.code = data.code;
+    if (data.code) details.code = data.code;
     if (resolvedReason) details.reason = resolvedReason;
     if (data.blockers) details.blockers = data.blockers;
     if (data.validationIssues) details.validationIssues = data.validationIssues;
-    return details;
-  }
-  const parsed = transportErrorSchema.safeParse(error);
-  if (parsed.success) {
-    const resolvedReason = parsed.data.data.reason;
-    const message =
-      resolvedReason === "RUN_OPERATION_OUTCOME_UNCERTAIN" ||
-      resolvedReason === "DATABASE_WRITE_OUTCOME_UNCERTAIN"
-        ? UNCERTAIN_SAVE_MESSAGE
-        : parsed.data.message;
-    const details: AppErrorDetails = { message };
-    if (parsed.data.data.requestId)
-      details.requestId = parsed.data.data.requestId;
-    if (parsed.data.data.diagnostics)
-      details.diagnostics = parsed.data.data.diagnostics;
-    if (parsed.data.data.code) details.code = parsed.data.data.code;
-    if (resolvedReason) details.reason = resolvedReason;
-    if (parsed.data.data.blockers) {
-      details.blockers = parsed.data.data.blockers;
-    }
-    if (parsed.data.data.validationIssues) {
-      details.validationIssues = parsed.data.data.validationIssues;
-    }
     return details;
   }
   return {

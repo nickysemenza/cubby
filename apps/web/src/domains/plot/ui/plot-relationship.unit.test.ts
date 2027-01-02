@@ -65,6 +65,9 @@ describe("plot-relationship slope, fit, and axis units", () => {
     expect(formatSlopeInUnits(0.0025, "hours", "days")).toBe(
       "+0.0025 days per h",
     );
+    // Tiny slopes that round to 0 never emit "+0" or "−0"
+    expect(formatSlopeInUnits(0.00001, "hours", "days")).toBe("0 days per h");
+    expect(formatSlopeInUnits(-0.00001, "hours", "days")).toBe("0 days per h");
   });
 
   it("builds scatter fit line and axis formatters in matching units for cents and durations", () => {

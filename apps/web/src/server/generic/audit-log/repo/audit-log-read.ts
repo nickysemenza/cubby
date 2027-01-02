@@ -375,9 +375,6 @@ export async function buildAuditLogQuery(
   };
 }
 
-/**
- * Query audit log entries with pagination.
- */
 export async function getAuditLog(
   db: Database,
   params: GetAuditLogParams,

@@ -1293,4 +1293,124 @@ describe("household change invalidation", () => {
     stop();
     client.clear();
   });
+
+  it("still reconciles another ranked work-ledger query when a sibling ranked query is queued", async () => {
+    vi.useFakeTimers();
+    stubBrowser("visible");
+    const client = new QueryClient();
+    const row = (seed: string, entity: "plant" | "task", score: number) => {
+      const id = testShortcode(entity, seed);
+      const parsed = workLedgerRow.parse({
+        id,
+        key: `${id}:synthetic-check`,
+        entity,
+        name: seed,
+        family: "problem",
+        executor: "agent",
+        reason: "Synthetic test reason",
+        reasonKeys: [],
+        gaps: [],
+        dataQuality: null,
+        owners: [],
+        shared: true,
+        amount: null,
+        date: null,
+        link: { kind: "record" },
+        actions: [],
+        displayImages: [],
+        check: "synthetic-check",
+        priority: null,
+        rankReason: "Synthetic rank",
+        rank: { tier: 1, score },
+        resource: "Record review",
+        scoreAfter: null,
+      });
+      return { ...parsed, id };
+    };
+    const plantRow = row("PlantA", "plant", 20);
+    const taskRow = row("TaskB", "task", 30);
+    const page = (item: ReturnType<typeof row>): WorkLedgerOutput => ({
+      items: [item],
+      nextCursor: null,
+      observedAt: "2026-12-31T20:00:00.000Z",
+      partial: [],
+    });
+    const plantRanked = cached(
+      client,
+      "workQueue.ledger",
+      { query: "plant" },
+      [["plant"]],
+      {
+        data: { pages: [page(plantRow)], pageParams: [undefined] },
+        infinite: true,
+      },
+    );
+    const taskRanked = cached(
+      client,
+      "workQueue.ledger",
+      { query: "task" },
+      [["task"]],
+      {
+        data: { pages: [page(taskRow)], pageParams: [undefined] },
+        infinite: true,
+      },
+    );
+    const readPlantPage = vi.fn(async () => page(plantRow));
+    const readTaskPage = vi.fn(async () => page(taskRow));
+    const plantObs = new InfiniteQueryObserver(client, {
+      queryKey: plantRanked.queryKey,
+      staleTime: Infinity,
+      initialPageParam: undefined as string | undefined,
+      getNextPageParam: () => undefined,
+      queryFn: readPlantPage,
+    });
+    const taskObs = new InfiniteQueryObserver(client, {
+      queryKey: taskRanked.queryKey,
+      staleTime: Infinity,
+      initialPageParam: undefined as string | undefined,
+      getNextPageParam: () => undefined,
+      queryFn: readTaskPage,
+    });
+    const unsubPlant = plantObs.subscribe(() => undefined);
+    const unsubTask = taskObs.subscribe(() => undefined);
+
+    const scopedCalls: unknown[] = [];
+    const restore = overrideOperationDispatch(async (operation, input) => {
+      scopedCalls.push([operation, input]);
+      return {
+        ok: true,
+        data: {
+          items: [{ ...taskRow, name: "TaskB Updated" }],
+          nextCursor: null,
+          observedAt: "2026-12-31T20:00:00.000Z",
+          partial: [],
+        },
+      };
+    });
+    const stop = subscribeDatabaseChanges(client);
+    try {
+      Socket.current.greet(initial, {});
+      // Plant query gets whole-category ring (queued), while task query gets an ID-scoped ring.
+      Socket.current.ring({ plant: null, task: [taskRow.id] });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.dynamicImportSettled();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(readPlantPage).toHaveBeenCalledTimes(1);
+      expect(scopedCalls).toContainEqual([
+        "workQueue.ledger",
+        { id: taskRow.id, query: "task" },
+      ]);
+      const taskItems = client
+        .getQueryData<{ pages: WorkLedgerOutput[] }>(taskRanked.queryKey)
+        ?.pages.flatMap(({ items }) => items);
+      expect(taskItems?.[0]?.name).toBe("TaskB Updated");
+    } finally {
+      stop();
+      restore();
+      unsubPlant();
+      unsubTask();
+      client.clear();
+    }
+  });
 });

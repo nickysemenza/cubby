@@ -522,6 +522,10 @@ export function GmailAccessSettings({
   return <SelfGmailAccessSettings />;
 }
 
+function formatGoogleScopeStatus(gmail: boolean, calendar: boolean): string {
+  return `Read-only Gmail ${gmail ? "connected" : "access not granted"}. Google Calendar ${calendar ? "connected" : "access not granted"}.`;
+}
+
 function OtherMemberGmailAccessSettings({ target }: { target: MemberTarget }) {
   const details = useQuery({
     ...accountOps.memberSettings.queryOptions({ member: target.shortcode }),
@@ -541,7 +545,7 @@ function OtherMemberGmailAccessSettings({ target }: { target: MemberTarget }) {
     <Stack gap="xs">
       <p className="text-xs text-muted-foreground">
         {google
-          ? `Read-only Gmail ${google.gmail ? "connected" : "access not granted"}. Google Calendar ${google.calendar ? "connected" : "access not granted"}.`
+          ? formatGoogleScopeStatus(google.gmail, google.calendar)
           : `Google is not connected for ${target.name}.`}
       </p>
       {(!google || !google.gmail || !google.calendar) && (
@@ -575,7 +579,7 @@ function SelfGmailAccessSettings() {
     <Row align="start" justify="between" gap="md" className="max-md:flex-col">
       <p className="text-xs text-muted-foreground">
         {googleAccount
-          ? `Read-only Gmail ${gmail ? "connected" : "access not granted"}. Google Calendar ${calendar ? "connected" : "access not granted"}.`
+          ? formatGoogleScopeStatus(gmail, calendar)
           : "Connect Google for read-only Gmail order matching and Google Calendar sync."}
       </p>
       <div className="flex flex-wrap gap-2">

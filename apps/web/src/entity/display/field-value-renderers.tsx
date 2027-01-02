@@ -482,8 +482,12 @@ export function copyScalarField<TRecord extends object>(
       return null;
     case "list":
       return value.raw.join(", ");
-    case "timestamp":
-      return new Date(value.raw).toISOString();
+    case "timestamp": {
+      const date = new Date(value.raw);
+      return Number.isNaN(date.getTime())
+        ? String(value.raw)
+        : date.toISOString();
+    }
     case "json":
       return JSON.stringify(value.raw);
     default:

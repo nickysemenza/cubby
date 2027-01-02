@@ -36,15 +36,17 @@ struct TodayModelTests {
         await observe { Self.loadedTaskName(model.tasks.state) == "Water seedlings" }
         #expect(model.meals.isLoading)
         #expect(Self.loadedTaskName(model.tasks.state) == "Water seedlings")
-        if case .loaded(let briefing) = model.tasks.state {
-            let figures = ReportPresentation(briefing).blocks.flatMap {
-                block -> [ReportPresentation.Figure] in
-                if case .stats(_, let figures) = block { return figures }
-                return []
-            }
-            #expect(figures.first { $0.label == "Due this week" }?.value == 1)
-            #expect(figures.first { $0.label == "Later" }?.value == 2)
+        guard case .loaded(let briefing) = model.tasks.state else {
+            Issue.record("Expected a loaded tasks section")
+            return
         }
+        let figures = ReportPresentation(briefing).blocks.flatMap {
+            block -> [ReportPresentation.Figure] in
+            if case .stats(_, let figures) = block { return figures }
+            return []
+        }
+        #expect(figures.first { $0.label == "Due this week" }?.value == 1)
+        #expect(figures.first { $0.label == "Later" }?.value == 2)
         meals.open()
         await refresh.value
         if case .failed(let message) = model.events.state {

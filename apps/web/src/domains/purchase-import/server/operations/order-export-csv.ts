@@ -14,7 +14,7 @@ import { createAppError } from "~/server/errors/app-error";
 
 import { parsePrintedUsd } from "./printed-usd";
 
-const csvError = (message: string): never => {
+export const csvError = (message: string): never => {
   throw createAppError("CONSTRAINT_VIOLATION", message);
 };
 

@@ -474,7 +474,11 @@ export async function reportResearchDuplicate(
     const id = await resolveLiveShortcode(tx, input.record, kind);
     const candidate = await resolveLiveShortcode(tx, input.candidate, kind);
     if (!id || !candidate || id === candidate) throw refuse();
-    const operationId = `research-duplicate:${id}`;
+    const pairKey = researchDuplicateKey(
+      recordSubject(kind, id),
+      recordSubject(kind, candidate),
+    );
+    const operationId = `research-duplicate:${id}:${pairKey}`;
     const assignedAt = await verifyOptionalResearchRun(tx, actor, runId);
     const delegated = piPublicationCheck();
     if (actor.agentId?.startsWith("pi:") && !delegated) throw refuse();
@@ -492,7 +496,7 @@ export async function reportResearchDuplicate(
       input.checkedAt,
       assignedAt,
     );
-    const pairKey = await publishResearchPair(
+    const publishedPairKey = await publishResearchPair(
       tx,
       kind,
       id,
@@ -500,7 +504,7 @@ export async function reportResearchDuplicate(
       input.note,
       actor,
     );
-    if (!pairKey) return { offered: false };
+    if (!publishedPairKey) return { offered: false };
     if (runId)
       await insertOperation(
         getDb(tx),
@@ -508,7 +512,7 @@ export async function reportResearchDuplicate(
           runId,
           operationId,
           kind: "member_session_evidence",
-          inputFingerprint: pairKey,
+          inputFingerprint: publishedPairKey,
           state: "completed",
           result: {
             target: { entityKind: kind, entityId: id, state: "completed" },
@@ -656,12 +660,11 @@ async function publishResearchPair(
     const storedBefore = await queries
       .select()
       .from(dataExceptionRecord)
-      .where(
-        and(
-          eq(dataExceptionRecord.entityId, id),
-          inArray(dataExceptionRecord.check, pending),
-        ),
-      );
+      .where(eq(dataExceptionRecord.entityId, id));
+    const currentExceptions = storedBefore
+      .map(storedException)
+      .sort(compareExceptions);
+    const pendingSet = new Set<string>(pending);
     await queries
       .insert(dataExceptionRecord)
       .values(
@@ -682,21 +685,17 @@ async function publishResearchPair(
           updatedAt: sql`now() AT TIME ZONE 'UTC'`,
         },
       });
+    const nextExceptions = [
+      ...currentExceptions.filter((item) => !pendingSet.has(item.check)),
+      ...pending.map((check) => ({
+        check,
+        reason: researchDuplicateReason,
+        note,
+      })),
+    ].sort(compareExceptions);
     const changes = computeChanges(
-      {
-        dataExceptions: storedBefore
-          .map(storedException)
-          .sort(compareExceptions),
-      },
-      {
-        dataExceptions: pending
-          .map((check) => ({
-            check,
-            reason: researchDuplicateReason,
-            note,
-          }))
-          .sort(compareExceptions),
-      },
+      { dataExceptions: currentExceptions },
+      { dataExceptions: nextExceptions },
       ["dataExceptions"],
     );
     if (changes && actor)

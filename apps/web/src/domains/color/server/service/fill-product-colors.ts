@@ -51,7 +51,12 @@ function askingOnce(ports: ColorPorts): ColorPorts {
     ...ports,
     meaning: (db, question, actor) => {
       const key = JSON.stringify([question.brand, question.name]);
-      const answer = asked.get(key) ?? ports.meaning(db, question, actor);
+      const existing = asked.get(key);
+      if (existing) return existing;
+      const answer = ports.meaning(db, question, actor).catch((error) => {
+        if (asked.get(key) === answer) asked.delete(key);
+        throw error;
+      });
       asked.set(key, answer);
       return answer;
     },

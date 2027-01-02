@@ -93,12 +93,16 @@ function truncate(text: string): string {
     : text;
 }
 
-function hostFromUrl(url: string): string {
+export function parseUrlHost(url: string): string | null {
   try {
     return new URL(url).hostname.replace(/^www\./u, "");
   } catch {
-    return truncate(url);
+    return null;
   }
+}
+
+function hostFromUrl(url: string): string {
+  return parseUrlHost(url) ?? truncate(url);
 }
 
 const browserTool: ToolRenderer = {

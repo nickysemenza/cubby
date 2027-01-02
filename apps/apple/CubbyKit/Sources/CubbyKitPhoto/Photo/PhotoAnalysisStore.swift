@@ -227,13 +227,25 @@ public actor PhotoAnalysisStore {
         }
     }
 
+    private static let inClauseChunkSize = 900
+
+    private static func forEachIdentifierChunk(
+        _ localIdentifiers: [String],
+        _ body: (_ identifiers: [String], _ placeholders: String) throws -> Void
+    ) throws {
+        for start in stride(from: 0, to: localIdentifiers.count, by: inClauseChunkSize) {
+            let end = min(start + inClauseChunkSize, localIdentifiers.count)
+            let identifiers = Array(localIdentifiers[start..<end])
+            let placeholders = Array(repeating: "?", count: identifiers.count).joined(separator: ", ")
+            try body(identifiers, placeholders)
+        }
+    }
+
     public func deferredCloudHashes(for localIdentifiers: [String]) throws -> [String: Date?] {
         guard !localIdentifiers.isEmpty else { return [:] }
         return try database.read { db in
             var results: [String: Date?] = [:]
-            for start in stride(from: 0, to: localIdentifiers.count, by: 900) {
-                let ids = Array(localIdentifiers[start..<min(start + 900, localIdentifiers.count)])
-                let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ", ")
+            try Self.forEachIdentifierChunk(localIdentifiers) { ids, placeholders in
                 let rows = try Row.fetchCursor(
                     db,
                     sql:
@@ -585,9 +597,7 @@ public actor PhotoAnalysisStore {
         guard !localIdentifiers.isEmpty else { return [:] }
         return try database.read { db in
             var results: [String: PhotoHashRecord] = [:]
-            for start in stride(from: 0, to: localIdentifiers.count, by: 900) {
-                let identifiers = Array(localIdentifiers[start..<min(start + 900, localIdentifiers.count)])
-                let placeholders = Array(repeating: "?", count: identifiers.count).joined(separator: ", ")
+            try Self.forEachIdentifierChunk(localIdentifiers) { identifiers, placeholders in
                 let rows = try Row.fetchCursor(
                     db,
                     sql: """
@@ -623,10 +633,7 @@ public actor PhotoAnalysisStore {
         let select = Self.selectSQL(includeFullAnalysis: includeFullAnalysis)
         return try database.read { db in
             var results: [String: PhotoAssetSnapshot] = [:]
-            for start in stride(from: 0, to: localIdentifiers.count, by: 900) {
-                let end = min(start + 900, localIdentifiers.count)
-                let identifiers = Array(localIdentifiers[start..<end])
-                let placeholders = Array(repeating: "?", count: identifiers.count).joined(separator: ", ")
+            try Self.forEachIdentifierChunk(localIdentifiers) { identifiers, placeholders in
                 let rows = try StoredRecord.fetchAll(
                     db,
                     sql: select + " WHERE local_identifier IN (\(placeholders))",

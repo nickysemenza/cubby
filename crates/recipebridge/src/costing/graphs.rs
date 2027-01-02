@@ -13,7 +13,7 @@ use ingredient::unit::{
 
 use crate::food_mappings::{
     ProductPairs, WAveragePrice, WMeasuredPrice, WPriceGroup, WProductInput,
-    product_non_price_mapping_pairs,
+    product_non_price_mapping_pairs, valid_price_edge,
 };
 use crate::quantity::canonical_measure;
 
@@ -21,38 +21,24 @@ use crate::quantity::canonical_measure;
 /// dollar price. Rejects non-finite/non-positive amounts, blank units,
 /// money-to-money prices, and negative or non-finite prices ($0 is valid).
 pub(crate) fn valid_measured_price(mp: &WMeasuredPrice) -> Option<(Measure, f64)> {
-    if !mp.price.is_finite()
-        || mp.price < 0.0
-        || !mp.amount.value.is_finite()
-        || mp.amount.value <= 0.0
+    if mp.amount.unit.trim().is_empty()
         || mp
             .amount
             .upper_value
             .is_some_and(|upper| !upper.is_finite() || upper <= 0.0)
-        || mp.amount.unit.trim().is_empty()
     {
         return None;
     }
-    let amount = mp.amount.to_measure();
-    if amount.kind() == MeasureKind::Money {
-        return None;
-    }
-    let dollars = if mp.price == 0.0 { 0.0 } else { mp.price };
-    Some((amount, dollars))
+    valid_price_edge(mp.amount.to_measure(), mp.price)
 }
 
 /// Validate one average-price group and return its 1-unit measure and
 /// non-negative dollar rate.
 fn valid_average_price(ap: &WAveragePrice) -> Option<(Measure, f64)> {
-    if ap.count == 0 || !ap.price.is_finite() || ap.price < 0.0 || ap.unit.trim().is_empty() {
+    if ap.count == 0 || ap.unit.trim().is_empty() {
         return None;
     }
-    let amount = Measure::new(&ap.unit, 1.0);
-    if amount.kind() == MeasureKind::Money {
-        return None;
-    }
-    let dollars = if ap.price == 0.0 { 0.0 } else { ap.price };
-    Some((amount, dollars))
+    valid_price_edge(Measure::new(&ap.unit, 1.0), ap.price)
 }
 
 /// Valid average-price group edge specifications for one product.
@@ -191,10 +177,7 @@ pub(crate) fn is_nutrition(kind: &MeasureKind) -> bool {
 }
 
 fn as_each_measure(amount: &Measure) -> Measure {
-    match amount.upper_value() {
-        Some(upper) if upper > amount.value() => Measure::with_range("each", amount.value(), upper),
-        _ => Measure::new("each", amount.value()),
-    }
+    super::engine::measure_with_optional_upper("each", amount.value(), amount.upper_value())
 }
 
 fn prepend_container_step(
@@ -662,9 +645,7 @@ impl ProductGraphs {
             convert(&each, qualifier, graph, MeasureKind::Money)
                 .map(|resolved| prepend_container_step(amount, resolved))
         };
-        canonical_measure(amounts)
-            .and_then(convert_one)
-            .or_else(|| amounts.iter().find_map(convert_one))
+        resolve_with_fallback(amounts, convert_one)
     }
 
     fn resolve_price_edge(
@@ -757,10 +738,7 @@ impl ProductGraphs {
         if !lower.is_finite() || upper.is_some_and(|bound| !bound.is_finite()) {
             return None;
         }
-        let measure = match upper {
-            Some(bound) if bound > lower => Measure::with_range("dollar", lower, bound),
-            _ => Measure::new("dollar", lower),
-        };
+        let measure = super::engine::measure_with_optional_upper("dollar", lower, upper);
         // Sorted, because the last digit of a sum depends on its order.
         let exact_mean = |bound: fn((f64, f64)) -> f64| {
             let mut parts: Vec<f64> = chosen
@@ -845,29 +823,30 @@ impl ProductGraphs {
                 self.resolve_price_edge(index, edge_index, amounts, qualifier, bridge_container)
             })
         });
-        let scalar = price.filter(|price| price.is_finite()).and_then(|price| {
-            let each = self.priced_each(index, amounts, qualifier, bridge_container)?;
-            let value = each.measure.value() * price;
-            let cents = price * 100.0;
-            value.is_finite().then(|| {
-                let upper = each.measure.upper_value().map(|bound| bound * price);
-                let measure = match upper {
-                    Some(bound) if bound > value => Measure::with_range("dollar", value, bound),
-                    _ => Measure::new("dollar", value),
-                };
-                let mut steps = each.steps;
-                steps.push(ConversionStep {
-                    from_unit: Unit::Each,
-                    to_unit: Unit::Cent,
-                    factor: cents,
-                });
-                ResolvedConversion {
-                    measure,
-                    exact: (each.exact.0 * cents, each.exact.1 * cents),
-                    steps,
-                }
-            })
-        });
+        let scalar = price
+            .filter(|price| price.is_finite() && *price >= 0.0)
+            .map(|price| if price == 0.0 { 0.0 } else { price })
+            .and_then(|price| {
+                let each = self.priced_each(index, amounts, qualifier, bridge_container)?;
+                let value = each.measure.value() * price;
+                let cents = price * 100.0;
+                value.is_finite().then(|| {
+                    let upper = each.measure.upper_value().map(|bound| bound * price);
+                    let measure =
+                        super::engine::measure_with_optional_upper("dollar", value, upper);
+                    let mut steps = each.steps;
+                    steps.push(ConversionStep {
+                        from_unit: Unit::Each,
+                        to_unit: Unit::Cent,
+                        factor: cents,
+                    });
+                    ResolvedConversion {
+                        measure,
+                        exact: (each.exact.0 * cents, each.exact.1 * cents),
+                        steps,
+                    }
+                })
+            });
         let resolved = match (scalar, edge) {
             (Some(s), Some(e)) => {
                 if e.measure.value() < s.measure.value() {
@@ -924,24 +903,8 @@ impl ProductGraphs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{WAmount, WUnitMapping};
-
-    fn unit_mapping(a_val: f64, a_unit: &str, b_val: f64, b_unit: &str) -> WUnitMapping {
-        WUnitMapping {
-            a: WAmount {
-                value: a_val,
-                unit: a_unit.to_string(),
-                upper_value: None,
-            },
-            b: WAmount {
-                value: b_val,
-                unit: b_unit.to_string(),
-                upper_value: None,
-            },
-            source: None,
-            source_metadata: None,
-        }
-    }
+    use crate::WUnitMapping;
+    use crate::conversion::test_fixtures::mapping as unit_mapping;
 
     fn product(id: &str, mappings: Vec<WUnitMapping>, price: Option<f64>) -> WProductInput {
         WProductInput {
@@ -1169,5 +1132,107 @@ mod tests {
             .expect("explicit multipack can weight");
         assert_eq!(can_weight.value(), 355.0);
         assert_eq!(can_weight.unit().to_str(), "g");
+    }
+
+    #[test]
+    fn product_money_rejects_negative_scalar_price_and_keeps_valid_edge() {
+        let with_edge = product(
+            "PRD-NEG",
+            vec![
+                unit_mapping(1.0, "each", 500.0, "g"),
+                unit_mapping(1.0, "each", 6.5, "dollar"),
+            ],
+            Some(-10.0),
+        );
+        let graphs = ProductGraphs::new([&with_edge]);
+        let resolved = graphs
+            .product_money(0, with_edge.price, &[Measure::new("g", 500.0)], None, false)
+            .expect("positive stored price edge");
+        assert!((resolved.resolved.measure.value() - 6.5).abs() < 1e-6);
+
+        let neg_only = product(
+            "PRD-NEG-ONLY",
+            vec![unit_mapping(1.0, "each", 500.0, "g")],
+            Some(-1.0),
+        );
+        let neg_graphs = ProductGraphs::new([&neg_only]);
+        assert!(
+            neg_graphs
+                .product_money(0, neg_only.price, &[Measure::new("g", 500.0)], None, false)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn shared_price_validation_normalizes_negative_zero_and_rejects_invalid_edges() {
+        use crate::WAmount;
+        use crate::food_mappings::{WAveragePrice, WMeasuredPrice, stored_money_edge};
+
+        let free_measured = WMeasuredPrice {
+            amount: WAmount {
+                unit: "g".into(),
+                value: 100.0,
+                upper_value: None,
+            },
+            price: -0.0,
+        };
+        let (amt, dollars) = valid_measured_price(&free_measured).expect("free measured price");
+        assert_eq!(amt.unit().to_str(), "g");
+        assert_eq!(dollars.to_bits(), 0.0_f64.to_bits());
+
+        let blank_measured = WMeasuredPrice {
+            amount: WAmount {
+                unit: "   ".into(),
+                value: 100.0,
+                upper_value: None,
+            },
+            price: 2.0,
+        };
+        assert!(valid_measured_price(&blank_measured).is_none());
+
+        let money_measured = WMeasuredPrice {
+            amount: WAmount {
+                unit: "dollar".into(),
+                value: 1.0,
+                upper_value: None,
+            },
+            price: 2.0,
+        };
+        assert!(valid_measured_price(&money_measured).is_none());
+
+        let free_avg = WAveragePrice {
+            unit: "lb".into(),
+            price: -0.0,
+            count: 2,
+            estimated: false,
+        };
+        let (_, avg_dollars) = valid_average_price(&free_avg).expect("free average price");
+        assert_eq!(avg_dollars.to_bits(), 0.0_f64.to_bits());
+        assert!(
+            valid_average_price(&WAveragePrice {
+                count: 0,
+                ..free_avg.clone()
+            })
+            .is_none()
+        );
+        assert!(
+            valid_average_price(&WAveragePrice {
+                unit: "dollar".into(),
+                ..free_avg
+            })
+            .is_none()
+        );
+
+        let (stored_amt, stored_money) =
+            stored_money_edge((Measure::new("dollar", -0.0), Measure::new("each", 1.0)))
+                .expect("stored free money edge");
+        assert_eq!(stored_amt.unit().to_str(), "each");
+        assert_eq!(stored_money.value().to_bits(), 0.0_f64.to_bits());
+        assert!(
+            stored_money_edge((Measure::new("dollar", 1.0), Measure::new("dollar", 2.0))).is_none()
+        );
+        assert!(
+            stored_money_edge((Measure::new("each", 1.0), Measure::new("dollar", -1.0))).is_none()
+        );
     }
 }

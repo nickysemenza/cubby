@@ -1637,6 +1637,45 @@ describe("vendor repository — mergeVendors", () => {
         ctx.actor,
       ),
     ).rejects.toThrow(/System Generic \/ Unbranded Brand/);
+
+    // System Brand as keepId (survivor) is also blocked.
+    await expect(
+      mergeVendors(
+        ctx.db,
+        {
+          keepId: systemBrandCode,
+          mergeIds: [keep.output.id],
+        },
+        ctx.actor,
+      ),
+    ).rejects.toThrow(/System Generic \/ Unbranded Brand/);
+
+    // When both distinct-pair and system-brand blockers apply, distinct-pair
+    // remains the first blocker (matching previewVendorMerge.blockers[0]).
+    await decideVendorIdentity(
+      ctx.db,
+      [keep.output.id, systemBrandCode],
+      ctx.actor,
+      "distinct",
+    );
+    const combinedPreview = await previewVendorMerge(ctx.db, {
+      keepId: keep.output.id,
+      mergeIds: [systemBrandCode],
+    });
+    expect(combinedPreview.blockers).toEqual([
+      "These Vendors were marked distinct. A member must answer Same Vendor before merging.",
+      "System Generic / Unbranded Brand cannot be merged.",
+    ]);
+    await expect(
+      mergeVendors(
+        ctx.db,
+        {
+          keepId: keep.output.id,
+          mergeIds: [systemBrandCode],
+        },
+        ctx.actor,
+      ),
+    ).rejects.toThrow(/marked distinct/);
   });
 
   it("previews the committed fold and collapses the same bank transaction to one allocation", async () => {
@@ -1890,8 +1929,7 @@ describe("vendor repository — mergeVendors", () => {
 
   async function captureMerge(input: Parameters<typeof mergeVendors>[1]) {
     const queue = captureBackgroundQueue();
-    const fills = () =>
-      queue.messages.filter((m) => m.version === 4 && m.kind === "field_fill");
+    const fills = () => queue.messages.filter((m) => m.kind === "field_fill");
     try {
       await expect(
         withTransactionDatabase(ctx.db, async (tx) => {

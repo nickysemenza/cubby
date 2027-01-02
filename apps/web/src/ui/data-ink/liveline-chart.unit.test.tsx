@@ -302,4 +302,51 @@ describe("LivelineCard lifecycle and accessibility", () => {
     ).toBe("80 rec · paused");
     expect(hovered.at(-1)).toBeNull();
   });
+
+  it("clamps focusedIndex in static mode when displayed data shrinks", () => {
+    const view = render(
+      <LivelineCard
+        ariaLabel="Throughput"
+        data={[
+          { time: 100, value: 10 },
+          { time: 110, value: 20 },
+          { time: 120, value: 30 },
+          { time: 130, value: 40 },
+        ]}
+        value={40}
+        formatValue={(v) => `${v} ops`}
+        formatTime={(t) => `t=${t}`}
+      />,
+    );
+
+    const scrubber = view.getByRole("slider", {
+      name: "Throughput observations",
+    });
+    fireEvent.focus(scrubber);
+    fireEvent.keyDown(scrubber, { key: "End" });
+    expect(
+      view.container.querySelector('[data-slot="liveline-readout"]')
+        ?.textContent,
+    ).toBe("t=130: 40 ops");
+
+    // Shrink data and switch to static (paused) mode while focusedIndex was 3.
+    view.rerender(
+      <LivelineCard
+        ariaLabel="Throughput"
+        data={[
+          { time: 100, value: 10 },
+          { time: 110, value: 20 },
+        ]}
+        value={20}
+        paused
+        formatValue={(v) => `${v} ops`}
+        formatTime={(t) => `t=${t}`}
+      />,
+    );
+
+    expect(
+      view.container.querySelector('[data-slot="liveline-readout"]')
+        ?.textContent,
+    ).toBe("t=110: 20 ops");
+  });
 });

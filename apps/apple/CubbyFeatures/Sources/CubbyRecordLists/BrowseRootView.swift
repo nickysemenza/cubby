@@ -213,30 +213,31 @@ package struct BrowseRootView<HealthDestination: View>: View {
     }
 
     private func graphRow(_ destination: SidebarManifest.Destination) -> some View {
-        Button {
+        actionRow(destination, fallbackIcon: .graph, tint: .secondary, identifier: "records.graph") {
             model.navigator.openGraph()
-        } label: {
-            HStack(spacing: CubbyTokens.Space.md) {
-                Image(destination.icon ?? .graph)
-                    .foregroundStyle(.secondary)
-                    .cubbyIconSlot()
-                Text(destination.label)
-                Spacer(minLength: CubbyTokens.Space.sm)
-            }
-            .frame(minHeight: rowMinHeight)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("records.graph")
     }
 
     private func wardrobeRow(_ destination: SidebarManifest.Destination) -> some View {
-        Button {
+        actionRow(
+            destination, fallbackIcon: .apparel, tint: AppDomain.pantry.color,
+            identifier: "records.wardrobe"
+        ) {
             model.navigator.open(.wardrobe)
-        } label: {
+        }
+    }
+
+    private func actionRow(
+        _ destination: SidebarManifest.Destination,
+        fallbackIcon: CubbyIcon,
+        tint: Color,
+        identifier: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
             HStack(spacing: CubbyTokens.Space.md) {
-                Image(destination.icon ?? .apparel)
-                    .foregroundStyle(AppDomain.pantry.color)
+                Image(destination.icon ?? fallbackIcon)
+                    .foregroundStyle(tint)
                     .cubbyIconSlot()
                 Text(destination.label)
                 Spacer(minLength: CubbyTokens.Space.sm)
@@ -245,7 +246,7 @@ package struct BrowseRootView<HealthDestination: View>: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier("records.wardrobe")
+        .accessibilityIdentifier(identifier)
     }
 
     private func headerTitle(_ title: String, domain: AppDomain? = nil) -> some View {

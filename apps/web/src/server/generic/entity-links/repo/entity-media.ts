@@ -388,7 +388,7 @@ export async function setShipmentItemMemberships(
     }
     await recordChange(tx, {
       kind: "source",
-      categories: ["image", "relatedData"],
+      categories: ["shipment", "relatedData"],
     });
   });
   return { ok: true };

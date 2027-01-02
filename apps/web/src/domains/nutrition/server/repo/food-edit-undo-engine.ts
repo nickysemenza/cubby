@@ -190,11 +190,15 @@ async function loadFoodEditReceiptById(
   return rows[0] ? parseLoadedReceiptRow(rows[0]) : null;
 }
 
-async function loadLatestFoodEditReceipt(
+async function loadRecentFoodEditReceipts(
   db: Database | DrizzleTransaction,
   entityKind: FoodEditEntityKind,
   entityId: string,
-): Promise<LoadedFoodEditReceipt | null> {
+): Promise<{
+  latest: LoadedFoodEditReceipt | null;
+  extraIngredientIds: IngredientId[];
+}> {
+  const limit = entityKind === "recipe" ? 1 : 10;
   const { rows } = await unwrapDb(db).execute<LoadedReceiptQueryRow>(sql`
     SELECT ${RECEIPT_SELECT_FIELDS}
     FROM "WriteReceipt" r
@@ -205,35 +209,60 @@ async function loadLatestFoodEditReceipt(
       AND r."survivorId" = ${entityId}::uuid
       AND r."sealedAt" IS NOT NULL
     ORDER BY r.seq DESC
-    LIMIT 1
+    LIMIT ${limit}
   `);
-  return rows[0] ? parseLoadedReceiptRow(rows[0]) : null;
+  const parsedRows = rows.map(parseLoadedReceiptRow);
+  const latest = parsedRows[0] ?? null;
+  const extraIngredientIds =
+    entityKind === "recipe"
+      ? []
+      : uniq(
+          parsedRows.flatMap((parsed) =>
+            parsed ? extraIngredientsForReceipt(parsed) : [],
+          ),
+        );
+  return { latest, extraIngredientIds };
 }
 
-async function loadRecentFoodEditExtraIngredients(
-  db: Database | DrizzleTransaction,
-  entityKind: FoodEditEntityKind,
-  entityId: string,
-): Promise<IngredientId[]> {
-  if (entityKind === "recipe") return [];
-  const { rows } = await unwrapDb(db).execute<LoadedReceiptQueryRow>(sql`
-    SELECT ${RECEIPT_SELECT_FIELDS}
-    FROM "WriteReceipt" r
-    JOIN "WriteReceiptEntry" e
-      ON e."receiptId" = r.id AND e."tableName" = ${FOOD_EDIT_UNDO_TABLE}
-    WHERE r.section = ${FOOD_EDIT_UNDO_SECTION}
-      AND r."entityKind" = ${entityKind}
-      AND r."survivorId" = ${entityId}::uuid
-      AND r."sealedAt" IS NOT NULL
-    ORDER BY r.seq DESC
-    LIMIT 10
-  `);
-  const ids: IngredientId[] = [];
-  for (const row of rows) {
-    const parsed = parseLoadedReceiptRow(row);
-    if (parsed) ids.push(...extraIngredientsForReceipt(parsed));
-  }
-  return uniq(ids);
+async function buildRecalculationInput(
+  db: Database,
+  subject: {
+    entityKind: FoodEditEntityKind;
+    entityId: string;
+    shortcode: string;
+  },
+  extraIngredientIds: readonly IngredientId[],
+) {
+  const ingredientShortcodes = await resolveIngredientShortcodes(
+    db,
+    extraIngredientIds,
+  );
+  return {
+    ...subject,
+    extraIngredientIds: [...extraIngredientIds],
+    ingredientShortcodes,
+  };
+}
+
+async function loadFoodEditRecalculationContext(
+  db: Database,
+  subject: {
+    entityKind: FoodEditEntityKind;
+    entityId: string;
+    shortcode: string;
+  },
+) {
+  const { latest, extraIngredientIds } = await loadRecentFoodEditReceipts(
+    db,
+    subject.entityKind,
+    subject.entityId,
+  );
+  const recalcInput = await buildRecalculationInput(
+    db,
+    subject,
+    extraIngredientIds,
+  );
+  return { latest, recalcInput };
 }
 
 function buildRecalculationStatus(input: {
@@ -358,6 +387,12 @@ async function checkLaterReceiptsAndAudits(
           SELECT 1 FROM jsonb_object_keys(a.changes) k
           WHERE k = ANY(${textArrayParam(loaded.changedFields)})
         )`;
+  const auditCutoffSql = loaded.auditLogId
+    ? sql`COALESCE(
+        (SELECT own."createdAt" FROM "AuditLog" own WHERE own.id = ${loaded.auditLogId}::uuid),
+        (${loaded.createdAt.toISOString()}::timestamptz AT TIME ZONE 'UTC')
+      )`
+    : sql`(${loaded.createdAt.toISOString()}::timestamptz AT TIME ZONE 'UTC')`;
   const { rows: laterAudits } = await unwrapDb(db).execute<{
     id: string;
     createdAt: Date | string;
@@ -368,8 +403,9 @@ async function checkLaterReceiptsAndAudits(
     WHERE a."entityKind" = ${loaded.entityKind}
       AND a."entityId" = ${loaded.entityId}::uuid
       AND a.action = ${auditActionSchema.enum.update}
-      AND a."createdAt" > ${loaded.createdAt.toISOString()}::timestamp
-      AND (a.changes IS NULL OR NOT (a.changes ? ${FOOD_EDIT_UNDO_AUDIT_FIELD}))
+      AND a."createdAt" > ${auditCutoffSql}
+      ${loaded.auditLogId ? sql`AND a.id <> ${loaded.auditLogId}::uuid` : sql``}
+      AND NOT (a.changes ? ${FOOD_EDIT_UNDO_AUDIT_FIELD})
       AND ${overlapAuditSql}
       AND NOT EXISTS (
         SELECT 1 FROM "WriteReceipt" r
@@ -761,7 +797,7 @@ export async function inspectLatestFoodEditUndo(
   subject: DiaryHistorySubject,
 ): Promise<FoodEditUndoStatusOut> {
   const resolved = await resolveFoodSubject(db, subject);
-  const latest = await loadLatestFoodEditReceipt(
+  const { latest, extraIngredientIds } = await loadRecentFoodEditReceipts(
     db,
     resolved.entityKind,
     resolved.entityId,
@@ -769,20 +805,24 @@ export async function inspectLatestFoodEditUndo(
   if (!latest) {
     return { status: "none", subject };
   }
-  const extraIngredientIds = await loadRecentFoodEditExtraIngredients(
+  if (!latest.undoneAt) {
+    const conflicts = await collectUndoConflicts(db, latest, resolved);
+    if (conflicts.length > 0) {
+      return {
+        status: "blocked",
+        subject,
+        receiptId: latest.receiptId,
+        createdAt: latest.createdAt.toISOString(),
+        summary: latest.summary,
+        reason: summarizeConflictReason(conflicts),
+        conflicts,
+      };
+    }
+  }
+  const recalc = await inspectRecalculationState(
     db,
-    resolved.entityKind,
-    resolved.entityId,
+    await buildRecalculationInput(db, resolved, extraIngredientIds),
   );
-  const ingredientShortcodes = await resolveIngredientShortcodes(
-    db,
-    extraIngredientIds,
-  );
-  const recalc = await inspectRecalculationState(db, {
-    ...resolved,
-    extraIngredientIds,
-    ingredientShortcodes,
-  });
   if (latest.undoneAt) {
     return {
       status: "already_undone",
@@ -796,18 +836,6 @@ export async function inspectLatestFoodEditUndo(
         pendingMealRecipeCount: recalc.staleMealRecipeIds.length,
         afterUndo: true,
       }),
-    };
-  }
-  const conflicts = await collectUndoConflicts(db, latest, resolved);
-  if (conflicts.length > 0) {
-    return {
-      status: "blocked",
-      subject,
-      receiptId: latest.receiptId,
-      createdAt: latest.createdAt.toISOString(),
-      summary: latest.summary,
-      reason: summarizeConflictReason(conflicts),
-      conflicts,
     };
   }
   return {
@@ -958,6 +986,22 @@ async function applyEntityRestoreInTx(
   await recordChange(tx, { kind: "source", categories: ["recipe"] });
 }
 
+function deletedTargetRefusal(resolved: ResolvedSubject) {
+  const detail = `This ${resolved.entityKind} was deleted.`;
+  return {
+    kind: "refused" as const,
+    reason: detail,
+    conflicts: [
+      {
+        kind: "missing_target" as const,
+        entity: resolved.entityKind,
+        id: resolved.shortcode,
+        detail,
+      },
+    ],
+  };
+}
+
 export async function undoFoodEditReceipt(
   db: Database,
   input: UndoFoodEditInput,
@@ -976,18 +1020,7 @@ export async function undoFoodEditReceipt(
         { allowMissing: true },
       );
       if (!live) {
-        return {
-          kind: "refused" as const,
-          reason: "This product was deleted.",
-          conflicts: [
-            {
-              kind: "missing_target" as const,
-              entity: "product" as const,
-              id: resolved.shortcode,
-              detail: "This product was deleted.",
-            },
-          ],
-        };
+        return deletedTargetRefusal(resolved);
       }
     } else if (resolved.entityKind === "ingredient") {
       await acquireMoneyScope(tx, ["ingredient:derivation"]);
@@ -1002,18 +1035,7 @@ export async function undoFoodEditReceipt(
         )
         .for("update");
       if (!locked) {
-        return {
-          kind: "refused" as const,
-          reason: "This ingredient was deleted.",
-          conflicts: [
-            {
-              kind: "missing_target" as const,
-              entity: "ingredient" as const,
-              id: resolved.shortcode,
-              detail: "This ingredient was deleted.",
-            },
-          ],
-        };
+        return deletedTargetRefusal(resolved);
       }
     } else {
       await enterRemovalGate(tx);
@@ -1025,18 +1047,7 @@ export async function undoFoodEditReceipt(
         )
         .for("update");
       if (!locked) {
-        return {
-          kind: "refused" as const,
-          reason: "This recipe was deleted.",
-          conflicts: [
-            {
-              kind: "missing_target" as const,
-              entity: "recipe" as const,
-              id: resolved.shortcode,
-              detail: "This recipe was deleted.",
-            },
-          ],
-        };
+        return deletedTargetRefusal(resolved);
       }
     }
 
@@ -1181,7 +1192,7 @@ export async function undoFoodEditReceipt(
         alreadyUndone: true,
         summary: txOutcome.summary,
         recalculation: buildRecalculationStatus({
-          pendingRecipeCount: 1,
+          pendingRecipeCount: 0,
           pendingMealRecipeCount: 0,
           afterUndo: true,
           error: error instanceof Error ? error.message : String(error),
@@ -1220,29 +1231,11 @@ export async function retryFoodEditRecalculation(
   services: RecalculationServicePort,
 ): Promise<RetryFoodEditRecalculationOut> {
   const resolved = await resolveFoodSubject(db, subject);
-  const latest = await loadLatestFoodEditReceipt(
+  const { latest, recalcInput } = await loadFoodEditRecalculationContext(
     db,
-    resolved.entityKind,
-    resolved.entityId,
+    resolved,
   );
-  const extraIngredientIds = await loadRecentFoodEditExtraIngredients(
-    db,
-    resolved.entityKind,
-    resolved.entityId,
-  );
-  const ingredientShortcodes = await resolveIngredientShortcodes(
-    db,
-    extraIngredientIds,
-  );
-  const result = await runRecalculationForSubject(
-    db,
-    {
-      ...resolved,
-      extraIngredientIds,
-      ingredientShortcodes,
-    },
-    services,
-  );
+  const result = await runRecalculationForSubject(db, recalcInput, services);
   return {
     subject,
     recomputedRecipes: result.recomputedRecipes,
@@ -1281,23 +1274,12 @@ export async function foodEditUndoOperatorBlocks(
   const counts = rows[0];
   const total = Number(counts?.total ?? 0);
   if (total === 0) return [];
-  const latest = await loadLatestFoodEditReceipt(db, entityKind, entityId);
-  const extraIngredientIds = await loadRecentFoodEditExtraIngredients(
-    db,
-    entityKind,
-    entityId,
-  );
-  const ingredientShortcodes = await resolveIngredientShortcodes(
-    db,
-    extraIngredientIds,
-  );
-  const recalc = await inspectRecalculationState(db, {
+  const { latest, recalcInput } = await loadFoodEditRecalculationContext(db, {
     entityKind,
     entityId,
     shortcode,
-    extraIngredientIds,
-    ingredientShortcodes,
   });
+  const recalc = await inspectRecalculationState(db, recalcInput);
   const pendingTotal =
     recalc.staleRecipeIds.length + recalc.staleMealRecipeIds.length;
   return [

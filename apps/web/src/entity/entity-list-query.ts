@@ -105,6 +105,43 @@ export function entityListFor<E extends ListEntity>(
     ...input,
     pagination: { ...input.pagination, pageIndex: 0 },
   });
+  const buildInfiniteQueryOptions = <
+    TResult extends { meta: { hasNextPage: boolean; pageIndex: number } },
+  >(
+    input: EntityListParams<E>,
+    execute: (
+      parsed: ReturnType<typeof parseEntityListInput<E>>,
+      options: OperationCallOptions,
+    ) => Promise<TResult>,
+    initialRead?: Pick<OperationCallOptions, "batch" | "speculative">,
+  ) => {
+    const firstPage = firstPageOf(input);
+    const parsed = parseEntityListInput(entity, wireInputFor(firstPage));
+    const policy = operation.policy(parsed);
+    return infiniteQueryOptions({
+      queryKey: infiniteOperationQueryKey(queryKeyFor(parsed)),
+      queryFn: async ({ pageParam, signal, client, queryKey }) =>
+        execute(
+          parseEntityListInput(entity, {
+            ...parsed,
+            includeTotals: pageParam === 0 ? parsed.includeTotals : false,
+            pagination: { ...firstPage.pagination, pageIndex: pageParam },
+          }),
+          {
+            ...(pageParam === 0 ? initialRead : undefined),
+            signal,
+            ...(client.getQueryState(queryKey)?.isInvalidated
+              ? { skipEarlyRead: true }
+              : {}),
+          },
+        ),
+      initialPageParam: 0,
+      getNextPageParam: (lastPage) =>
+        lastPage.meta.hasNextPage ? lastPage.meta.pageIndex + 1 : undefined,
+      meta: policy.meta,
+      ...policy.freshness,
+    });
+  };
   return {
     entity,
     queryKey: (input: EntityListParams<E>) =>
@@ -163,71 +200,18 @@ export function entityListFor<E extends ListEntity>(
     browserInfiniteQueryOptions: (
       input: EntityListParams<E>,
       initialRead?: Pick<OperationCallOptions, "batch" | "speculative">,
-    ) => {
-      const firstPage = firstPageOf(input);
-      const parsed = parseEntityListInput(entity, wireInputFor(firstPage));
-      const policy = operation.policy(parsed);
-      return infiniteQueryOptions({
-        queryKey: infiniteOperationQueryKey(queryKeyFor(parsed)),
-        queryFn: async ({
-          pageParam,
-          signal,
-          client,
-          queryKey,
-        }): Promise<
-          | EntityListResultByEntity[E]
-          | EntitySelectedListResultByEntity[ListEntity]
-        > =>
-          (input.fields === undefined ? call : selectedCall)(
-            parseEntityListInput(entity, {
-              ...parsed,
-              includeTotals: pageParam === 0 ? parsed.includeTotals : false,
-              pagination: { ...firstPage.pagination, pageIndex: pageParam },
-            }),
-            {
-              ...(pageParam === 0 ? initialRead : undefined),
-              signal,
-              ...(client.getQueryState(queryKey)?.isInvalidated
-                ? { skipEarlyRead: true }
-                : {}),
-            },
-          ),
-        initialPageParam: 0,
-        getNextPageParam: (lastPage) =>
-          lastPage.meta.hasNextPage ? lastPage.meta.pageIndex + 1 : undefined,
-        meta: policy.meta,
-        ...policy.freshness,
-      });
-    },
+    ) =>
+      buildInfiniteQueryOptions<
+        | EntityListResultByEntity[E]
+        | EntitySelectedListResultByEntity[ListEntity]
+      >(
+        input,
+        (parsed, options) =>
+          (input.fields === undefined ? call : selectedCall)(parsed, options),
+        initialRead,
+      ),
     /** Query options shared by SSR loaders and the mounted infinite table. */
-    infiniteQueryOptions: (input: EntityListParams<E>) => {
-      const firstPage = firstPageOf(input);
-      const parsed = parseEntityListInput(entity, wireInputFor(firstPage));
-      const policy = operation.policy(parsed);
-      return infiniteQueryOptions({
-        queryKey: infiniteOperationQueryKey(queryKeyFor(parsed)),
-        queryFn: async ({ pageParam, signal, client, queryKey }) =>
-          call(
-            parseEntityListInput(entity, {
-              ...parsed,
-              includeTotals: pageParam === 0 ? parsed.includeTotals : false,
-              pagination: { ...firstPage.pagination, pageIndex: pageParam },
-            }),
-            {
-              signal,
-              ...(client.getQueryState(queryKey)?.isInvalidated
-                ? { skipEarlyRead: true }
-                : {}),
-            },
-          ),
-        initialPageParam: 0,
-        getNextPageParam: (lastPage) => {
-          const { pageIndex, hasNextPage } = lastPage.meta;
-          return hasNextPage ? pageIndex + 1 : undefined;
-        },
-        meta: policy.meta,
-        ...policy.freshness,
-      });
-    },
+    infiniteQueryOptions: (input: EntityListParams<E>) =>
+      buildInfiniteQueryOptions(input, call),
   };
 }

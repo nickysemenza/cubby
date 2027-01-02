@@ -187,7 +187,10 @@ struct PendingMessageIntakeStoreTests {
         do {
             try await store.enqueue(item("new", at: .now))
             Issue.record("Expected corrupt journal to reject enqueue")
-        } catch {}
+        } catch is DecodingError {
+        } catch {
+            Issue.record("Expected DecodingError for corrupt journal, got \(error)")
+        }
         #expect(try Data(contentsOf: url) == original)
     }
 

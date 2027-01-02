@@ -1,4 +1,4 @@
-import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
+import type { LedgerPartyShortcode, UserId } from "@cubby/schemas/identifiers";
 import type { OrderScope } from "@cubby/schemas/values/filter";
 
 import { calendarContract } from "~/domains/calendar/calendar.contract";
@@ -42,6 +42,16 @@ const ordersMember = async (
     ? ((await context.currentParty())?.shortcode ?? null)
     : null;
 
+const targetUserId = async (
+  context: Parameters<typeof resolveTargetMemberLogin>[0] & {
+    actorContext: { userId: UserId };
+  },
+  input?: { member?: LedgerPartyShortcode },
+): Promise<UserId> =>
+  input?.member
+    ? (await resolveTargetMemberLogin(context, input.member)).userId
+    : context.actorContext.userId;
+
 export const calendarHandlers = implementOperationDomain(calendarContract, {
   range: async (context, input) =>
     getCalendarRange(context.db, input, {
@@ -81,12 +91,10 @@ export const calendarHandlers = implementOperationDomain(calendarContract, {
   getFeed: async (context) => ({
     token: await (await calendarClient(context)).getToken(),
   }),
-  getCredential: async (context, input) => {
-    const userId = input?.member
-      ? (await resolveTargetMemberLogin(context, input.member)).userId
-      : context.actorContext.userId;
-    return (await calendarClient(context)).getCalendarCredential(userId);
-  },
+  getCredential: async (context, input) =>
+    (await calendarClient(context)).getCalendarCredential(
+      await targetUserId(context, input),
+    ),
   inspectFeed: async (context) => (await calendarClient(context)).inspect(),
   clearUncertainWrite: async (context, input) => {
     if (context.actorContext.runId)
@@ -105,17 +113,13 @@ export const calendarHandlers = implementOperationDomain(calendarContract, {
     listGoogleCalendars(context.db, context.actorContext.userId, {
       allowCrossMemberManage: isDirectMember(context.actorContext),
     }),
-  discoverGoogleCalendars: async (context, input) => {
-    const targetUserId = input?.member
-      ? (await resolveTargetMemberLogin(context, input.member)).userId
-      : context.actorContext.userId;
-    return discoverGoogleCalendars(
+  discoverGoogleCalendars: async (context, input) =>
+    discoverGoogleCalendars(
       context.db,
-      targetUserId,
+      await targetUserId(context, input),
       context.actorContext.userId,
       { allowCrossMemberManage: isDirectMember(context.actorContext) },
-    );
-  },
+    ),
   updateGoogleCalendar: (context, input) =>
     updateGoogleCalendar(context.db, context.actorContext.userId, input, {
       allowCrossMemberManage: isDirectMember(context.actorContext),
@@ -146,17 +150,14 @@ export const calendarHandlers = implementOperationDomain(calendarContract, {
   rotateFeed: async (context) => ({
     token: await (await calendarClient(context)).rotate(),
   }),
-  rotateCredential: async (context, input) => {
-    const userId = input?.member
-      ? (await resolveTargetMemberLogin(context, input.member)).userId
-      : context.actorContext.userId;
-    return (await calendarClient(context)).rotateCalendarCredential(userId);
-  },
+  rotateCredential: async (context, input) =>
+    (await calendarClient(context)).rotateCalendarCredential(
+      await targetUserId(context, input),
+    ),
   revokeCredential: async (context, input) => {
-    const userId = input?.member
-      ? (await resolveTargetMemberLogin(context, input.member)).userId
-      : context.actorContext.userId;
-    await (await calendarClient(context)).revokeCalendarCredential(userId);
+    await (
+      await calendarClient(context)
+    ).revokeCalendarCredential(await targetUserId(context, input));
     return { revoked: true };
   },
 });

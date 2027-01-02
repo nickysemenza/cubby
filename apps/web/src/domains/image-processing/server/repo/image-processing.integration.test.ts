@@ -409,7 +409,7 @@ describe("durable image representations", () => {
         },
       },
     });
-    expect(stale).toEqual({ adopted: false, orphanKey: null });
+    expect(stale).toEqual({ adopted: false });
     const result = {
       jobId: second.id,
       attemptId: second.attemptId,
@@ -436,7 +436,7 @@ describe("durable image representations", () => {
         result,
         verifiedDerivative: result.outcome,
       }),
-    ).toEqual({ adopted: false, orphanKey: null });
+    ).toEqual({ adopted: false });
     const representations = (
       await loadImageRepresentations(ctx.db, [row.shortcode])
     ).get(row.shortcode);
@@ -911,7 +911,7 @@ describe("durable image representations", () => {
           },
         },
       }),
-    ).toEqual({ adopted: false, orphanKey: null });
+    ).toEqual({ adopted: false });
     expect(
       (await loadImageRepresentations(ctx.db, [row.shortcode])).has(
         row.shortcode,

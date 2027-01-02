@@ -150,9 +150,9 @@ public enum ValueFormat {
         fileprivate var ffi: EstimateFigure {
             switch self {
             case .complete(let lower, let upper, let inferredZero):
-                .complete(lower: lower, upper: upper, inferredZero: UInt32(inferredZero))
+                .complete(lower: lower, upper: upper, inferredZero: UInt32(clamping: inferredZero))
             case .partial(let lower, let upper, let inferredZero):
-                .partial(lower: lower, upper: upper, inferredZero: UInt32(inferredZero))
+                .partial(lower: lower, upper: upper, inferredZero: UInt32(clamping: inferredZero))
             case .unavailable(let notApplicable): .unavailable(notApplicable: notApplicable)
             case .pending: .pending
             }

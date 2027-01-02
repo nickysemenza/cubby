@@ -30,7 +30,6 @@ import {
   USDA_FOOD_SUGGEST_FEATURE,
 } from "~/server/ai/policy/features";
 import {
-  type CatalogRow,
   featureFacts,
   fieldDecisionRows,
   rendered,
@@ -69,6 +68,18 @@ function fieldOptionLookup(
   return new Map(options.map((option) => [option.value, option]));
 }
 
+function optionVisualMeta(meta: {
+  glyph?: Option["glyph"];
+  color?: Option["color"];
+  role?: Option["role"];
+}) {
+  return {
+    ...(meta.glyph ? { glyph: meta.glyph } : {}),
+    ...(meta.color ? { color: meta.color } : {}),
+    ...(meta.role ? { role: meta.role } : {}),
+  };
+}
+
 function canonicalFieldOptions(
   entity: FieldModelEntity,
   field: string,
@@ -81,9 +92,7 @@ function canonicalFieldOptions(
       value,
       label: option?.label ?? value,
       description: option?.description ?? null,
-      ...(option?.glyph ? { glyph: option.glyph } : {}),
-      ...(option?.color ? { color: option.color } : {}),
-      ...(option?.role ? { role: option.role } : {}),
+      ...(option ? optionVisualMeta(option) : {}),
     };
   });
 }
@@ -93,7 +102,7 @@ function canonicalFieldOptions(
  * for the Decisions catalog. Kept here rather than in `fieldDecisionRows()` so
  * visual icon edits never alter `refresh-manifest.ts` policy fingerprints.
  */
-function withCatalogIcons(row: CatalogRow): CatalogRow {
+function withCatalogIcons(row: DecisionCatalogRow): DecisionCatalogRow {
   const entity = row.entity;
   if (!entity) return row;
   const basis = row.basis.map((item) => {
@@ -109,14 +118,7 @@ function withCatalogIcons(row: CatalogRow): CatalogRow {
     basis,
     options: row.options.map((option) => {
       const meta = declared.get(option.value);
-      return meta
-        ? {
-            ...option,
-            ...(meta.glyph ? { glyph: meta.glyph } : {}),
-            ...(meta.color ? { color: meta.color } : {}),
-            ...(meta.role ? { role: meta.role } : {}),
-          }
-        : option;
+      return meta ? { ...option, ...optionVisualMeta(meta) } : option;
     }),
   };
 }
@@ -127,8 +129,8 @@ function featureRow(
   description: string,
   feature: AiDecisionFeature,
   prompt: DecisionChoicePrompt,
-  extra: Partial<Pick<CatalogRow, "options" | "roster">> = {},
-): CatalogRow {
+  extra: Partial<Pick<DecisionCatalogRow, "options" | "roster">> = {},
+): DecisionCatalogRow {
   return {
     key,
     entity: null,
@@ -154,7 +156,7 @@ const syntheticLine = extractedPurchaseLine.parse({
   sku: "DRILL-20",
 });
 
-function featureRows(): CatalogRow[] {
+function featureRows(): DecisionCatalogRow[] {
   const triage = MAILBOX_TRIAGE_FEATURE.prompt(
     JSON.stringify({
       headers: { subject: "Example order confirmation" },
@@ -333,6 +335,6 @@ function featureRows(): CatalogRow[] {
 }
 
 /** The catalog: pure, so its coverage is unit-tested. */
-export function decisionCatalogRows(): CatalogRow[] {
+export function decisionCatalogRows(): DecisionCatalogRow[] {
   return [...fieldDecisionRows().map(withCatalogIcons), ...featureRows()];
 }

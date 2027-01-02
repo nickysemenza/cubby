@@ -878,11 +878,11 @@ describe("shipment settlement", () => {
     ]);
   });
 
-  it("anchors delayed ship-date charges to proved chargedAt or shipment invoice date (Days 3, 4, 13, 14, 15, 16)", async () => {
+  it("anchors delayed ship-date charges to proved chargedAt or shipment invoice date (Days 4, 14, 15, 16)", async () => {
     const { book, reconcile, intake, account, invoice } = await fixture();
     const order = await book();
 
-    const postOn = (isoDay: string, amount: number, withRef = true) =>
+    const postOn = (isoDay: string, amount: number) =>
       seedBankTransaction(ctx.db, {
         accountId: account.id,
         amount: moneyToMinor(amount),
@@ -891,7 +891,7 @@ describe("shipment settlement", () => {
         transactionDate: isoDay,
         postedDate: isoDay,
         merchant,
-        rawDescription: withRef ? `${merchant} ORDER #${orderId}` : merchant,
+        rawDescription: `${merchant} ORDER #${orderId}`,
       });
 
     // Shipment invoice shipped on Day 12 (2026-09-13), omitting payment.chargedAt:

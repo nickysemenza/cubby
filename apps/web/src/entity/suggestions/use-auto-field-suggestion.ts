@@ -20,6 +20,8 @@ import type { ComboboxItem } from "~/ui/forms/combobox-types";
 import { basisValueOf } from "./field-suggestion";
 import {
   type FieldSuggestionContextValue,
+  resetAppliedFinanceField,
+  sameFinanceEditor,
   useFieldSuggestionContext,
 } from "./field-suggestion-provider";
 
@@ -68,9 +70,13 @@ export const GUESS_GROUP = { id: "guess", label: "Cubby's guess", order: -1 };
  * what keeps a confident winner from dragging three noise rows with it. */
 const MIN_SEED_PROBABILITY = 0.05;
 
+/** Format a model confidence/probability as a rounded integer percentage chip. */
+export const formatConfidencePercent = (value: number): string =>
+  `${Math.round(value * 100)}%`;
+
 /** The decision model's confidence as the row's trailing chip. */
 const suggestedConfidence = (probability: number | null) =>
-  probability == null ? [] : [{ text: `${Math.round(probability * 100)}%` }];
+  probability == null ? [] : [{ text: formatConfidencePercent(probability) }];
 
 /** What a suggestion writes into a form field: a raw id for `valueKind:"id"`,
  * a full picker item for `"item"`. */
@@ -163,18 +169,6 @@ function financeProposalBelongsToEditor(
   );
 }
 
-function sameFinanceEditor(
-  current: FieldSuggestionContextValue | null,
-  expected: FieldSuggestionContextValue,
-) {
-  return (
-    current?.entityId === expected.entityId &&
-    current?.entity === expected.entity &&
-    current?.mode === expected.mode &&
-    current?.editorScope === expected.editorScope
-  );
-}
-
 /**
  * Per-field half of the auto-suggest system. Reads the mounted
  * `FieldSuggestionProvider`'s answer for `field` (a manifest target key, e.g.
@@ -216,8 +210,7 @@ export function useAutoFieldSuggestion<TFieldValues extends FieldValues>({
   // without options never touches `dirtyFields`, so the silent auto-fill
   // below cannot itself trigger this subscription; the visible value change
   // it causes reaches this component through the caller's own Controller
-  // instead (every primitive in step 3 renders its suggest slot inside that
-  // Controller's `render` prop).
+  // instead.
   const formState = useFormState({ control: form.control, name });
   const state = form.getFieldState(name, formState);
   const isDirty = state.isDirty || state.isTouched;
@@ -273,8 +266,8 @@ export function useAutoFieldSuggestion<TFieldValues extends FieldValues>({
     );
     const modeField = explicitModeField(context.entity, field);
     if (modeField) {
-      // SAFETY: explicitModeField returns only generated Task mode paths, and
-      // both accept the literal `explicit` in the mounted Task form.
+      // SAFETY: explicitModeField returns only the generated Task mode path
+      // `projectMode`, which accepts the literal `explicit` in the mounted Task form.
       form.setValue(
         modeField as Path<TFieldValues>,
         "explicit" as PathValue<TFieldValues, Path<TFieldValues>>,
@@ -358,13 +351,13 @@ export function useAutoFieldSuggestion<TFieldValues extends FieldValues>({
         !sameFinanceEditor(activeContext.current, context)
       )
         return;
-      const latestValue = form.getValues(name);
-      const changedDuringApply =
-        basisValueOf(latestValue) !== basisValueOf(current);
       // SAFETY: the caller-declared valueKind is the same field/value contract
       // as local suggestion application; the server confirms the category ID.
-      form.resetField(name, {
-        defaultValue: suggestionValueFor(
+      resetAppliedFinanceField({
+        form,
+        name,
+        previousDraft: current,
+        savedDefaultValue: suggestionValueFor(
           {
             ...suggestion,
             value:
@@ -373,15 +366,8 @@ export function useAutoFieldSuggestion<TFieldValues extends FieldValues>({
           },
           valueKind,
         ) as PathValue<TFieldValues, Path<TFieldValues>>,
+        clearAutoFilled: () => context.clearAutoFilled(field),
       });
-      if (changedDuringApply) {
-        // Keep the newer draft against the category actually saved by the RPC.
-        form.setValue(name, latestValue, {
-          shouldDirty: true,
-          shouldTouch: true,
-        });
-      }
-      context.clearAutoFilled(field);
       return;
     }
     // SAFETY: see the auto-fill effect above — same caller-declared
@@ -396,8 +382,8 @@ export function useAutoFieldSuggestion<TFieldValues extends FieldValues>({
     );
     const modeField = explicitModeField(context?.entity, field);
     if (modeField) {
-      // SAFETY: the only two modeField literals name Task form fields whose
-      // generated input contract accepts the literal "explicit".
+      // SAFETY: the only modeField literal names the Task `projectMode` field
+      // whose generated input contract accepts the literal "explicit".
       form.setValue(
         modeField as Path<TFieldValues>,
         "explicit" as PathValue<TFieldValues, Path<TFieldValues>>,

@@ -198,7 +198,7 @@ const withMoneyLockTransaction = <T>(
   });
 
 type DecisionRecord = {
-  channel: "identity" | "assignment" | "veto" | "rejection";
+  channel: "identity" | "assignment";
   kind: typeof decision.$inferInsert.kind;
   subject: string;
   field?: string | null;
@@ -219,8 +219,6 @@ async function recordDecisions(
     .insert(decision)
     .values(
       decisions.map((entry) => {
-        if (entry.channel !== "identity" && entry.channel !== "assignment")
-          throw new Error(`Vendor merge records no ${entry.channel} decision`);
         if (!entry.field)
           throw new Error(`A ${entry.channel} decision names its field`);
         const [subject, other] =
@@ -1883,33 +1881,14 @@ export const mergeVendors = async (
               // concurrent Shipment writes referencing those Vendors.
               await lockShipmentWrites(tx);
               const targets = [keepId, ...losers];
-              const distinct = await readDistinctVendorPairs(tx);
-              if (
-                targets.some((left, index) =>
-                  targets
-                    .slice(index + 1)
-                    .some((right) =>
-                      distinct.has(vendorPair(left, right).join("|")),
-                    ),
-                )
-              )
-                throw createAppError(
-                  "CONSTRAINT_VIOLATION",
-                  DISTINCT_VENDOR_MERGE_BLOCKER,
-                );
               await lockVendorSenderSet(tx, targets);
               await lockAndValidateForDelete(tx, vendor, targets, "Vendor");
-              const designated = await tx
-                .select({ id: vendor.id })
-                .from(vendor)
-                .where(
-                  and(inArray(vendor.id, targets), isNotNull(vendor.systemKey)),
-                );
-              if (designated.length)
-                throw createAppError(
-                  "CONSTRAINT_VIOLATION",
-                  SYSTEM_BRAND_MERGE_BLOCKER,
-                );
+              const [identityBlocker] = await readVendorMergeIdentityBlockers(
+                tx,
+                targets,
+              );
+              if (identityBlocker)
+                throw createAppError("CONSTRAINT_VIOLATION", identityBlocker);
 
               // The fold plan replaces notes; lock their rows before taking that snapshot.
               await tx

@@ -134,8 +134,7 @@ export const catalogTable = pgTable(
     position: integer("position").notNull().default(0),
     /** The last backfill Run that wrote this table and was not undone. */
     runId: uuid("runId").$type<RunId>(),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
+    ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
     namedFk(table.categoryId, productCategory.id).onDelete("cascade"),
@@ -172,8 +171,7 @@ export const productCatalogEntry = pgTable(
     catalogAnswerHash: text("catalogAnswerHash"),
     /** The last catalog backfill Run that changed its table/cells and was not undone. */
     catalogRunId: uuid("catalogRunId").$type<RunId>(),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
+    ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
     namedFk(table.productId, product.id).onDelete("cascade"),

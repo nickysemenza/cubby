@@ -146,7 +146,7 @@ describe("purchaseScaffold.where", () => {
     expect(predicate).toBeDefined();
     const query = dialect.sqlToQuery(predicate!);
     expect(query.sql).toMatch(
-      /CASE WHEN prs\."expenseCount" > prs\."unpricedExpenseCount" THEN .* END/s,
+      /CASE WHEN prs\."expenseCount" > prs\."unpricedExpenseCount" AND .* THEN .* END/s,
     );
     expect(query.sql).toMatch(/CASE WHEN .* > .* THEN .* END.*>= \$\d+/s);
     expect(query.params).toContain(100);

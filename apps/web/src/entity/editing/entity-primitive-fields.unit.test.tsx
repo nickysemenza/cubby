@@ -343,8 +343,7 @@ describe("EntityPrimitiveFields", () => {
 
 /**
  * Reactive to the *live form*, not the record (`presentation.edit.hiddenWhen`
- * on `16-expense.entity.ts`, mirroring the old hand-rolled `ExpenseCaptureFields`'
- * `hasProduct` toggle — see `editor-presentations.tsx`).
+ * on `16-expense.entity.ts`).
  */
 type ExpenseCaptureTestValues = {
   name: string;

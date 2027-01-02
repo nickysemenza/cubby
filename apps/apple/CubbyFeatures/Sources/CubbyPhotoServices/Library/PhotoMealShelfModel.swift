@@ -244,8 +244,7 @@ package final class PhotoMealShelfModel {
         {
             return shownAssessments[month]
         }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .current
+        let calendar = PhotoMealPlanner.calendar(in: .current)
         return calendar.dateInterval(of: .month, for: date).flatMap { shownAssessments[$0.start] }
     }
 
@@ -481,13 +480,21 @@ package final class PhotoMealShelfModel {
         return detail
     }
 
+    static func strongStoredImageID(
+        for photoID: String, in membership: PhotoMatchMembership?
+    ) -> ImageCode? {
+        membership?.candidates[photoID]?.first(where: {
+            $0.confidence == .strong && !$0.id.rawValue.hasPrefix("draft:")
+        })?.id
+    }
+
     private func linkedInputs(
         _ context: MealPhotoShelfContextOutput, days: Range<String>, month: Date
     ) -> [RestaurantInput] {
         let membership = matches?.membershipSnapshot
         let items = library?.months.first(where: { $0.id == month })?.items ?? []
         let associated = items.compactMap { item in
-            membership?.candidates[item.id]?.first(where: { $0.confidence == .strong }).map { ($0.id, item) }
+            Self.strongStoredImageID(for: item.id, in: membership).map { ($0, item) }
         }
         let photosByImage = Dictionary(grouping: associated, by: \.0)
         return context.linkedMealsNeedingInfo.compactMap { meal in
@@ -579,8 +586,7 @@ package final class PhotoMealShelfModel {
     nonisolated private static func mealContext(
         for month: Date, sections: [PhotoMonthSectionSnapshot]
     ) async -> [PhotoGridAssetItem] {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .current
+        let calendar = PhotoMealPlanner.calendar(in: .current)
         guard let interval = calendar.dateInterval(of: .month, for: month) else { return [] }
         // A single local meal can straddle the grid's month boundary, even across time zones.
         let edge: TimeInterval = 48 * 60 * 60
@@ -592,8 +598,7 @@ package final class PhotoMealShelfModel {
     nonisolated private static func items(
         in window: ClosedRange<Date>, from sections: [PhotoMonthSectionSnapshot]
     ) async -> [PhotoGridAssetItem] {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .current
+        let calendar = PhotoMealPlanner.calendar(in: .current)
         guard let first = calendar.dateInterval(of: .month, for: window.lowerBound),
             let last = calendar.dateInterval(of: .month, for: window.upperBound)
         else { return [] }

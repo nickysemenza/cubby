@@ -88,7 +88,7 @@ export async function acceptFinancialTransferPair(
       );
     if (outflow.accountId === inflow.accountId)
       return refuse(
-        `Both legs are both on account ${outflow.accountShortcode}; a pair spans distinct accounts.`,
+        `Both legs are on account ${outflow.accountShortcode}; a pair spans distinct accounts.`,
       );
     for (const leg of [outflow, inflow]) {
       const problem = transferEvidenceLegProblem(leg);

@@ -3882,11 +3882,9 @@ describe("Health R2 archive, dual-source reads & v2 HealthDay rollups", () => {
     // without stalling Apple sync (bounded concurrent streaming probes).
     const multiMonthCount = 18;
     const multiMonthMem = createMemoryR2Bucket();
-    const {
-      phone: replayPhone,
-      owner: replayOwner,
-      generation: replayGen,
-    } = await setupMember([STEPS]);
+    const { phone: replayPhone, generation: replayGen } = await setupMember([
+      STEPS,
+    ]);
     const replayUuids: string[] = [];
     for (let idx = 0; idx < multiMonthCount; idx++) {
       const year = 2023 + Math.floor(idx / 12);
@@ -3961,7 +3959,6 @@ describe("Health R2 archive, dual-source reads & v2 HealthDay rollups", () => {
     expect(replayStatus.coverage.find((c) => c.type === STEPS)?.count).toBe(
       multiMonthCount,
     );
-    expect(replayOwner.id).toBeTruthy();
   });
 
   it("keeps batch-level Bloom FP <= 5 across 100 disjoint 10,000-record segments probed with 2,000 brand-new UUIDs (32 bits/sample, k = 22)", async () => {

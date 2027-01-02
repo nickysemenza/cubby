@@ -21,11 +21,15 @@ import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Stack } from "~/ui/surfaces/stack";
 
-const labelValue = (nutrition: ProductLabelNutrition, key: NutrientKey) => {
+const formatLabelValue = (
+  nutrition: ProductLabelNutrition,
+  key: NutrientKey,
+) => {
+  const unit = TIER1_NUTRIENTS[key].unit.toLowerCase();
   const measured = nutrition.nutrients[key];
-  if (measured !== undefined) return measured;
+  if (measured !== undefined) return `${measured} ${unit}`;
   return nutrition.inferredZeroNutrients?.includes(key)
-    ? "0 (inferred)"
+    ? `0 ${unit} (inferred)`
     : "Unknown";
 };
 
@@ -80,14 +84,23 @@ export function LabelNutritionReview({
               Review the printed values against the source photo. Saving
               replaces the package label nutrition on this Product.
             </Description>
-            <a href={original ?? undefined} target="_blank" rel="noreferrer">
+            {original ? (
+              <a href={original} target="_blank" rel="noreferrer">
+                <Image
+                  src={original}
+                  alt="Source nutrition panel"
+                  displayWidth={240}
+                  className="max-h-64 w-60 max-w-full object-contain"
+                />
+              </a>
+            ) : (
               <Image
-                src={original ?? undefined}
+                src={undefined}
                 alt="Source nutrition panel"
                 displayWidth={240}
                 className="max-h-64 w-60 max-w-full object-contain"
               />
-            </a>
+            )}
             <Description>
               <ShortcodeProse>{proposal.source ?? ""}</ShortcodeProse>
             </Description>
@@ -110,13 +123,12 @@ export function LabelNutritionReview({
                       "Nutrient",
                       (key) => TIER1_NUTRIENTS[key].displayName,
                     ),
-                    col.text("Current", (key) => labelValue(current, key)),
-                    col.text("Detected", (key) => {
-                      const value = labelValue(proposal, key);
-                      return value === "Unknown"
-                        ? value
-                        : `${value} ${TIER1_NUTRIENTS[key].unit.toLowerCase()}`;
-                    }),
+                    col.text("Current", (key) =>
+                      formatLabelValue(current, key),
+                    ),
+                    col.text("Detected", (key) =>
+                      formatLabelValue(proposal, key),
+                    ),
                   ]}
                 />
               </Disclosure>

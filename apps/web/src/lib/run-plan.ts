@@ -41,8 +41,14 @@ type PlanStep = Pick<
 
 type PlanTableRow = Extract<ReportBlock, { kind: "table" }>["rows"][number];
 
-function stepState(step: PlanStep | undefined) {
-  if (step && runStepMeta.safeParse(step.meta).data?.retired)
+type ParsedStepMeta = ReturnType<typeof runStepMeta.safeParse>["data"];
+
+function parseStepMeta(step: PlanStep | undefined): ParsedStepMeta {
+  return step ? runStepMeta.safeParse(step.meta).data : undefined;
+}
+
+function stepState(step: PlanStep | undefined, meta: ParsedStepMeta) {
+  if (step && meta?.retired)
     return {
       label: "Retired",
       state: "not_reached",
@@ -67,7 +73,11 @@ function stepState(step: PlanStep | undefined) {
 
 const atMs = (at: Date | string) =>
   at instanceof Date ? at.getTime() : Date.parse(at);
-function stepTiming(step: PlanStep | undefined, now: Date) {
+function stepTiming(
+  step: PlanStep | undefined,
+  meta: ParsedStepMeta,
+  now: Date,
+) {
   const start = step?.startedAt ? atMs(step.startedAt) : null;
   const end = step?.endedAt
     ? atMs(step.endedAt)
@@ -85,7 +95,7 @@ function stepTiming(step: PlanStep | undefined, now: Date) {
     return [elapsed, "Not estimated"];
   if (step.state === "done" || step.state === "failed") return [elapsed, "—"];
   if (step.state !== "running") return [elapsed, "Waiting"];
-  const sample = runStepMeta.safeParse(step.meta).data?.work?.current;
+  const sample = meta?.work?.current;
   if (!sample) return [elapsed, "Collecting observations"];
   const live = readRunWorkPhase(sample, "running", now);
   if (live.estimateState !== "current" || live.state !== "running")
@@ -163,10 +173,10 @@ export function runPlanBlocks(
   const plan = selectDeclaredRunSteps(run.purpose, families);
   const selected = new Set(plan.map((step) => step.key));
   const historical = run.steps.filter((step) => !selected.has(step.key));
-  const resultText = (step: PlanStep | undefined) => {
+  const resultText = (step: PlanStep | undefined, meta: ParsedStepMeta) => {
     if (!step || (step.state === "queued" && step.pages === 0))
       return "No results yet";
-    const tallies = runStepMeta.safeParse(step.meta).data?.tallies;
+    const tallies = meta?.tallies;
     const outcomes = Object.entries(tallies ?? {}).map(
       ([key, value]) => `${formatCount(value)} ${key.replaceAll("_", " ")}`,
     );
@@ -197,11 +207,12 @@ export function runPlanBlocks(
       ],
       rows: plan.map((declaration, index): PlanTableRow => {
         const stored = run.steps.find((step) => step.key === declaration.key);
+        const meta = parseStepMeta(stored);
         const family = families?.find(
           (entry) => entry.family === declaration.family,
         );
-        const frozen = runStepMeta.safeParse(stored?.meta).data?.input;
-        const state = stepState(stored);
+        const frozen = meta?.input;
+        const state = stepState(stored, meta);
         return {
           id: declaration.key,
           presentation: {
@@ -218,8 +229,8 @@ export function runPlanBlocks(
                 ? `${declaration.input.mode === "estimate" ? "About " : ""}${formatCount(frozen?.total ?? stored.found)} ${declaration.unit}`
                 : "Counted when step starts",
             state.label,
-            `${resultText(stored)}${declaration.results ? ` · ${declaration.results.family.replaceAll("_", " ")} Suggestions` : ""}`,
-            ...stepTiming(stored, now),
+            `${resultText(stored, meta)}${declaration.results ? ` · ${declaration.results.family.replaceAll("_", " ")} Suggestions` : ""}`,
+            ...stepTiming(stored, meta, now),
           ],
         };
       }),
@@ -236,14 +247,15 @@ export function runPlanBlocks(
             title: "Historical steps",
             columns: ["Step", "State", "Results", "Elapsed (wall)", "Step ETA"],
             rows: historical.map((step): PlanTableRow => {
-              const state = stepState(step);
+              const meta = parseStepMeta(step);
+              const state = stepState(step, meta);
               return {
                 id: step.key,
                 cells: [
                   step.label,
                   state.label,
-                  resultText(step),
-                  ...stepTiming(step, now),
+                  resultText(step, meta),
+                  ...stepTiming(step, meta, now),
                 ],
                 presentation: {
                   "1": { kind: "status", state: state.state },

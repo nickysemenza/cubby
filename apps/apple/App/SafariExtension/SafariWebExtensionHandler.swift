@@ -108,15 +108,18 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         let isLoopback = host == "localhost" || host == "127.0.0.1" || host == "::1"
         guard scheme == "https" || (scheme == "http" && isLoopback) else { return nil }
 
+        let normalizedOrigin = originRaw.hasSuffix("/") ? String(originRaw.dropLast()) : originRaw
         guard isValidCapturePath(pathRaw) else { return nil }
         guard
-            let url = URL(string: "\(originRaw)/api/capture/\(pathRaw)"),
+            let url = URL(string: "\(normalizedOrigin)/api/capture/\(pathRaw)"),
             url.scheme?.lowercased() == scheme,
             url.host()?.lowercased() == host,
             url.port == originURL.port,
             url.query == nil,
             url.fragment == nil,
-            url.standardized.path.hasPrefix("/api/capture/")
+            url.standardized.path.hasPrefix("/api/capture/"),
+            !url.standardized.pathComponents.contains("."),
+            !url.standardized.pathComponents.contains("..")
         else { return nil }
 
         guard let hostKey = hostKey(of: originURL) else { return nil }
@@ -143,8 +146,15 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
     }
 
     private static func isValidCapturePath(_ path: String) -> Bool {
-        path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy { segment in
-            segment != "." && segment != ".." && segment.wholeMatch(of: /[A-Za-z0-9._~%\-]+/) != nil
+        let segments = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard !segments.isEmpty else { return false }
+        return segments.allSatisfy { segment in
+            guard segment.wholeMatch(of: /(?:[A-Za-z0-9._~\-]|%[0-9A-Fa-f]{2})+/) != nil,
+                let decoded = String(segment).removingPercentEncoding
+            else { return false }
+            return !decoded.isEmpty && decoded != "." && decoded != ".."
+                && !decoded.contains("/") && !decoded.contains("\\")
+                && !decoded.contains("%") && !decoded.contains("\0")
         }
     }
 

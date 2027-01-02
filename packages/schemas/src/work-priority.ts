@@ -11,7 +11,7 @@ import { nonEmptyTuple } from "./identifiers";
  */
 
 const workOutcomeId = anyShortcodeSchema(nonEmptyTuple([...shortcodeEntities]));
-const workOutcomeCheck = z
+export const workOutcomeCheck = z
   .string()
   .regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/u);
 

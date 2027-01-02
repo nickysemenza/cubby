@@ -3,6 +3,7 @@ import {
   detailBreadcrumbSchema,
   type DetailBreadcrumb as DetailBreadcrumbProjection,
 } from "@cubby/schemas/entity-detail-summary";
+import type { WayfindingDomain } from "@cubby/schemas/entity-summary";
 import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -36,7 +37,6 @@ import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import {
   domainForEntity,
   domainWayfinding,
-  type WayfindingDomain,
 } from "~/ui/surfaces/domain-wayfinding";
 import { PageHeader } from "~/ui/surfaces/page-header";
 import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
@@ -307,6 +307,7 @@ export function RecordTitleBar({
             <div className="min-w-0 flex-1">
               <DetailBreadcrumb
                 entity={entity}
+                heroNo={heroNo}
                 wayfinding={wayfinding}
                 crumbs={(parsed.success && parsed.data.breadcrumb) || []}
               />

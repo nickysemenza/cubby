@@ -126,15 +126,7 @@ beforeEach(() => {
         },
       };
     if (operation === "run.aiUsage")
-      return {
-        ok: true,
-        data: {
-          calls: [],
-          tokensByModel: [],
-          totals: null,
-          timeline: [],
-        },
-      };
+      return { ok: true, data: emptyRunPageRead(operation, undefined) };
     if (operation === "entityReport.get")
       return { ok: true, data: { title: "Report", blocks: [] } };
     if (operation === "entityReport.getMany")
@@ -378,10 +370,7 @@ describe("RunWorkflow live trace and fixed order", () => {
       )
         return { ok: true, data: { reports: [], blocks: [] } };
       if (operation === "run.aiUsage")
-        return {
-          ok: true,
-          data: { calls: [], tokensByModel: [], totals: null, timeline: [] },
-        };
+        return { ok: true, data: emptyRunPageRead(operation, undefined) };
       return { ok: true, data: {} };
     });
 
@@ -639,10 +628,7 @@ describe("RunWorkflow live trace and fixed order", () => {
         };
       }
       if (operation === "run.aiUsage")
-        return {
-          ok: true,
-          data: { calls: [], tokensByModel: [], totals: null, timeline: [] },
-        };
+        return { ok: true, data: emptyRunPageRead(operation, undefined) };
       return { ok: true, data: { reports: [], blocks: [] } };
     });
 
@@ -728,37 +714,12 @@ describe("RunWorkflow live trace and fixed order", () => {
     const repairRunId = runShortcode.parse(
       testShortcode("run", "repair-stale"),
     );
-    const encoder = new TextEncoder();
-    let pushStream!: (chunk: string) => void;
-    let errorStream!: (err: Error) => void;
-    const makeStream = () =>
-      new ReadableStream<Uint8Array>({
-        start(controller) {
-          pushStream = (chunk) => controller.enqueue(encoder.encode(chunk));
-          errorStream = (err) => controller.error(err);
-        },
-      });
-    let refreshResponse: Response | null = null;
-    vi.spyOn(window, "fetch").mockImplementation(async (input, init) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (url.includes(`/runs/${repairRunId}/agent/stream`)) {
-        return new Response(makeStream(), {
-          status: 200,
-          headers: { "content-type": "text/event-stream" },
-        });
-      }
-      if (
-        url.includes(`/runs/${repairRunId}/browser-decision`) &&
-        init?.method === "POST"
-      ) {
-        throw new Error("Network drop");
-      }
-      if (refreshResponse) return refreshResponse;
-      return new Response(
-        JSON.stringify({ status: "running", messages: [], settlements: [] }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      );
-    });
+    const agent = syntheticAgent(repairRunId);
+    agent.answerReadsWith(() => ({
+      status: "running",
+      messages: [],
+      settlements: [],
+    }));
 
     currentRun = makeRunDetail({
       publicId: repairRunId,
@@ -816,10 +777,8 @@ describe("RunWorkflow live trace and fixed order", () => {
       },
     });
 
-    await waitFor(() => expect(pushStream).toBeTypeOf("function"));
-    pushStream(
-      `data: ${JSON.stringify(interventionPayload("Sign in to continue"))}\n\n`,
-    );
+    await waitFor(() => expect(agent.streams.length).toBeGreaterThan(0));
+    agent.push(interventionPayload("Sign in to continue"));
 
     const noteInput = await screen.findByLabelText("Note for agent");
     fireEvent.change(noteInput, {
@@ -828,20 +787,14 @@ describe("RunWorkflow live trace and fixed order", () => {
     expect(screen.getByText("Last good repair trace line")).toBeTruthy();
 
     // Stream breaks: approval controls MUST withdraw, last-good trace stays visible.
-    errorStream(new Error("Synthetic stream break"));
+    agent.streams.at(-1)!.error(new Error("Synthetic stream break"));
     await waitFor(() =>
       expect(screen.queryByTestId("repair-intervention")).toBeNull(),
     );
     expect(screen.getByText("Last good repair trace line")).toBeTruthy();
 
-    const freshInterventionResponse = () =>
-      new Response(JSON.stringify(interventionPayload("Sign in to continue")), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      });
-
     // Recover via refresh with the SAME intervention: draft is restored!
-    refreshResponse = freshInterventionResponse();
+    agent.answerReadsWith(() => interventionPayload("Sign in to continue"));
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByLabelText("Note for agent")).toHaveValue(
       "Signed in on synthetic tab",
@@ -849,11 +802,13 @@ describe("RunWorkflow live trace and fixed order", () => {
 
     // Unconfirmed send (network failure): approval controls withdraw, unconfirmed alert shows, draft survives!
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await waitFor(() => expect(agent.decisions.length).toBeGreaterThan(0));
+    agent.decisions[0]!(new Error("Network drop"));
     expect(await screen.findByTestId("repair-send-unconfirmed")).toBeTruthy();
     expect(screen.queryByTestId("repair-intervention")).toBeNull();
 
     // Clicking Check run status gets a fresh snapshot with the same question -> draft restored!
-    refreshResponse = freshInterventionResponse();
+    agent.answerReadsWith(() => interventionPayload("Sign in to continue"));
     fireEvent.click(screen.getByRole("button", { name: "Check run status" }));
     expect(await screen.findByLabelText("Note for agent")).toHaveValue(
       "Signed in on synthetic tab",

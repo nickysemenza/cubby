@@ -92,8 +92,6 @@ export async function handleLocalStorageRequest(
   if (request.method === "OPTIONS") return response(null, 204);
   if (s3 && request.method === "PUT") {
     const metadata = new Headers(request.headers);
-    if (!metadata.has("Content-Type"))
-      metadata.set("Content-Type", "application/octet-stream");
     // Synthetic local uploads can arrive without Content-Length; R2 requires
     // a known-length stream or buffer even when ordinary HTTP accepts them.
     const stored = await env.MEDIA_BUCKET.put(

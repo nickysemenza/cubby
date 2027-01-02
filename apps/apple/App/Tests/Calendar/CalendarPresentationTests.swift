@@ -1,6 +1,9 @@
-import CubbyCalendar
+import CubbyAppCore
 import CubbyKit
+import Foundation
 import Testing
+
+@testable import CubbyCalendar
 
 @Suite("Calendar presentation")
 @MainActor
@@ -56,5 +59,56 @@ struct CalendarPresentationTests {
 
         let spoken = CalendarStyle.accessibilityLabel(entry: task, card: card, late: nil)
         #expect(spoken == "Task, Synthetic task, Blocked, Blocked · Carpentry")
+    }
+
+    @Test func multiDayEventsDoNotEmitPerDayMarksWhileSingleDayEventsDo() {
+        let model = CalendarModel(
+            client: AppModel.preview(signedIn: true).client, period: .week, householdDay: { 0 })
+        let multiDay = CalendarEntry(
+            key: "event:EVT-1001", kind: .event, recordID: "EVT-1001", title: "Synthetic trip",
+            start: 0, end: 3)
+        let singleDay = CalendarEntry(
+            key: "event:EVT-1002", kind: .event, recordID: "EVT-1002", title: "Synthetic call",
+            start: 1, end: 2)
+        let window = CalendarWindow(
+            range: DayRange(start: 0, end: 4),
+            entries: [multiDay, singleDay],
+            days: [
+                0: CalendarDay(itemKeys: [multiDay.key]),
+                1: CalendarDay(itemKeys: [multiDay.key, singleDay.key]),
+                2: CalendarDay(itemKeys: [multiDay.key]),
+            ])
+
+        #expect(window.marks(on: 0, model: model).isEmpty)
+        #expect(window.marks(on: 1, model: model) == [.event(nil)])
+        #expect(window.marks(on: 2, model: model).isEmpty)
+    }
+
+    @Test func backToBackMutationsDoNotDropCalendarRefreshWhenUsingEntityRevision() async {
+        let appModel = AppModel.preview(signedIn: true)
+        let calendarModel = CalendarModel(client: appModel.client, period: .week)
+        let keys = calendarModel.refreshKeys
+        let catchUp = ScreenCatchUp()
+        var reloads = 0
+
+        await EntityChangeReloadStep.run(
+            catchUp: catchUp, keys: keys, revision: appModel.entityRevision(of: keys), ready: true
+        ) {
+            reloads += 1
+        }
+        #expect(reloads == 0)
+
+        // A calendar-relevant write immediately followed by an unrelated write overwrites
+        // `entityMutationKeys`, but `entityRevision(of:)` still advances.
+        appModel.recordEntityMutation(keys: [.meal])
+        appModel.recordEntityMutation(keys: [.product])
+        #expect(appModel.entityMutationKeys == [.product])
+
+        await EntityChangeReloadStep.run(
+            catchUp: catchUp, keys: keys, revision: appModel.entityRevision(of: keys), ready: true
+        ) {
+            reloads += 1
+        }
+        #expect(reloads == 1)
     }
 }

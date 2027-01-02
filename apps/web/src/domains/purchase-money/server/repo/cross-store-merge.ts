@@ -275,7 +275,12 @@ export async function inspectCrossStoreMerge(
   );
   const keeperSubj = `purchase:${keeper.id}`;
 
-  const keeperRow = purchaseRows.find((r) => r.id === keeper.id)!;
+  const keeperRow = purchaseRows.find((r) => r.id === keeper.id);
+  if (!keeperRow) {
+    throw new Error(
+      `The surviving Purchase ${keeper.id} is deleted or unavailable.`,
+    );
+  }
   const keeperExpenses = scopeExpenses.filter(
     (e) => e.purchaseId === keeper.id,
   );
@@ -303,7 +308,10 @@ export async function inspectCrossStoreMerge(
   const donorStatus: VerifiedCrossStoreMerge["donorStatus"] = new Map();
   const retireExpenseIds: ExpenseId[] = [];
   for (const donorId of crossStoreDonorIds) {
-    const row = purchaseRows.find((r) => r.id === donorId)!;
+    const row = purchaseRows.find((r) => r.id === donorId);
+    if (!row) {
+      throw new Error(`Donor Purchase ${donorId} is deleted or unavailable.`);
+    }
     const ownExpenses = donorExpenses.filter((e) => e.purchaseId === donorId);
     const ownAllocs = donorAllocs.filter(
       (a) => a.allocation.purchaseId === donorId,

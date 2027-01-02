@@ -67,12 +67,7 @@ export const shoppingPurchaseCostInputs = (
   items: readonly ShoppingListItem[],
 ): DualCostItemInput[] =>
   items
-    .filter(
-      (item) =>
-        item.membership === "buy" &&
-        !isAssumedTapWaterItem(item) &&
-        !isOptionalPurchase(item),
-    )
+    .filter((item) => item.membership === "buy" && !isOptionalPurchase(item))
     .map((item) => ({
       estimatedCost: item.estimatedCost,
       checkoutCost: item.checkoutCost,

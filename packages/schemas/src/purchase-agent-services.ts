@@ -231,7 +231,6 @@ export type AgentProgressEvent = z.infer<typeof agentProgressEvent>;
 /** The run-scoped form the agent reports; the host supplies the Run. */
 export const agentProgressReport = agentProgressEvent.omit({ runId: true });
 
-/** The phases the model may report; the host also accepts its own. */
 /**
  * The model's operation id. Each tool prefixes it with its own namespace
  * (`browser-command:`, `agent-progress-review:`, …) before calling the host,

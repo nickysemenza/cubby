@@ -33,7 +33,6 @@ import {
 import {
   runControlAction as memberAction,
   isMemberStartedRun,
-  mailResearchRunInput,
   runWorkClass,
 } from "@cubby/schemas/run-fields";
 import {
@@ -53,6 +52,7 @@ import { z } from "zod";
 
 import { activePurchaseAgentGrant } from "~/domains/run/server/repo/agent-auth";
 import {
+  isReceiptRepairMailRun,
   loadRunController,
   loadRunControlScopeByShortcode,
 } from "~/domains/run/server/repo/control-scope";
@@ -449,6 +449,8 @@ export async function pauseRunForAuthorization(db: Database, runId: RunId) {
       and(
         eq(runTable.id, runEntityId.parse(runId)),
         eq(runTable.status, "running"),
+        notDeleted(runTable),
+        isNull(runTable.retiredAt),
       ),
     )
     .returning({ publicId: runTable.shortcode });
@@ -629,6 +631,8 @@ export async function pauseAuthorizedRuns(db: Database, actorUserId: string) {
       and(
         eq(runTable.actorUserId, userId.parse(actorUserId)),
         eq(runTable.status, "running"),
+        notDeleted(runTable),
+        isNull(runTable.retiredAt),
       ),
     )
     .returning({ id: runTable.id });
@@ -854,11 +858,7 @@ export async function controlRun(
       ...locked,
       hasSuccessor: existingSuccessor !== undefined,
       hasLiveSuccessor: liveSuccessor !== undefined,
-      receiptRepair:
-        locked.purpose === "mail_import" &&
-        Boolean(
-          mailResearchRunInput.safeParse(locked.input).data?.receiptRepair,
-        ),
+      receiptRepair: isReceiptRepairMailRun(locked.purpose, locked.input),
       coordinatorStarted: locked.coordinatorStartedAt !== null,
       retired: locked.retiredAt !== null,
     };

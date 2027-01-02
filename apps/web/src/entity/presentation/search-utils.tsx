@@ -125,8 +125,8 @@ export function SearchResultMedia({
       size={variant === "mobile" || variant === "preview" ? "lg" : "md"}
       className={cn(
         media.tile,
-        entities[entity]?.color.bg ?? "bg-muted/50",
-        entities[entity]?.color.text,
+        entities[entity].color.bg,
+        entities[entity].color.text,
       )}
     >
       <SearchHitIcon item={item} className={media.icon} />

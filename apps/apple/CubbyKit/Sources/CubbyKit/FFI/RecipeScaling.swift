@@ -111,12 +111,15 @@ public enum RecipeScaling {
         by factor: Double,
         upperFactor: Double? = nil
     ) -> (cost: MeasureEstimate, nutrition: [String: MeasureEstimate]) {
-        guard let costRecord = cost.ffiRecord else { return (cost, nutrition) }
+        let costRecord = cost.ffiRecord ?? .unavailable(reason: .noData, coverage: nil)
         let scaled = CubbyFFI.scaleNutritionTotals(
             totals: totalsRecord(cost: costRecord, nutrition: nutrition),
             lowerFactor: factor,
             upperFactor: upperFactor)
         var result = decodedTotals(scaled)
+        if cost.ffiRecord == nil {
+            result.cost = cost
+        }
         result.nutrition.merge(nutrition) { scaled, _ in scaled }
         return result
     }

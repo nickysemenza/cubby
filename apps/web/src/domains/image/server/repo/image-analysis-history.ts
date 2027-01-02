@@ -6,7 +6,7 @@ import {
 import { and, count, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { getImageProcessingReadProjection } from "~/domains/image-processing/server/repo/image-processing";
+import { getPreferredImageDescriptionId } from "~/domains/image-processing/server/repo/image-processing";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -40,7 +40,7 @@ export async function imageAnalysisHistory(
     notDeleted(aiAnalysis),
   );
   const cursor = decodeCursor(input.cursor);
-  const [rows, totals, current] = await Promise.all([
+  const [rows, totals, preferredId] = await Promise.all([
     getDb(db)
       .select()
       .from(aiAnalysis)
@@ -58,9 +58,8 @@ export async function imageAnalysisHistory(
       )
       .limit(input.limit + 1),
     getDb(db).select({ total: count() }).from(aiAnalysis).where(predicate),
-    getImageProcessingReadProjection(db, imageId),
+    getPreferredImageDescriptionId(db, imageId),
   ]);
-  const preferred = current.analyses.find((analysis) => analysis.preferred);
   const page = rows.slice(0, input.limit);
   const items: z.output<typeof imageDescriptionAnalysis>[] = [];
   const unparsed: Array<{
@@ -95,9 +94,7 @@ export async function imageAnalysisHistory(
       result: result.data,
       runtime: row.runtime,
       createdAt: row.createdAt.toISOString(),
-      preferred:
-        row.inputFingerprint === preferred?.inputFingerprint &&
-        row.createdAt.toISOString() === preferred?.createdAt,
+      preferred: row.id === preferredId,
     });
     if (entry.success) {
       items.push(entry.data);

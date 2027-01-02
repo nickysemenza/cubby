@@ -285,15 +285,7 @@ fn read_dimensions(bytes: &[u8], mime: &'static str) -> Option<(&'static str, u3
         "image/jpeg" => read_jpeg_dimensions(bytes).map(|(w, h)| ("image/jpeg", w, h)),
         "image/webp" => read_webp_dimensions(bytes).map(|(w, h)| ("image/webp", w, h)),
         mime @ ("image/avif" | "image/heic" | "image/heif") => {
-            read_isobmff_dimensions(bytes).map(|(w, h)| {
-                // `image-dimensions` reports HEIF brands with HEIC compatible brand as `heic`.
-                let detected = if mime == "image/heif" {
-                    "image/heic"
-                } else {
-                    mime
-                };
-                (detected, w, h)
-            })
+            read_isobmff_dimensions(bytes).map(|(w, h)| (mime, w, h))
         }
         _ => None,
     }
@@ -332,7 +324,7 @@ fn read_gif_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     Some((width, height))
 }
 
-fn jpeg_header_segments(bytes: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
+pub(crate) fn jpeg_header_segments(bytes: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
     let mut remaining = bytes.strip_prefix(b"\xff\xd8").unwrap_or_default();
     std::iter::from_fn(move || {
         loop {
@@ -1074,9 +1066,11 @@ fn find_exif_data_start(bytes: &[u8], iloc: IsobmffBox, exif_item_id: u32) -> Op
 
     for _ in 0..item_count {
         let item_id = read_sized_be(&mut cur, item_id_size)? as u32;
-        if version == 1 || version == 2 {
-            cur.split_off(..2)?;
-        }
+        let construction_method = if version == 1 || version == 2 {
+            read_sized_be(&mut cur, 2)? & 0x0F
+        } else {
+            0
+        };
         cur.split_off(..2)?; // data_reference_index
         let base_offset = read_sized_be(&mut cur, base_offset_size)?;
         let extent_count = read_sized_be(&mut cur, 2)? as usize;
@@ -1084,7 +1078,7 @@ fn find_exif_data_start(bytes: &[u8], iloc: IsobmffBox, exif_item_id: u32) -> Op
         // `extent_count`; avoid spinning when extents consume zero bytes.
         if extent_record_size == 0 {
             if item_id == exif_item_id {
-                return if extent_count > 0 {
+                return if construction_method == 0 && extent_count > 0 {
                     usize::try_from(base_offset).ok()
                 } else {
                     None
@@ -1095,7 +1089,7 @@ fn find_exif_data_start(bytes: &[u8], iloc: IsobmffBox, exif_item_id: u32) -> Op
         let total_extent_bytes = extent_count.checked_mul(extent_record_size)?;
         let mut extents = cur.split_off(..total_extent_bytes)?;
         if item_id == exif_item_id {
-            if extent_count == 0 {
+            if construction_method != 0 || extent_count == 0 {
                 return None;
             }
             if index_size > 0 {
@@ -1370,5 +1364,130 @@ mod tests {
         // 2023-01-01T00:00:00.000Z = 1672531200000
         assert_eq!(ms2 as i64, 1_672_531_200_000);
         assert_eq!(off2, None);
+    }
+
+    fn isobmff_box(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut out = ((8 + payload.len()) as u32).to_be_bytes().to_vec();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(payload);
+        out
+    }
+
+    #[test]
+    fn plain_heif_keeps_heif_content_type_when_reading_dimensions() {
+        let build = |compat: &[u8; 4]| {
+            let mut ftyp_payload = Vec::new();
+            ftyp_payload.extend_from_slice(b"mif1");
+            ftyp_payload.extend_from_slice(&0u32.to_be_bytes());
+            ftyp_payload.extend_from_slice(compat);
+
+            let mut ispe_payload = vec![0u8; 4]; // version + flags
+            ispe_payload.extend_from_slice(&320u32.to_be_bytes());
+            ispe_payload.extend_from_slice(&240u32.to_be_bytes());
+            let ipco = isobmff_box(b"ipco", &isobmff_box(b"ispe", &ispe_payload));
+            let iprp = isobmff_box(b"iprp", &ipco);
+            let mut meta_payload = vec![0u8; 4];
+            meta_payload.extend_from_slice(&iprp);
+
+            let mut bytes = isobmff_box(b"ftyp", &ftyp_payload);
+            bytes.extend_from_slice(&isobmff_box(b"meta", &meta_payload));
+            bytes
+        };
+
+        let plain_heif = build(b"mif1");
+        let without_dims = inspect_image_bytes(&plain_heif, WInspectImageOptions::default());
+        let with_dims = inspect_image_bytes(
+            &plain_heif,
+            WInspectImageOptions {
+                read_dimensions: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            without_dims.detected_content_type.as_deref(),
+            Some("image/heif")
+        );
+        assert_eq!(
+            with_dims.detected_content_type.as_deref(),
+            Some("image/heif")
+        );
+        assert_eq!((with_dims.width, with_dims.height), (Some(320), Some(240)));
+
+        let heic_compat = build(b"heic");
+        let heic = inspect_image_bytes(
+            &heic_compat,
+            WInspectImageOptions {
+                read_dimensions: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(heic.detected_content_type.as_deref(), Some("image/heic"));
+        assert_eq!((heic.width, heic.height), (Some(320), Some(240)));
+    }
+
+    #[test]
+    fn heic_iloc_v1_rejects_non_file_construction_method() {
+        let build_heic = |construction_method: u16| {
+            let mut ftyp_payload = Vec::new();
+            ftyp_payload.extend_from_slice(b"heic");
+            ftyp_payload.extend_from_slice(&0u32.to_be_bytes());
+            ftyp_payload.extend_from_slice(b"heic");
+            let ftyp = isobmff_box(b"ftyp", &ftyp_payload);
+
+            // infe v2: item_id = 1, item_protection_index = 0, item_type = "Exif"
+            let mut infe_payload = vec![2, 0, 0, 0];
+            infe_payload.extend_from_slice(&1u16.to_be_bytes());
+            infe_payload.extend_from_slice(&0u16.to_be_bytes());
+            infe_payload.extend_from_slice(b"Exif");
+            let infe = isobmff_box(b"infe", &infe_payload);
+
+            let mut iinf_payload = vec![0, 0, 0, 0]; // version 0
+            iinf_payload.extend_from_slice(&1u16.to_be_bytes()); // entry_count = 1
+            iinf_payload.extend_from_slice(&infe);
+            let iinf = isobmff_box(b"iinf", &iinf_payload);
+
+            // Reserve exact iloc size first so we know the file offset of the Exif payload.
+            let build_iloc = |offset: u32| {
+                let mut payload = vec![1, 0, 0, 0]; // version 1
+                payload.push(0x44); // offset_size = 4, length_size = 4
+                payload.push(0x00); // base_offset_size = 0, index_size = 0
+                payload.extend_from_slice(&1u16.to_be_bytes()); // item_count = 1
+                payload.extend_from_slice(&1u16.to_be_bytes()); // item_id = 1
+                payload.extend_from_slice(&construction_method.to_be_bytes());
+                payload.extend_from_slice(&0u16.to_be_bytes()); // data_reference_index
+                payload.extend_from_slice(&1u16.to_be_bytes()); // extent_count = 1
+                payload.extend_from_slice(&offset.to_be_bytes());
+                payload.extend_from_slice(&((4 + ORIENTATION_TIFF.len()) as u32).to_be_bytes());
+                isobmff_box(b"iloc", &payload)
+            };
+
+            let dummy_iloc = build_iloc(0);
+            let mut meta_payload = vec![0u8; 4];
+            meta_payload.extend_from_slice(&iinf);
+            meta_payload.extend_from_slice(&dummy_iloc);
+            let data_offset = (ftyp.len() + 8 + meta_payload.len()) as u32;
+
+            let iloc = build_iloc(data_offset);
+            let mut meta_payload = vec![0u8; 4];
+            meta_payload.extend_from_slice(&iinf);
+            meta_payload.extend_from_slice(&iloc);
+            let meta = isobmff_box(b"meta", &meta_payload);
+
+            let mut bytes = ftyp;
+            bytes.extend_from_slice(&meta);
+            bytes.extend_from_slice(&0u32.to_be_bytes()); // tiff_header_offset = 0
+            bytes.extend_from_slice(ORIENTATION_TIFF);
+            bytes
+        };
+
+        let file_offset_heic = build_heic(0);
+        assert_eq!(
+            extract_image_metadata_inner(&file_offset_heic, "image/heic", None)
+                .unwrap()
+                .orientation,
+            Some(6)
+        );
+        let idat_offset_heic = build_heic(1);
+        assert!(extract_image_metadata_inner(&idat_offset_heic, "image/heic", None).is_none());
     }
 }

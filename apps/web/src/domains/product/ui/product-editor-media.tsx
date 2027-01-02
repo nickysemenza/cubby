@@ -16,6 +16,7 @@ import { z } from "zod";
 
 import { FoodEditImpactBanner } from "~/domains/nutrition/ui/food-edit-impact-banner";
 import { FoodEditUndoBanner } from "~/domains/nutrition/ui/food-edit-undo-banner";
+import { named } from "~/domains/plugin-helpers";
 import type {
   EntityEditorMediaInput,
   EntityEditorMediaOutput,
@@ -25,14 +26,10 @@ import type { PendingImage } from "~/entity/entity-media/pending-image-upload";
 import { readRecordField } from "~/entity/entity-references";
 
 const ProductIdentifyAction = lazy(() =>
-  import("./product-editor-fields").then((m) => ({
-    default: m.ProductIdentifyAction,
-  })),
+  named(import("./product-editor-fields"), "ProductIdentifyAction"),
 );
 const ProductManualsField = lazy(() =>
-  import("./product-editor-fields").then((m) => ({
-    default: m.ProductManualsField,
-  })),
+  named(import("./product-editor-fields"), "ProductManualsField"),
 );
 
 const productAttachment = imageOut.extend({

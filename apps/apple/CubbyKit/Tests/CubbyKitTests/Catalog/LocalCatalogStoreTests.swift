@@ -442,12 +442,80 @@ struct LocalCatalogStoreTests {
                 ]
             )
         )
-        #expect(!mintHits.isEmpty)
-        #expect(try store.search("Mint", limit: 20).first?.hit.id != "PLT-MINT")
+        let mintHitsAfter = try store.search("Mint", limit: 20)
+        #expect(!mintHitsAfter.isEmpty)
+        #expect(mintHitsAfter.first?.hit.id != "PLT-MINT")
         #expect(try store.search("Spearmint", limit: 20).first?.hit.id != "PLT-SPRM")
         #expect(try store.search("Garden Mint", limit: 20).first?.hit.id == "PLT-SPRM")
         #expect(try store.search("herb-999", limit: 20).first?.hit.id != "PLT-SPRM")
         #expect(try store.search("herb-777", limit: 20).first?.hit.id == "PLT-SPRM")
+    }
+
+    @Test func applyDeltaPersistsScopeSchemaVersionInsteadOfServerVersion() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cubby-catalog-schema-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let fileURL = tempDir.appendingPathComponent("catalog.sqlite")
+
+        let store = try LocalCatalogStore.make(scope: defaultScope, fileURL: fileURL)
+        try await store.applyDelta(
+            Self.makeDeltaOutput(
+                schemaVersion: defaultScope.schemaVersion + 1,
+                serverRevision: "1",
+                hasMore: false,
+                nextCursor: "cur-1",
+                items: [
+                    Self.upsertDict(
+                        entityKind: "product", entityId: "u-keep", shortcode: "PRD-KEEP",
+                        title: "Synthetic Kettle", revision: "1")
+                ]
+            ))
+        #expect(try await store.metadata().schemaVersion == defaultScope.schemaVersion)
+
+        // A subsequent delta and reopen with the same scope must not treat the prior write as a mismatch.
+        try await store.applyDelta(
+            Self.makeDeltaOutput(
+                schemaVersion: defaultScope.schemaVersion + 1,
+                serverRevision: "2",
+                hasMore: false,
+                nextCursor: "cur-2",
+                items: [
+                    Self.upsertDict(
+                        entityKind: "product", entityId: "u-next", shortcode: "PRD-NEXT",
+                        title: "Synthetic Mug", revision: "2")
+                ]
+            ))
+        #expect(try await store.itemCount() == 2)
+
+        let reopened = try LocalCatalogStore.make(scope: defaultScope, fileURL: fileURL)
+        #expect(reopened.isReady)
+        #expect(try await reopened.itemCount() == 2)
+    }
+
+    @Test func clearRemovingFilesGuardsSubsequentCalls() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cubby-catalog-close-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let fileURL = tempDir.appendingPathComponent("catalog.sqlite")
+
+        let store = try LocalCatalogStore.make(scope: defaultScope, fileURL: fileURL)
+        try await store.clear(removeFiles: true)
+        #expect(store.isClosed)
+        #expect(!store.isReady)
+        // Repeating clear on a closed store is a safe no-op.
+        try await store.clear(removeFiles: true)
+
+        await #expect(throws: LocalCatalogStore.Failure.closed) {
+            _ = try await store.metadata()
+        }
+        await #expect(throws: LocalCatalogStore.Failure.closed) {
+            _ = try await store.itemCount()
+        }
+        #expect(throws: LocalCatalogStore.Failure.closed) {
+            _ = try store.search("Synthetic")
+        }
     }
 
     // MARK: - Helpers
@@ -549,16 +617,6 @@ struct LocalCatalogSyncCoordinatorTests {
         schemaVersion: 1
     )
 
-    private func makeClient() throws -> CubbyClient {
-        let store = InMemorySessionTokenStore()
-        try store.save(.bearer("tok"), for: "localhost:3000")
-        return CubbyClient(
-            baseURL: URL(string: "http://localhost:3000")!,
-            credentials: CredentialProvider(host: "localhost:3000", store: store),
-            session: CatalogSyncStub.session(parking: true)
-        )
-    }
-
     @Test func doorbellWakesCoalesceIntoOneTrailingCatchUpPass() async throws {
         defer { CatalogSyncStub.handler.withLock { $0 = nil } }
         let firstCallGate = Gate()
@@ -605,7 +663,8 @@ struct LocalCatalogSyncCoordinatorTests {
         }
 
         let store = try LocalCatalogStore.make(scope: scope, inMemory: true)
-        let coordinator = LocalCatalogSyncCoordinator(client: try makeClient(), store: store)
+        let coordinator = LocalCatalogSyncCoordinator(
+            client: try Fixtures.client(session: CatalogSyncStub.session(parking: true)), store: store)
 
         let syncTask = Task { await coordinator.syncNow() }
         await firstCallGate.arrivals(1)

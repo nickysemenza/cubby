@@ -1,9 +1,10 @@
-import { plainDate } from "@cubby/schemas/base-entity";
+import { plainDate, uniqueBy } from "@cubby/schemas/base-entity";
 import {
   purchaseShortcode,
   vendorAccountShortcode,
 } from "@cubby/schemas/identifiers";
 import { wholeCentAmount } from "@cubby/schemas/money";
+import { cents } from "@cubby/schemas/values/money";
 import { z } from "zod";
 
 /**
@@ -99,10 +100,8 @@ const utilityBillSchema = z
   })
   .refine(
     (bill) =>
-      bill.lines.reduce(
-        (sum, line) => sum + Math.round(line.amount * 100),
-        0,
-      ) === Math.round(bill.amount * 100),
+      bill.lines.reduce((sum, line) => sum + cents(line.amount), 0) ===
+      cents(bill.amount),
     { message: "The lines must add up to the bill's amount" },
   );
 export type UtilityBill = z.infer<typeof utilityBillSchema>;
@@ -114,19 +113,21 @@ export const recordUtilityInput = z.strictObject({
     .array(utilityDaySchema)
     .max(5000)
     .default([])
-    .refine((days) => hasNoRepeats(days.map((d) => `${d.stream}/${d.date}`)), {
-      message: "A stream has one value per day",
-    }),
+    .refine(
+      ...uniqueBy<z.output<typeof utilityDaySchema>>(
+        (d) => `${d.stream}/${d.date}`,
+        "A stream has one value per day",
+      ),
+    ),
   bills: z
     .array(utilityBillSchema)
     .max(100)
     .default([])
     .refine(
-      (bills) =>
-        hasNoRepeats(
-          bills.map((b) => `${b.vendorAccountId}/${b.statementDate}`),
-        ),
-      { message: "An account has one bill per statement date" },
+      ...uniqueBy<UtilityBill>(
+        (b) => `${b.vendorAccountId}/${b.statementDate}`,
+        "An account has one bill per statement date",
+      ),
     ),
   dryRun: z.boolean().default(false),
 });

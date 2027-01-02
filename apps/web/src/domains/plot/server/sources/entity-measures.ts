@@ -22,10 +22,7 @@ import {
 } from "~/server/entity-kernel/plugins";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import { entitySubtreeToggle } from "~/server/generic/list/repo/declared-filters";
-import {
-  storedFieldValueSql,
-  type ListGroupSql,
-} from "~/server/generic/list/repo/field-compiler";
+import { storedFieldValueSql } from "~/server/generic/list/repo/field-compiler";
 import { readGroupedQuery } from "~/server/generic/list/repo/grouped-query";
 import { withListGroupBy } from "~/server/generic/list/repo/list";
 import { descriptorsFor } from "~/server/generic/list/repo/predicate-compiler";
@@ -58,8 +55,6 @@ interface EntityPlotSegmentFilterContext {
 }
 
 export interface EntityPlotSourceOptions {
-  /** Optional hook to customize compiled group SQL for a measure. */
-  readonly customizeGroup?: (group: ListGroupSql) => ListGroupSql;
   /**
    * Optional hook to override a drill segment's list filter.
    * Return `undefined` to fall back to the default builder, `null` when the
@@ -303,10 +298,7 @@ async function prepareEntityMeasure(
           { projection: false },
         )
       ).withReader({ actor: actorContext, usdaClient });
-      const compiledGroups = scaffold.group(request, listContext);
-      const groups = options?.customizeGroup
-        ? compiledGroups.map(options.customizeGroup)
-        : compiledGroups;
+      const groups = scaffold.group(request, listContext);
       const groupKey = groups[0]?.key;
       const margins = keys
         ? []

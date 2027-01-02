@@ -279,7 +279,8 @@ class LocalCacheStore implements CacheStore {
 
   publish(key: string, token: string, value: string) {
     const row = this.rows.get(key);
-    if (row?.token !== token) return false;
+    if (!row) return false;
+    if (row.token !== token) return row.value === value;
     this.rows.set(key, { value, token: null, leaseUntil: 0 });
     return true;
   }
@@ -511,21 +512,30 @@ export async function withAiResponseCache<T>(args: {
           }),
         );
         let claimExpired = false;
-        yield* call(() => store.publish(key, token, prepared.storedValue)).pipe(
+        yield* call(async () => {
+          if (await store.publish(key, token, prepared.storedValue))
+            return "published" as const;
+          return confirmPublishedOrExpired(store, key, prepared.storedValue);
+        }).pipe(
           Effect.retry(
             Schedule.recurs(PUBLISH_ATTEMPTS - 1).pipe(
               Schedule.addDelay(({ attempt }) => Effect.succeed(250 * attempt)),
             ),
           ),
-          Effect.tap((written) => {
-            if (written) return Effect.void;
+          Effect.tap((outcome) => {
+            if (outcome === "published") return Effect.void;
             claimExpired = true;
+            // Never delete the R2 blob when the key is busy ("unknown"):
+            // a forced claim keeps the prior committed pointer live until
+            // its replacement publishes, so deleting on busy could destroy
+            // a live answer.
+            if (outcome !== "expired") return Effect.void;
             return Effect.promise(() =>
               deleteUncommittedBlob(prepared.uploaded),
             );
           }),
           Effect.filterOrFail(
-            (written) => written,
+            (outcome) => outcome === "published",
             () =>
               new Thrown(
                 new Error(
@@ -535,13 +545,15 @@ export async function withAiResponseCache<T>(args: {
           ),
           Effect.mapError(({ thrown }) => {
             log.error("publish failed", { error: thrown });
-            // Keep the verified pointer only when publish threw (the blob was
-            // not deleted); on claim expiry the uncommitted blob was deleted.
+            // Keep the verified pointer and token only when publish threw (the
+            // blob was not deleted); on claim expiry the uncommitted blob was
+            // deleted and the expired token must not be retried.
             keepUnwritten(
               key,
-              token,
+              claimExpired ? null : token,
               answer.value,
               claimExpired ? undefined : prepared.storedValue,
+              claimExpired ? undefined : prepared.uploaded,
             );
             return new Deferral(
               "The AI answer was not written to the response cache; a retry in this Worker writes it without another model call.",
@@ -675,12 +687,40 @@ class Deferral implements Rejection {
 }
 
 /**
+ * Confirm whether `storedValue` already committed before deleting an uploaded
+ * R2 blob: an ambiguous RPC error after a committed DO publish makes a retried
+ * `publish` return `false` because `claim_token` was already cleared. Returns
+ * `"unknown"` when another caller holds an active lease (`busy`), because a
+ * forced claim keeps the prior committed pointer live until its replacement
+ * publishes and we must never delete a potentially live blob.
+ */
+async function confirmPublishedOrExpired(
+  store: CacheStore,
+  key: string,
+  storedValue: string,
+): Promise<"published" | "expired" | "unknown"> {
+  const state = await store.readOrClaim(key, false);
+  if (state.kind === "hit")
+    return state.value === storedValue ? "published" : "expired";
+  if (state.kind === "claimed") {
+    await releaseClaim(store, key, state.token);
+    return "expired";
+  }
+  return "unknown";
+}
+
+/**
  * Answers whose write failed, by key. A later call in this isolate writes
  * one instead of paying again; another isolate or a restart cannot see it.
  */
 const unwritten = new Map<
   string,
-  { token: string; value: string; storedValue?: string }
+  {
+    token: string | null;
+    value: string;
+    storedValue?: string;
+    uploaded?: { bucket: R2Bucket; objectKey: string };
+  }
 >();
 let unwrittenChars = 0;
 
@@ -693,12 +733,13 @@ function dropUnwritten(key: string) {
 
 function keepUnwritten(
   key: string,
-  token: string,
+  token: string | null,
   value: string,
   storedValue?: string,
+  uploaded?: { bucket: R2Bucket; objectKey: string },
 ) {
   dropUnwritten(key);
-  unwritten.set(key, { token, value, storedValue });
+  unwritten.set(key, { token, value, storedValue, uploaded });
   unwrittenChars += value.length;
   // Oldest first, within the entry bound and about 32 MB of UTF-16.
   while (
@@ -715,6 +756,7 @@ function keptAnswer<T>(
   result: T;
   value: string;
   storedValue?: string;
+  uploaded?: { bucket: R2Bucket; objectKey: string };
   avoided: AiAvoidedUsage | null;
 } | null {
   const kept = unwritten.get(key);
@@ -725,6 +767,7 @@ function keptAnswer<T>(
       result: validate(entry.value),
       value: kept.value,
       storedValue: kept.storedValue,
+      uploaded: kept.uploaded,
       avoided: entry.usage,
     };
   } catch (error) {
@@ -741,17 +784,30 @@ async function publishUnwritten<T>(
   key: string,
   validate: (value: JsonValue) => T,
 ): Promise<{ result: T; avoided: AiAvoidedUsage | null } | null> {
-  const token = unwritten.get(key)?.token;
+  const entry = unwritten.get(key);
+  const token = entry?.token;
   const kept = token ? keptAnswer(key, validate) : null;
   if (!token || !kept) return null;
-  let uploaded: { bucket: R2Bucket; objectKey: string } | undefined;
   try {
     const prepared = kept.storedValue
-      ? { storedValue: kept.storedValue }
+      ? { storedValue: kept.storedValue, uploaded: kept.uploaded }
       : await prepareStoredPayload(key, kept.value);
-    uploaded = prepared.uploaded;
-    if (!(await store.publish(key, token, prepared.storedValue))) {
-      await deleteUncommittedBlob(uploaded);
+    if (entry && prepared.storedValue !== entry.storedValue) {
+      entry.storedValue = prepared.storedValue;
+      entry.uploaded = prepared.uploaded;
+    }
+    const outcome = (await store.publish(key, token, prepared.storedValue))
+      ? ("published" as const)
+      : await confirmPublishedOrExpired(store, key, prepared.storedValue);
+    if (outcome !== "published") {
+      if (outcome === "expired") {
+        await deleteUncommittedBlob(prepared.uploaded);
+      }
+      if (entry && unwritten.get(key) === entry) {
+        entry.token = null;
+        entry.storedValue = undefined;
+        entry.uploaded = undefined;
+      }
       return null;
     }
   } catch (error) {

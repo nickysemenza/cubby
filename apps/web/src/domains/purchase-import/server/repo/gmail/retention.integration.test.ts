@@ -499,4 +499,49 @@ describe("explicit member-search cache expiry", () => {
       (await getDb(ctx.db).select().from(emailTable))[0]?.contentClearedAt,
     ).toBeNull();
   });
+
+  it("skips soft-deleted search Emails and rows without an OrderMail without stamping contentClearedAt", async () => {
+    const party = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic skipped search member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const deletedRow = await insertWithShortcode(ctx.db, "email", {
+      ledgerPartyId: party.id,
+      provider: "gmail",
+      mailboxId: "synthetic-mailbox",
+      messageId: "deleted-search",
+      checksum: "c".repeat(64),
+      status: "pending",
+      searchOrigin: "member_search",
+      searchExpiresAt: new Date("2026-10-09T12:00:00Z"),
+      deletedAt: new Date("2026-10-09T13:00:00Z"),
+    });
+    const noOriginalRow = await insertWithShortcode(ctx.db, "email", {
+      ledgerPartyId: party.id,
+      provider: "gmail",
+      mailboxId: "synthetic-mailbox",
+      messageId: "orphan-search",
+      checksum: "d".repeat(64),
+      status: "pending",
+      searchOrigin: "member_search",
+      searchExpiresAt: new Date("2026-10-09T12:00:00Z"),
+      orderMailId: null,
+    });
+
+    const result = await disposeExpiredSearchOriginalsPage(
+      ctx.db,
+      storage,
+      now,
+    );
+    expect(result.cleared).toBe(0);
+
+    const rows = await getDb(ctx.db).select().from(emailTable);
+    expect(
+      rows.find((row) => row.id === deletedRow.id)?.contentClearedAt,
+    ).toBeNull();
+    expect(
+      rows.find((row) => row.id === noOriginalRow.id)?.contentClearedAt,
+    ).toBeNull();
+  });
 });

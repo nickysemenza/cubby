@@ -212,7 +212,146 @@ describe("FoodEditUndoBanner", () => {
     expect(
       await screen.findByText(/cooked meal preparation depends/u),
     ).toBeVisible();
-    expect(screen.getByText("2027-01-02 · dinner")).toBeVisible();
+    const mealLink = screen.getByRole("link", { name: /2027-01-02 · dinner/u });
+    expect(mealLink).toBeVisible();
+    expect(mealLink).toHaveAttribute("href", expect.stringContaining(mealCode));
+    expect(screen.queryByText(mealCode)).toBeNull();
+    expect(document.body.textContent).not.toContain(mealCode);
+  });
+
+  it("surfaces retry recalculation mutation errors to the user", async ({
+    onTestFinished,
+  }) => {
+    const harness = createBrowserTestHarness();
+    const subject = {
+      kind: "recipe",
+      recipeId: testShortcode("recipe", "RCP-2BBB"),
+    } as const;
+    const restore = overrideOperationDispatch(async (operation) => {
+      if (operation === "foodEditUndo.latestFoodEdit") {
+        return {
+          ok: true,
+          data: {
+            status: "already_undone",
+            subject,
+            receiptId: RECEIPT_ID,
+            createdAt: "2027-01-01T12:00:00.000Z",
+            undoneAt: "2027-01-01T12:01:00.000Z",
+            summary: "Ingredients",
+            recalculation: {
+              status: "pending",
+              pendingRecipeCount: 1,
+              pendingMealRecipeCount: 0,
+              message: "Edit undone · Nutrition update pending",
+            },
+          },
+        };
+      }
+      if (operation === "foodEditUndo.retryFoodEditRecalculation") {
+        return {
+          ok: false,
+          error: {
+            code: "INTERNAL",
+            message: "Synthetic retry failure",
+          },
+        };
+      }
+      throw new Error(operation);
+    });
+    onTestFinished(() => {
+      restore();
+      harness.dispose();
+    });
+
+    render(<FoodEditUndoBanner subject={subject} />, {
+      wrapper: harness.wrapper,
+    });
+
+    const retryButton = await screen.findByRole("button", {
+      name: "Retry nutrition update",
+    });
+    fireEvent.click(retryButton);
+    expect(await screen.findByText(/Synthetic retry failure/u)).toBeVisible();
+  });
+
+  it("ignores in-flight undo completion for a previous subject after subject switches", async ({
+    onTestFinished,
+  }) => {
+    const harness = createBrowserTestHarness();
+    const subjectA = {
+      kind: "product",
+      productId: testShortcode("product", "PRD-2AAA"),
+    } as const;
+    const subjectB = {
+      kind: "product",
+      productId: testShortcode("product", "PRD-2BBB"),
+    } as const;
+    const RECEIPT_B = "00000000-0000-4000-8000-000000000077";
+    let resolveUndoA!: (value: unknown) => void;
+
+    const restore = overrideOperationDispatch(async (operation, input) => {
+      if (operation === "foodEditUndo.latestFoodEdit") {
+        const subject = (input as { subject: typeof subjectA }).subject;
+        const isA = subject.productId === subjectA.productId;
+        return {
+          ok: true,
+          data: {
+            status: "undoable",
+            subject,
+            receiptId: isA ? RECEIPT_ID : RECEIPT_B,
+            createdAt: "2027-01-01T12:00:00.000Z",
+            summary: isA ? "Edit A" : "Edit B",
+            changedFields: ["labelNutrition"],
+            recalculation: {
+              status: "fresh",
+              pendingRecipeCount: 0,
+              pendingMealRecipeCount: 0,
+            },
+          },
+        };
+      }
+      if (operation === "foodEditUndo.undoFoodEdit") {
+        return new Promise((resolve) => {
+          resolveUndoA = resolve;
+        }) as never;
+      }
+      throw new Error(operation);
+    });
+    onTestFinished(() => {
+      restore();
+      harness.dispose();
+    });
+
+    const { rerender } = render(<FoodEditUndoBanner subject={subjectA} />, {
+      wrapper: harness.wrapper,
+    });
+
+    expect(await screen.findByText("Last edit · Edit A")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+
+    rerender(<FoodEditUndoBanner subject={subjectB} />);
+    expect(await screen.findByText("Last edit · Edit B")).toBeVisible();
+
+    resolveUndoA({
+      ok: true,
+      data: {
+        status: "undone",
+        subject: subjectA,
+        receiptId: RECEIPT_ID,
+        alreadyUndone: false,
+        summary: "Edit A",
+        recalculation: {
+          status: "fresh",
+          pendingRecipeCount: 0,
+          pendingMealRecipeCount: 0,
+        },
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Last edit · Edit B")).toBeVisible();
+    });
+    expect(screen.queryByText("Edit undone · Edit A")).toBeNull();
   });
 
   it("clears a prior undone outcome when a newer receipt arrives while mounted", async ({

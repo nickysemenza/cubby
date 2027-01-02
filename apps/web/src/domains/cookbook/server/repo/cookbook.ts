@@ -480,9 +480,9 @@ export const updateCookbook = cookbookCrud.updateWriter(
 );
 
 /**
- * The stored book tree, parsed. A legacy flat array (pre-tree rows) is a
- * `COOKBOOK_SOURCE_STALE` error: those books must be re-extracted from the
- * EPUB before anything can be imported from them.
+ * The stored book tree, parsed. A legacy flat array (pre-tree rows) throws
+ * `CONSTRAINT_VIOLATION`: those books must be re-extracted from the EPUB
+ * before anything can be imported from them.
  */
 const parseStoredExtraction = (
   id: CookbookId,
@@ -563,6 +563,16 @@ const bundleImageAssetSchema = z.object({
   bytes: z.number().int().nonnegative(),
 });
 
+const cookbookRecipePhotoRowSchema = z.object({
+  id: z.string(),
+  rawType: z.string().nullable(),
+  sourceSha256: z.string().nullable(),
+  hasBundleManifest: z.boolean(),
+  bundleSourceSha256: z.string().nullable(),
+  recipeItem: z.unknown(),
+  bundleAsset: z.unknown(),
+});
+
 /**
  * Resolve a source recipe's photo only when it still belongs to the requested
  * live recipe by its extracted source recipe ID, falling back to a normalized
@@ -580,73 +590,60 @@ export const getCookbookRecipePhotoSource = async (
   sourceRecipeId: string,
   photoPath?: string,
 ) => {
-  const rows = await getDb(db)
-    .select({
-      id: cookbook.id,
-      rawType: sql<string | null>`jsonb_typeof(${cookbook.rawJson})`,
-      sourceSha256: sql<
-        string | null
-      >`${cookbook.rawJson}->'source'->>'sha256'`,
-      hasBundleManifest: sql<boolean>`(${cookbook.rawJson} ? 'bundleManifest')`,
-      bundleSourceSha256: sql<
-        string | null
-      >`${cookbook.rawJson}->'bundleManifest'->>'source_sha256'`,
-      recipeItem: sql<unknown>`(
-        SELECT jsonb_build_object(
-          'name', item->>'name',
-          'photos', coalesce(item->'photos', '[]'::jsonb)
-        )
-        FROM jsonb_array_elements(
-          CASE WHEN jsonb_typeof(${cookbook.rawJson}->'chapters') = 'array'
-            THEN ${cookbook.rawJson}->'chapters'
-            ELSE '[]'::jsonb
-          END
-        ) AS ch(chapter),
-        LATERAL jsonb_array_elements(
-          CASE WHEN jsonb_typeof(ch.chapter->'items') = 'array'
-            THEN ch.chapter->'items'
-            ELSE '[]'::jsonb
-          END
-        ) AS it(item)
-        WHERE it.item->>'kind' = ${COOKBOOK_RECIPE_ITEM_KIND}
-          AND it.item->>'id' = ${sourceRecipeId}
-        LIMIT 1
-      )`,
-      bundleAsset: sql<unknown>`CASE WHEN ${cookbook.rawJson} ? 'bundleManifest' THEN (
-        SELECT asset
-        FROM jsonb_array_elements(
-          CASE WHEN jsonb_typeof(${cookbook.rawJson}->'bundleManifest'->'images') = 'array'
-            THEN ${cookbook.rawJson}->'bundleManifest'->'images'
-            ELSE '[]'::jsonb
-          END
-        ) AS a(asset)
-        WHERE a.asset->>'source_path' = coalesce(
-          ${photoPath ?? null}::text,
-          (
-            SELECT it.item->'photos'->0->>'path'
+  const rows = cookbookRecipePhotoRowSchema.array().parse(
+    await getDb(db).execute(
+      sql`
+        SELECT
+          c.id,
+          jsonb_typeof(c."rawJson") AS "rawType",
+          c."rawJson"->'source'->>'sha256' AS "sourceSha256",
+          coalesce(c."rawJson" ? 'bundleManifest', false) AS "hasBundleManifest",
+          c."rawJson"->'bundleManifest'->>'source_sha256' AS "bundleSourceSha256",
+          matched.recipe_item AS "recipeItem",
+          CASE WHEN c."rawJson" ? 'bundleManifest' THEN (
+            SELECT asset
             FROM jsonb_array_elements(
-              CASE WHEN jsonb_typeof(${cookbook.rawJson}->'chapters') = 'array'
-                THEN ${cookbook.rawJson}->'chapters'
+              CASE WHEN jsonb_typeof(c."rawJson"->'bundleManifest'->'images') = 'array'
+                THEN c."rawJson"->'bundleManifest'->'images'
                 ELSE '[]'::jsonb
               END
-            ) AS ch(chapter),
-            LATERAL jsonb_array_elements(
-              CASE WHEN jsonb_typeof(ch.chapter->'items') = 'array'
-                THEN ch.chapter->'items'
-                ELSE '[]'::jsonb
-              END
-            ) AS it(item)
-            WHERE it.item->>'kind' = ${COOKBOOK_RECIPE_ITEM_KIND}
-              AND it.item->>'id' = ${sourceRecipeId}
+            ) AS a(asset)
+            WHERE a.asset->>'source_path' = coalesce(
+              ${photoPath ?? null}::text,
+              matched.hero_path
+            )
             LIMIT 1
-          )
-        )
+          ) ELSE NULL END AS "bundleAsset"
+        FROM "Cookbook" c
+        LEFT JOIN LATERAL (
+          SELECT
+            jsonb_build_object(
+              'name', it.item->>'name',
+              'photos', coalesce(it.item->'photos', '[]'::jsonb)
+            ) AS recipe_item,
+            it.item->'photos'->0->>'path' AS hero_path
+          FROM jsonb_array_elements(
+            CASE WHEN jsonb_typeof(c."rawJson"->'chapters') = 'array'
+              THEN c."rawJson"->'chapters'
+              ELSE '[]'::jsonb
+            END
+          ) AS ch(chapter),
+          LATERAL jsonb_array_elements(
+            CASE WHEN jsonb_typeof(ch.chapter->'items') = 'array'
+              THEN ch.chapter->'items'
+              ELSE '[]'::jsonb
+            END
+          ) AS it(item)
+          WHERE it.item->>'kind' = ${COOKBOOK_RECIPE_ITEM_KIND}
+            AND it.item->>'id' = ${sourceRecipeId}
+          LIMIT 1
+        ) AS matched ON TRUE
+        WHERE c.id = ${cookbookId} AND ${notDeleted("c")}
         LIMIT 1
-      ) ELSE NULL END`,
-    })
-    .from(cookbook)
-    .where(and(eq(cookbook.id, cookbookId), notDeleted(cookbook)))
-    .limit(1);
+      `,
+      "objects",
+    ),
+  );
 
   const row = rows[0];
   if (!row) {

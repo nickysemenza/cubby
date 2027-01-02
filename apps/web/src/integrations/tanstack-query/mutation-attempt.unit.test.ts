@@ -496,12 +496,10 @@ describe("mutation-attempt", () => {
     await resumed.confirm();
   });
 
-  it("converges two racing tabs on an absent key to one attemptId with Web Locks and with lockless settle fallback", async () => {
-    // 1. Web Locks API serializes read+write across tabs.
-    const lockedLocal = createMemoryStorage();
+  function createMockLocks() {
     const queues = new Map<string, Promise<unknown>>();
     const lockNames: string[] = [];
-    const mockLocks = {
+    const locks = {
       async request<T>(
         name: string,
         callback: () => Promise<T> | T,
@@ -526,6 +524,13 @@ describe("mutation-attempt", () => {
         }
       },
     };
+    return { locks, lockNames };
+  }
+
+  it("converges two racing tabs on an absent key to one attemptId with Web Locks and with lockless settle fallback", async () => {
+    // 1. Web Locks API serializes read+write across tabs.
+    const lockedLocal = createMemoryStorage();
+    const { locks: mockLocks, lockNames } = createMockLocks();
     let lockedSeq = 0;
     const lockedTabA = createMutationAttemptStore({
       storage: lockedLocal,
@@ -588,32 +593,7 @@ describe("mutation-attempt", () => {
 
   it("serializes state transitions under the same Web Lock so a stale handle cannot clobber a newer tab's re-acquired key", async () => {
     const sharedLocal = createMemoryStorage();
-    const queues = new Map<string, Promise<unknown>>();
-    const lockCalls: string[] = [];
-    const mockLocks = {
-      async request<T>(
-        name: string,
-        callback: () => Promise<T> | T,
-      ): Promise<T> {
-        lockCalls.push(name);
-        const previous = queues.get(name) ?? Promise.resolve();
-        let release!: () => void;
-        const gate = new Promise<void>((resolve) => {
-          release = resolve;
-        });
-        queues.set(
-          name,
-          previous.then(() => gate),
-        );
-        await previous;
-        try {
-          await Promise.resolve();
-          return await callback();
-        } finally {
-          release();
-        }
-      },
-    };
+    const { locks: mockLocks, lockNames: lockCalls } = createMockLocks();
 
     let seq = 0;
     const mintAttemptId = () => `ser-${++seq}`;
@@ -670,30 +650,7 @@ describe("mutation-attempt", () => {
 
   it("persists uncertain when another tab resumes a pending key so Tab 1 clear() on 401 keeps K1 intact for Tab 2", async () => {
     const sharedLocal = createMemoryStorage();
-    const queues = new Map<string, Promise<unknown>>();
-    const mockLocks = {
-      async request<T>(
-        name: string,
-        callback: () => Promise<T> | T,
-      ): Promise<T> {
-        const previous = queues.get(name) ?? Promise.resolve();
-        let release!: () => void;
-        const gate = new Promise<void>((resolve) => {
-          release = resolve;
-        });
-        queues.set(
-          name,
-          previous.then(() => gate),
-        );
-        await previous;
-        try {
-          await Promise.resolve();
-          return await callback();
-        } finally {
-          release();
-        }
-      },
-    };
+    const { locks: mockLocks } = createMockLocks();
 
     let seq = 0;
     const mintAttemptId = () => `cross-${++seq}`;

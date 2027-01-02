@@ -126,16 +126,10 @@ function issuesFromThrown(error: UnparsedError): readonly EntityEditIssue[] {
   return [{ message: getErrorMessage(error), source: "client" }];
 }
 
-/**
- * Hosts commonly construct a request inline. Preserve an in-progress draft
- * across referentially-new but structurally-identical request objects, while a
- * record, seed, context, intent, or surface change still resets deliberately.
- */
-function useStableEntityEditRequest<E extends EditableEntity>(
-  request: RuntimeEntityEditRequest<E>,
-): RuntimeEntityEditRequest<E> {
-  const last = useRef(request);
-  if (!isEqual(last.current, request)) last.current = request;
+/** Keeps a structurally-equal value referentially stable across renders. */
+export function useStableValue<T>(value: T): T {
+  const last = useRef(value);
+  if (!isEqual(last.current, value)) last.current = value;
   return last.current;
 }
 
@@ -149,7 +143,10 @@ export function useEntityEditSession<E extends EditableEntity>(
 ): EntityEditSession<E> {
   const queryClient = useQueryClient();
   useEntityMetadata(request.entity);
-  const stableRequest = useStableEntityEditRequest(request);
+  // Hosts commonly construct a request inline. Preserve an in-progress draft
+  // across referentially-new but structurally-identical request objects, while a
+  // record, seed, context, intent, or surface change still resets deliberately.
+  const stableRequest = useStableValue(request);
   const commands = useEntityCommands(stableRequest.entity, options);
   const resolved = useMemo(
     () => resolveEntityEdit(queryClient, stableRequest),
@@ -211,6 +208,7 @@ export function useEntityEditSession<E extends EditableEntity>(
   const attemptGeneration = useRef(0);
   const invalidateAttempt = useCallback(() => {
     attemptGeneration.current++;
+    setIsBuilding(false);
   }, []);
   useLayoutEffect(() => {
     setSubmitIssues(NO_ISSUES);
@@ -287,8 +285,8 @@ export function useEntityEditSession<E extends EditableEntity>(
       const issues = issuesFromThrown(error);
       result = { ok: false, issues };
     }
-    setIsBuilding(false);
     if (generation === attemptGeneration.current) {
+      setIsBuilding(false);
       if (!result.ok) {
         setSubmitIssues(result.issues);
         setSubmitError(thrown);

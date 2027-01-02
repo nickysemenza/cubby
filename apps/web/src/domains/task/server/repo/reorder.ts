@@ -74,9 +74,16 @@ export const reorderTasks = async (
       })),
     );
     const { status, projectId, trade } = move?.patch ?? {};
-    if (move && [status, projectId, trade].some((value) => value !== undefined))
+    let movedId: (typeof rankedIds)[number] | null = null;
+    if (
+      move &&
+      [status, projectId, trade].some((value) => value !== undefined)
+    ) {
       await moveTask(tx, move.id, { status, projectId, trade }, actor);
-    if (!position) return rankedIds;
+      movedId = await resolveOrThrow(tx, "task", move.id);
+    }
+    if (!position)
+      return movedId ? [...new Set([...rankedIds, movedId])] : rankedIds;
 
     const placed = await resolveOrThrow(tx, "task", position.id);
     const column = await tx
@@ -124,7 +131,7 @@ export const reorderTasks = async (
       .update(task)
       .set({ updatedAt: new Date() })
       .where(sql`${task.id} = ${placed}`);
-    return [...new Set([...rankedIds, placed])];
+    return [...new Set([...rankedIds, ...(movedId ? [movedId] : []), placed])];
   });
   return readTasksByIds(db, touched);
 };

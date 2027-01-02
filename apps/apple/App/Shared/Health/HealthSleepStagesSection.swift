@@ -5,6 +5,54 @@ import CubbyKit
 import Observation
 import SwiftUI
 
+/// Shared generation-guarded `plot.catalog` + `plot.query` loader for Health archive charts.
+@MainActor
+final class HealthPlotLoader {
+    private var generation = 0
+
+    enum Outcome {
+        case stale
+        case unavailable(healthAuthorized: Bool)
+        case loaded(PlotQueryOutput)
+        case failed(message: String?)
+    }
+
+    func invalidate() {
+        generation += 1
+    }
+
+    func load(
+        member: LedgerPartyShortcode?,
+        client: CubbyClient,
+        forceRefreshCatalog: Bool,
+        diagnosticContext: String,
+        request: (PlotCatalogOutput) -> PlotQueryInput?
+    ) async -> Outcome {
+        generation += 1
+        let current = generation
+        do {
+            let catalog = try await client.cachedPlotCatalog(
+                PlotCatalogInput(member: member), forceRefresh: forceRefreshCatalog)
+            try Task.checkCancellation()
+            guard current == generation else { return .stale }
+            guard let query = request(catalog) else {
+                return .unavailable(healthAuthorized: catalog.healthAuthorized)
+            }
+            let output = try await client.plotQuery(query)
+            try Task.checkCancellation()
+            guard current == generation else { return .stale }
+            return .loaded(output)
+        } catch {
+            guard !error.isCancellation, current == generation else { return .stale }
+            let message = HealthPresentation.chartFailureMessage(for: error)
+            if message != nil {
+                Diagnostics.report(error, context: diagnosticContext)
+            }
+            return .failed(message: message)
+        }
+    }
+}
+
 /// The archive's sleep-stage nights. It asks `plot.catalog` first and keeps no frame unless that
 /// member's Health is readable, so a refused or unconnected member never sees a broken chart.
 /// A failed load drops the last nights too: they may be another range's, or no longer readable.
@@ -16,7 +64,7 @@ final class HealthSleepStagesModel {
     private(set) var frame: PlotFrame?
     private(set) var failure: String?
     private(set) var hasObservedNights = false
-    private var generation = 0
+    private let loader = HealthPlotLoader()
 
     /// Time awake draws under the zero line, as on web, and never joins the night's total.
     static let belowZeroStages: Set<String> = ["awake"]
@@ -42,38 +90,36 @@ final class HealthSleepStagesModel {
         member: LedgerPartyShortcode?, client: CubbyClient, forceRefreshCatalog: Bool = false,
         now: Date = .now
     ) async {
-        generation += 1
-        let current = generation
-        do {
-            let catalog = try await client.cachedPlotCatalog(
-                PlotCatalogInput(member: member), forceRefresh: forceRefreshCatalog)
-            try Task.checkCancellation()
-            guard current == generation else { return }
-            guard catalog.healthAuthorized, catalog.metrics.contains(where: { $0.id == .healthSleepStages }),
-                let request = Self.request(
-                    member: member, nights: nights, today: HouseholdDay.string(for: now))
+        let outcome = await loader.load(
+            member: member,
+            client: client,
+            forceRefreshCatalog: forceRefreshCatalog,
+            diagnosticContext: "health.sleep-stages"
+        ) { catalog in
+            guard catalog.healthAuthorized, catalog.metrics.contains(where: { $0.id == .healthSleepStages })
             else {
-                frame = nil
-                failure = nil
-                hasObservedNights = false
-                selection.release()
-                return
+                return nil
             }
-            let output = try await client.plotQuery(request)
-            try Task.checkCancellation()
-            guard current == generation else { return }
+            return Self.request(member: member, nights: nights, today: HouseholdDay.string(for: now))
+        }
+        switch outcome {
+        case .stale:
+            return
+        case .unavailable:
+            frame = nil
+            failure = nil
+            hasObservedNights = false
+            selection.release()
+        case .loaded(let output):
             let loaded = PlotAdapter.frame(output, negativeKeys: Self.belowZeroStages)
             frame = loaded
             if Self.hasNights(loaded) { hasObservedNights = true }
             failure = nil
-        } catch {
-            guard !error.isCancellation, current == generation else { return }
+        case .failed(let message):
             frame = nil
             selection.release()
-            failure = HealthPresentation.chartFailureMessage(for: error)
-            if failure != nil {
-                Diagnostics.report(error, context: "health.sleep-stages")
-            } else {
+            failure = message
+            if message == nil {
                 hasObservedNights = false
             }
         }
@@ -81,7 +127,7 @@ final class HealthSleepStagesModel {
 
     /// A new member starts clean.
     func reset() {
-        generation += 1
+        loader.invalidate()
         frame = nil
         failure = nil
         hasObservedNights = false

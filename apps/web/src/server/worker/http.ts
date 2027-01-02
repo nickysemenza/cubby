@@ -340,14 +340,10 @@ async function finishResponse(
   );
   if (fallbackEventId)
     correlatedResponse.headers.set("x-sentry-event-id", fallbackEventId);
-  if (correlatedResponse.status !== 101)
-    correlatedResponse.headers.set(
-      "server-timing",
-      serverTimingHeader(
-        performance.now() - handlerStartedAt,
-        invocationOrdinal,
-      ),
-    );
+  correlatedResponse.headers.set(
+    "server-timing",
+    serverTimingHeader(performance.now() - handlerStartedAt, invocationOrdinal),
+  );
   if (request.method === "HEAD") {
     finishWasm();
     span.setAttributes({

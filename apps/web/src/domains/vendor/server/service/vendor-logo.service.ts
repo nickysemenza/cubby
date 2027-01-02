@@ -275,6 +275,7 @@ async function fetchAndAttachVendorLogoWithPorts<
 
   let readyToCommit = false;
   let entityId: TEntityId;
+  let failed = false;
   try {
     entityId = await ports.replaceVendorLogo(
       database,
@@ -298,27 +299,23 @@ async function fetchAndAttachVendorLogoWithPorts<
         ...(options?.beforeWrite ? { beforeWrite: options.beforeWrite } : {}),
       },
     );
-    if (!readyToCommit) {
-      try {
-        await ports.deleteUploadedObject(key);
-      } catch (cleanupError) {
-        log.error("Failed to roll back skipped vendor logo object", {
-          error: cleanupError,
-        });
-      }
-    }
   } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
     // A failed commit acknowledgment can leave the new object referenced.
     if (!readyToCommit) {
       try {
         await ports.deleteUploadedObject(key);
       } catch (cleanupError) {
-        log.error("Failed to roll back vendor logo object", {
-          error: cleanupError,
-        });
+        log.error(
+          failed
+            ? "Failed to roll back vendor logo object"
+            : "Failed to roll back skipped vendor logo object",
+          { error: cleanupError },
+        );
       }
     }
-    throw error;
   }
   return { output: await ports.readVendorById(database, entityId), entityId };
 }

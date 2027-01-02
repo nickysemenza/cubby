@@ -55,9 +55,13 @@ import {
 import { recordChange } from "~/server/generic/changes/repo/change";
 
 /** Product fields the backfill may fill from retained order lines. */
-const BACKFILL_FIELDS = ["brandId", "model", "color", "size"] as const;
-export const BACKFILL_HELD_FIELDS = [...BACKFILL_FIELDS] as const;
-type BackfillField = (typeof BACKFILL_FIELDS)[number];
+export const BACKFILL_HELD_FIELDS = [
+  "brandId",
+  "model",
+  "color",
+  "size",
+] as const;
+type BackfillField = (typeof BACKFILL_HELD_FIELDS)[number];
 
 export type AgreedStructuredIdentity = {
   brandId: VendorId | null;
@@ -186,10 +190,6 @@ export const backfillProductRow = z.object({
 });
 export type BackfillProductRow = z.infer<typeof backfillProductRow>;
 
-// ---------------------------------------------------------------------------
-// Order-line Brand resolution (batched)
-// ---------------------------------------------------------------------------
-
 /**
  * The Brand an order line names, as `extractOrderLineStructuredIdentity`
  * resolves it: an explicit brand binds the seller when it is one of the
@@ -260,10 +260,6 @@ export async function resolveExplicitBrands(
   });
   return resolved;
 }
-
-// ---------------------------------------------------------------------------
-// Page guards and planning
-// ---------------------------------------------------------------------------
 
 export type BackfillGuards = {
   /** Live Products by id, read right before planning (locked in a write). */
@@ -516,10 +512,6 @@ export async function loadBackfillGuards(
   );
   return { current, held, identityPeers, liveBrands };
 }
-
-// ---------------------------------------------------------------------------
-// Set-based write
-// ---------------------------------------------------------------------------
 
 type ProductFieldsPlan = NonNullable<ReturnType<typeof fieldsPlanOf>>;
 

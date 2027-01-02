@@ -102,14 +102,11 @@ async function withTimeout<T>(
 ): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
-  const settled = promise.catch((error) => {
-    throw error;
-  });
   // SILENT: prevent unhandled rejection if the deadline fires before the underlying call settles.
-  void settled.catch(() => undefined);
+  void promise.catch(() => undefined);
   try {
     return await Promise.race([
-      settled,
+      promise,
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => reject(new Error(message)), timeoutMs);
         // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- relays the abort reason unchanged

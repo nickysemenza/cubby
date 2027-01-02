@@ -4,6 +4,7 @@ import {
   defaultVal,
   hiddenField,
   inheritanceModeField,
+  inheritedFieldExplanationPaths,
   idField,
   optionalVal,
   readField,
@@ -42,27 +43,6 @@ import {
   projectRollupResult,
 } from "@cubby/schemas/project-output-fields";
 
-const inheritedFieldExplanationPaths = <F extends string>(field: F) => ({
-  projections: {
-    list: field,
-    detail: field,
-    summary: field,
-  },
-  sourceDependencies: [
-    {
-      path: `fields.${field}.result.decision.provenance.source`,
-      label: "Source",
-    },
-    {
-      path: `fields.${field}.current.assignment.value`,
-      label: "Stored override",
-    },
-    {
-      path: `fields.${field}.current.controls.reset.preview.result.decision.outcome.value`,
-      label: "Inherited value",
-    },
-  ],
-});
 import {
   MAX_PROJECT_TREE_DEPTH,
   HOUSEHOLD_PROJECT_SHORTCODE,

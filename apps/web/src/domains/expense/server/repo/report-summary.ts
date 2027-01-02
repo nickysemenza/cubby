@@ -5,7 +5,11 @@ import type {
 } from "@cubby/schemas/entity-report";
 import { purchaseSettlementKinds } from "@cubby/schemas/financial-transaction";
 import { financialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
-import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type LedgerPartyId,
+} from "@cubby/schemas/identifiers";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { and, eq, inArray } from "drizzle-orm";
 
@@ -164,16 +168,79 @@ async function loadPurchaseSettlementEvidence(
   };
 }
 
-function findSolePaymentAccount(
-  evidence: PurchaseSettlementEvidence | null,
+export function findSolePaymentAccount(
+  accounts: readonly PaymentAccount[],
 ): PaymentAccount | null {
   const distinctAccounts = new Map<string, PaymentAccount>();
-  for (const payment of evidence?.qualifyingPayments ?? []) {
+  for (const payment of accounts) {
     distinctAccounts.set(payment.accountShortcode, payment);
   }
   return distinctAccounts.size === 1
     ? [...distinctAccounts.values()][0]!
     : null;
+}
+
+export async function loadLedgerPartiesById(
+  client: ReturnType<typeof unwrapDb>,
+  ids: readonly LedgerPartyId[],
+): Promise<Map<string, PartyInfo>> {
+  const uniqueIds = [...new Set(ids)];
+  const rows =
+    uniqueIds.length > 0
+      ? await client
+          .select({
+            id: ledgerParty.id,
+            shortcode: ledgerParty.shortcode,
+            name: ledgerParty.name,
+          })
+          .from(ledgerParty)
+          .where(
+            and(inArray(ledgerParty.id, uniqueIds), notDeleted(ledgerParty)),
+          )
+      : [];
+  const byId = new Map<string, PartyInfo>();
+  for (const row of rows) {
+    byId.set(row.id, {
+      shortcode: parseShortcodeFor("ledgerParty", row.shortcode),
+      name: row.name,
+    });
+  }
+  return byId;
+}
+
+function buildUnpricedAttributionRows(
+  explicitRows: readonly { partyId: string | null; weight: number }[],
+  explicitParties: ReadonlyMap<string, PartyInfo>,
+  skippedText: string,
+  explicitNote?: string,
+): ReportRecordRow[] {
+  if (explicitRows.length > 0) {
+    return explicitRows.map((row) => {
+      const party = row.partyId ? explicitParties.get(row.partyId) : null;
+      return {
+        entity: party ? "ledgerParty" : null,
+        id: party?.shortcode ?? null,
+        title: row.partyId
+          ? (party?.name ?? "Unknown person")
+          : "Unattributed (explicit)",
+        trailing: countLabel(row.weight, "share"),
+        badges: [{ label: "Set by a member", tone: "positive" as const }],
+        ...(explicitNote
+          ? { lines: [{ text: explicitNote, tone: "muted" as const }] }
+          : {}),
+      };
+    });
+  }
+  return [
+    {
+      entity: null,
+      id: null,
+      title: "Not computed yet",
+      trailing: null,
+      state: { kind: "skipped", label: "Unpriced" },
+      lines: [{ text: skippedText, tone: "muted" }],
+    },
+  ];
 }
 
 function buildRecordedAttributionRow(
@@ -235,41 +302,12 @@ function buildFunderRows(input: {
   } = input;
 
   if (isUnpriced) {
-    if (explicitFunders.length > 0) {
-      return explicitFunders.map((row) => {
-        const party = row.partyId ? explicitParties.get(row.partyId) : null;
-        return {
-          entity: party ? "ledgerParty" : null,
-          id: party?.shortcode ?? null,
-          title: row.partyId
-            ? (party?.name ?? "Unknown person")
-            : "Unattributed (explicit)",
-          trailing: countLabel(row.weight, "share"),
-          badges: [{ label: "Set by a member", tone: "positive" as const }],
-          lines: [
-            {
-              text: "The amount follows once this expense has a cost.",
-              tone: "muted" as const,
-            },
-          ],
-        };
-      });
-    }
-    return [
-      {
-        entity: null,
-        id: null,
-        title: "Not computed yet",
-        trailing: null,
-        state: { kind: "skipped", label: "Unpriced" },
-        lines: [
-          {
-            text: "Add a cost to see who funded it.",
-            tone: "muted",
-          },
-        ],
-      },
-    ];
+    return buildUnpricedAttributionRows(
+      explicitFunders,
+      explicitParties,
+      "Add a cost to see who funded it.",
+      "The amount follows once this expense has a cost.",
+    );
   }
 
   const out: ReportRecordRow[] = [];
@@ -485,35 +523,11 @@ function buildBeneficiaryRows(input: {
   } = input;
 
   if (isUnpriced) {
-    if (explicitBeneficiaries.length > 0) {
-      return explicitBeneficiaries.map((row) => {
-        const party = row.partyId ? explicitParties.get(row.partyId) : null;
-        return {
-          entity: party ? "ledgerParty" : null,
-          id: party?.shortcode ?? null,
-          title: row.partyId
-            ? (party?.name ?? "Unknown person")
-            : "Unattributed (explicit)",
-          trailing: countLabel(row.weight, "share"),
-          badges: [{ label: "Set by a member", tone: "positive" as const }],
-        };
-      });
-    }
-    return [
-      {
-        entity: null,
-        id: null,
-        title: "Not computed yet",
-        trailing: null,
-        state: { kind: "skipped", label: "Unpriced" },
-        lines: [
-          {
-            text: "Add a cost to see who it was for.",
-            tone: "muted",
-          },
-        ],
-      },
-    ];
+    return buildUnpricedAttributionRows(
+      explicitBeneficiaries,
+      explicitParties,
+      "Add a cost to see who it was for.",
+    );
   }
 
   const out: ReportRecordRow[] = [];
@@ -657,19 +671,8 @@ export async function expenseAttributionSummary(
   ];
 
   const client = unwrapDb(db);
-  const [partyRowsById, partyRowsByCode] = await Promise.all([
-    partyUuids.length > 0
-      ? client
-          .select({
-            id: ledgerParty.id,
-            shortcode: ledgerParty.shortcode,
-            name: ledgerParty.name,
-          })
-          .from(ledgerParty)
-          .where(
-            and(inArray(ledgerParty.id, partyUuids), notDeleted(ledgerParty)),
-          )
-      : Promise.resolve([]),
+  const [partiesById, partyRowsByCode] = await Promise.all([
+    loadLedgerPartiesById(client, partyUuids),
     explicitCodes.length > 0
       ? client
           .select({
@@ -687,13 +690,6 @@ export async function expenseAttributionSummary(
       : Promise.resolve([]),
   ]);
 
-  const partiesById = new Map<string, PartyInfo>();
-  for (const row of partyRowsById) {
-    partiesById.set(row.id, {
-      shortcode: parseShortcodeFor("ledgerParty", row.shortcode),
-      name: row.name,
-    });
-  }
   const partiesByCode = new Map<string, PartyInfo>();
   for (const row of partyRowsByCode) {
     const shortcode = parseShortcodeFor("ledgerParty", row.shortcode);
@@ -705,7 +701,9 @@ export async function expenseAttributionSummary(
     (row) => row.role === "beneficiary",
   );
   const isUnpriced = record.cost === null;
-  const solePaymentAccount = findSolePaymentAccount(evidence);
+  const solePaymentAccount = findSolePaymentAccount(
+    evidence?.qualifyingPayments ?? [],
+  );
 
   const blocks: ReportBlock[] = [
     {

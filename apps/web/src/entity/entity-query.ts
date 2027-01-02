@@ -18,6 +18,16 @@ export const usdaRouteId: (fdcId: number) => string = String;
  * "how do I fetch entity X by id": the kernel detail read for every kernel
  * entity, and USDA's external catalog by its numeric route id.
  */
+export function entityPreviewQueryOptions(
+  entity: "usda-food",
+  id: string,
+): ReturnType<typeof usdaFood.detail.queryOptions>;
+export function entityPreviewQueryOptions(
+  entity: Entity,
+  id: string,
+):
+  | ReturnType<typeof usdaFood.detail.queryOptions>
+  | ReturnType<ReturnType<typeof entityDetailFor>["queryOptions"]>;
 export function entityPreviewQueryOptions(entity: Entity, id: string) {
   if (entity === "usda-food") {
     return usdaFood.detail.queryOptions({ id: fdcIdFromParam(id) });
@@ -44,9 +54,7 @@ export function prefetchEntityPreview(
 ): Promise<void> {
   if (entity === "usda-food") {
     return queryClient.prefetchQuery(
-      speculativeQueryOptions(
-        usdaFood.detail.queryOptions({ id: fdcIdFromParam(id) }),
-      ),
+      speculativeQueryOptions(entityPreviewQueryOptions(entity, id)),
     );
   }
   if (isDetailEntity(entity)) {

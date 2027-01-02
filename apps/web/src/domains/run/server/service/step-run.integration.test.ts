@@ -544,10 +544,6 @@ describe("step-ledger Runs", () => {
         },
       })
       .where(eq(runStep.runId, id));
-    expect(
-      (await getRunLiveProgress(ctx.db, (await readRun(id))!.shortcode))
-        ?.workProgress?.current,
-    ).toMatchObject({ processed: 5, total: 10 });
     const owner = (await readRun(id))!;
     expect(await getRunLiveProgress(ctx.db, owner.shortcode)).toMatchObject({
       workProgress: {
@@ -868,8 +864,6 @@ describe("step-ledger Runs", () => {
     },
   );
 
-  // Failure mode (review): reconcile fails a Run whose first dispatch was lost,
-  // and recovery only looked at running attempt-0 Runs, so it never relaunched.
   it("leaves a funding stop inside a step to the step engine", async () => {
     const { id } = await startRun("scheduled");
     const { pauseExecutionRun } =

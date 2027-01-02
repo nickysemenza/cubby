@@ -562,7 +562,6 @@ function FormulaResultItem({
 
         {result && <FormulaResultReasons result={result} />}
 
-        {/* Compact trend chart */}
         {result && hasObservedValues && buckets.length > 0 && (
           <div className="rounded-well border border-border bg-well px-3 py-2">
             <SparkStrip
@@ -697,7 +696,6 @@ export function FormulaWorkspace({
         className,
       )}
     >
-      {/* Compact full-width workspace rail */}
       <div className={cn("px-3 py-2", hasBody && "border-b border-border")}>
         <Row justify="between" gap="sm" wrap align="center">
           <Row gap="xs" wrap align="center">
@@ -739,7 +737,6 @@ export function FormulaWorkspace({
         </Row>
       </div>
 
-      {/* Authorized starter library */}
       {startersOpen && (
         <div className="border-b border-border p-3 last:border-b-0">
           <FormulaStartersPanel
@@ -751,7 +748,6 @@ export function FormulaWorkspace({
         </div>
       )}
 
-      {/* Active built-in formula results (distinct from regular data.series) */}
       {mergedResults.length > 0 && (
         <div className="divide-y divide-border">
           {mergedResults.map((item) => (

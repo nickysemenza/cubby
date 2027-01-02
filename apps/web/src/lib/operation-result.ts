@@ -11,7 +11,7 @@ import {
  * it, so it stays client-safe: types and schemas only.
  */
 
-const publicStartValidationIssueSchema = z.object({
+export const publicStartValidationIssueSchema = z.object({
   code: z.string(),
   path: z.array(z.union([z.string(), z.number()])),
   message: z.string(),

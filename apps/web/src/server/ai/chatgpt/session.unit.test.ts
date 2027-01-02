@@ -4,24 +4,12 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { GatewayQuery } from "~/server/ai/gateway-request";
 
-import {
-  ChatGptSession,
-  type CredentialStore,
-  type StoredPlanValue,
-} from "./session";
+import { createOidcJwksVerifier } from "./oidc-id-token";
+import { ChatGptSession, type StoredPlanValue } from "./session";
+import { memoryCredentialStore as memoryStore } from "./session.fixtures";
 
 // Failure modes: concurrent token rotation, losing the replacement on restart,
 // absent permission, stale model selection, and accidentally returning tokens.
-function memoryStore(initial: Iterable<[string, StoredPlanValue]> = []) {
-  const records = new Map<string, StoredPlanValue>(initial);
-  const store: CredentialStore = {
-    get: async (key) => records.get(key),
-    put: async (key, value) => {
-      records.set(key, value);
-    },
-  };
-  return { records, store };
-}
 
 describe("ChatGPT credential ownership", () => {
   // A temporary catalog failure must not orphan a newly authorized renewable session.
@@ -466,5 +454,46 @@ describe("ChatGPT credential ownership", () => {
       refreshToken: null,
       issue: null,
     });
+  });
+
+  it("skips a weak RSA candidate in multi-candidate JWKS and verifies with a valid matching key", async () => {
+    const { publicKey, privateKey } = await generateKeyPair("RS256");
+    const validKey = {
+      ...(await exportJWK(publicKey)),
+      kid: "shared-rotation-kid",
+      alg: "RS256",
+    };
+    const weakKey = {
+      kty: "RSA",
+      kid: "shared-rotation-kid",
+      alg: "RS256",
+      n: Buffer.alloc(64, 1).toString("base64url"),
+      e: "AQAB",
+    };
+    const token = await new SignJWT({ nonce: "example-nonce" })
+      .setProtectedHeader({ alg: "RS256", kid: "shared-rotation-kid" })
+      .setIssuer("https://auth.openai.com")
+      .setAudience("oaiapp_example")
+      .setSubject("example-subject")
+      .setIssuedAt()
+      .setExpirationTime("5m")
+      .sign(privateKey);
+
+    vi.stubGlobal("fetch", async () =>
+      Response.json({ keys: [weakKey, validKey] }),
+    );
+    try {
+      const verify = createOidcJwksVerifier(
+        new URL("https://auth.openai.com/jwks"),
+      );
+      const verified = await verify(token, {
+        issuer: "https://auth.openai.com",
+        audience: "oaiapp_example",
+        requiredClaims: ["sub"],
+      });
+      expect(verified.payload.sub).toBe("example-subject");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

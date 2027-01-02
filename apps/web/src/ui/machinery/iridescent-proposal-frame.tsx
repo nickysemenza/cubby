@@ -23,9 +23,7 @@ export function IridescentProposalFrame({
   ...props
 }: ComponentPropsWithoutRef<"div"> & {
   active?: boolean;
-  /** The proposal pill's wording when `showLabel` is set. */
   label?: string;
-  /** Draw the proposal pill above the children while the frame is active. */
   showLabel?: boolean;
   innerClassName?: string;
   children: ReactNode;

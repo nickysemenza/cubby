@@ -100,33 +100,26 @@ export const inventoryDuplicateUniqueProductsOut = z.array(
   inventoryDuplicateUniqueProductOut,
 );
 
+const rejectOwnerOnInherit = (
+  value: { ownershipMode?: string | null; ownerLedgerPartyId?: string | null },
+  context: z.RefinementCtx,
+) => {
+  if (value.ownershipMode === "inherit" && value.ownerLedgerPartyId != null) {
+    context.addIssue({
+      code: "custom",
+      path: ["ownerLedgerPartyId"],
+      message: "Inherited ownership cannot retain an owner",
+    });
+  }
+};
+
 export const inventoryUpdatePayloadData = z
   .object(generatedInventoryItemFieldSchemas.update)
-  .superRefine((value, context) => {
-    if (
-      value.ownershipMode === "inherit" &&
-      value.ownerLedgerPartyId !== undefined &&
-      value.ownerLedgerPartyId !== null
-    ) {
-      context.addIssue({
-        code: "custom",
-        path: ["ownerLedgerPartyId"],
-        message: "Inherited ownership cannot retain an owner",
-      });
-    }
-  });
+  .superRefine(rejectOwnerOnInherit);
 
 export const inventoryCreatePayloadData = z
   .object(generatedInventoryItemFieldSchemas.create)
-  .superRefine((value, context) => {
-    if (value.ownershipMode === "inherit" && value.ownerLedgerPartyId != null) {
-      context.addIssue({
-        code: "custom",
-        path: ["ownerLedgerPartyId"],
-        message: "Inherited ownership cannot retain an owner",
-      });
-    }
-  });
+  .superRefine(rejectOwnerOnInherit);
 
 /** One product to stock at a shared location; every item lands at the payload `locationId`. */
 const inventoryBulkAddItem = z.object({

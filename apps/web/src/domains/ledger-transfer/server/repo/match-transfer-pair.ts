@@ -5,6 +5,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { and, desc, eq, gte, inArray, isNull, lte, ne, or } from "drizzle-orm";
 
+import { loadActiveFinancialTransaction } from "~/domains/financial-transaction/server/repo/load-financial-transaction";
 import {
   insertMoneyAssignments,
   moneyPatchSql,
@@ -16,6 +17,7 @@ import {
 import {
   isTransferPairKind,
   TRANSFER_WINDOW_DAYS,
+  transferPairDedupeKey,
 } from "~/domains/ledger-transfer/server/policy/transfer-kind";
 import {
   transferEvidenceLegFields,
@@ -294,6 +296,7 @@ async function loadDistinctPairPredicate(
             ...subjects,
           ]),
           inArray(decision.other, subjects),
+          inArray(decision.field, subjects),
         ),
       ),
     )
@@ -642,14 +645,7 @@ export async function matchTransferPair(
   const actor = options?.actor ?? systemActor();
   return withMoneyLock(db, async (tx) => {
     const q = repositoryQueries(tx);
-    const id = parseEntityId("financialTransaction", transactionId);
-    const [anchor] = await q
-      .select()
-      .from(financialTransaction)
-      .where(
-        and(eq(financialTransaction.id, id), notDeleted(financialTransaction)),
-      )
-      .limit(1);
+    const anchor = await loadActiveFinancialTransaction(tx, transactionId);
 
     if (!anchor) return { kind: "noop", reason: "missing_transaction" };
     if (!isTransferPairKind(anchor.kind)) {
@@ -946,7 +942,7 @@ export async function linkConfirmedTransferPair(
   if (outflow.bank.accountId === inflow.bank.accountId) {
     throw createAppError(
       "CONSTRAINT_VIOLATION",
-      `Both legs are both on account ${outflow.accountShortcode}; a pair spans distinct accounts.`,
+      `Both legs are on account ${outflow.accountShortcode}; a pair spans distinct accounts.`,
     );
   }
   for (const leg of [outflow, inflow]) {
@@ -998,7 +994,6 @@ export async function linkConfirmedTransferPair(
   );
   const legChanges = await linkTransferLegs(tx, created.id, classified);
 
-  const pairKey = [outflow.bank.id, inflow.bank.id].sort().join("|");
   await Promise.all([
     logAuditEntry(tx, actor, {
       entityKind: "ledgerTransfer",
@@ -1027,7 +1022,10 @@ export async function linkConfirmedTransferPair(
       action: "update",
       changes: legChanges.get(inflow.bank.id)!,
     }),
-    dismissNeedsYouByDedupeKey(tx, `duplicate:transfer:${pairKey}`),
+    dismissNeedsYouByDedupeKey(
+      tx,
+      transferPairDedupeKey(outflow.bank.id, inflow.bank.id),
+    ),
     dismissNeedsYouForRecord(tx, "financialTransaction", outflow.bank.id),
     dismissNeedsYouForRecord(tx, "financialTransaction", inflow.bank.id),
   ]);

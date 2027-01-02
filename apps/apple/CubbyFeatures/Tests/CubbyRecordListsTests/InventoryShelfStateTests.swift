@@ -151,20 +151,21 @@ struct InventoryShelfStateTests {
         inferred.ownershipEvidenceFingerprint = "sample-evidence"
         let request = InventoryShelfEditorRequest(item: inferred, section: .reminder(tag: "Repair"))
 
-        #expect(request.confirmedEditorItem(explicit) == explicit)
-        #expect(request.confirmedEditorItem(inferred) == nil)
+        #expect(request.confirmedOwnershipItem(explicit, destination: request.item.id) == explicit)
+        #expect(request.matchesCareContext(explicit))
+        #expect(request.confirmedOwnershipItem(inferred, destination: request.item.id) == nil)
         #expect(request.refreshBlocker(updated: inferred, splitQuantity: nil) == .stockOrAccessChanged)
-        #expect(request.confirmedEditorItem(nil) == nil)
+        #expect(request.confirmedOwnershipItem(nil, destination: request.item.id) == nil)
 
         var untagged = explicit
         untagged.care.groups = []
-        #expect(request.confirmedEditorItem(untagged) == nil)
+        #expect(!request.matchesCareContext(untagged))
         var moved = explicit
         moved.id = InventoryEntryCode("INV-DIFFERENT")
-        #expect(request.confirmedEditorItem(moved) == nil)
+        #expect(request.confirmedOwnershipItem(moved, destination: request.item.id) == nil)
         var shared = explicit
         shared.owner = nil
-        #expect(request.confirmedEditorItem(shared) == nil)
+        #expect(request.confirmedOwnershipItem(shared, destination: request.item.id) == nil)
     }
 
     @Test func mergedOwnershipFollowsTheReturnedItemForReviewWithoutReopeningAnEditor() throws {
@@ -180,7 +181,7 @@ struct InventoryShelfStateTests {
         merged.ownershipEvidenceFingerprint = nil
         #expect(destination == merged.id)
         #expect(request.confirmedOwnershipItem(merged, destination: destination) == merged)
-        #expect(request.confirmedEditorItem(merged) == nil)
+        #expect(request.confirmedOwnershipItem(merged, destination: request.item.id) == nil)
         #expect(request.confirmedOwnershipItem(nil, destination: destination) == nil)
         #expect(request.confirmedOwnershipItem(inferred, destination: destination) == nil)
 

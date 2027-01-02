@@ -256,37 +256,24 @@ async function reportEvaluationFailure(
     body: JSON.stringify({ action, id }),
   });
   const reportBody = await report.text();
-  if (action === "refused") {
-    if (report.status !== 200) {
-      const reportError = new Error(
-        `Evaluation budget refused-report failed (${report.status}): ${reportBody.slice(0, 400)}`,
+  const expectedStop =
+    action !== "refused" &&
+    report.status === 403 &&
+    reportBody.includes("Unknown physical-call outcome");
+  if (!expectedStop && report.status !== 200) {
+    const label = action === "refused" ? "refused" : "failure";
+    const subject = action === "refused" ? "refusal" : "failure";
+    const reportError = new Error(
+      `Evaluation budget ${label}-report failed (${report.status}): ${reportBody.slice(0, 400)}`,
+    );
+    if (classifyError !== undefined) {
+      throw new AggregateError(
+        [classifyError, reportError],
+        `Evaluation ${subject} classification and budget report failed`,
+        { cause: classifyError },
       );
-      if (classifyError !== undefined) {
-        throw new AggregateError(
-          [classifyError, reportError],
-          "Evaluation refusal classification and budget report failed",
-          { cause: classifyError },
-        );
-      }
-      throw reportError;
     }
-  } else {
-    const expectedStop =
-      report.status === 403 &&
-      reportBody.includes("Unknown physical-call outcome");
-    if (!expectedStop && report.status !== 200) {
-      const reportError = new Error(
-        `Evaluation budget failure-report failed (${report.status}): ${reportBody.slice(0, 400)}`,
-      );
-      if (classifyError !== undefined) {
-        throw new AggregateError(
-          [classifyError, reportError],
-          "Evaluation failure classification and budget report failed",
-          { cause: classifyError },
-        );
-      }
-      throw reportError;
-    }
+    throw reportError;
   }
   if (classifyError !== undefined) throw classifyError;
 }

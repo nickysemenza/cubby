@@ -2137,4 +2137,48 @@ describe("accepted source financial reconciliation", () => {
         ),
     ).toEqual([1500n, 2500n]);
   });
+
+  it("reports null spend in accepted source preview for an unpriced foreign Purchase without a priced allocation", async () => {
+    const w = await world();
+    const { association } = await seedRetainedPredecessor(w);
+    const expenseRow = w.initial.expenses[0]!;
+    // Convert the Purchase to an unpriced foreign order with no priced allocation Expense.
+    await w.database
+      .update(expense)
+      .set({ cost: null, lineBasis: "item_line" })
+      .where(eq(expense.id, expenseRow.id));
+    await w.database
+      .update(sourceOrderObservation)
+      .set({
+        extraction: {
+          status: "ready",
+          candidate: {
+            ...candidate,
+            currency: "EUR",
+            printedGrandTotal: 40,
+            lines: [{ ...candidate.lines[0]!, amount: 40 }],
+          },
+        },
+      })
+      .where(eq(sourceOrderObservation.id, association.acceptedObservationId!));
+
+    const preview = await prepareSourceOrderReconciliation(
+      ctx.db,
+      {
+        sourceOrderId: association.id,
+        resolution: {
+          kind: "attach_only",
+          lines: [
+            {
+              lineIndex: 0,
+              expenseId: parseShortcodeFor("expense", expenseRow.shortcode),
+              productId: null,
+            },
+          ],
+        },
+      },
+      ctx.actor,
+    );
+    expect(preview.spend).toEqual({ before: null, after: null, delta: 0 });
+  });
 });

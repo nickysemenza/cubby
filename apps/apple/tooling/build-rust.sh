@@ -43,7 +43,14 @@ CUBBYKIT_ROOT="$APPLE_ROOT/CubbyKit"
 XCFRAMEWORK_OUT="$CUBBYKIT_ROOT/Frameworks/CubbyFFI.xcframework"
 SWIFT_SHIM_DEST="$CUBBYKIT_ROOT/Sources/CubbyFFI/cubby_ffi.swift"
 
-CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/cubby/cargo-target}"
+abs_path() {
+  case "$1" in
+    /*) printf '%s\n' "$1" ;;
+    *) printf '%s/%s\n' "$PWD" "$1" ;;
+  esac
+}
+
+CARGO_TARGET_DIR="$(abs_path "${CARGO_TARGET_DIR:-$HOME/.cache/cubby/cargo-target}")"
 export CARGO_TARGET_DIR
 if [[ -z "${CI:-}" ]]; then
   export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}"
@@ -186,6 +193,9 @@ fi
 # one ~36s serial crate). Independent of --profile, so dist and release share
 # one tool.
 BINDGEN="${CUBBY_UNIFFI_BINDGEN:-}"
+if [[ -n "$BINDGEN" ]]; then
+  BINDGEN="$(abs_path "$BINDGEN")"
+fi
 if [[ -n "$BINDGEN" && -x "$BINDGEN" ]]; then
   echo "==> cubby-ffi: using cached uniffi-bindgen at $BINDGEN"
 else
@@ -237,11 +247,10 @@ rm -rf "$XCFRAMEWORK_OUT"
 mkdir -p "$(dirname "$XCFRAMEWORK_OUT")"
 
 # Every platform slice shares the same headers: the C ABI does not vary
-# across targets, only the compiled code does. Each slice gets its own copy
-# of the headers directory because -create-xcframework wants one per
-# -library argument; the modulemap uniffi-bindgen wrote is renamed to the
-# name Xcode looks for (module.modulemap) so the binary target's headers
-# resolve as a Clang module.
+# across targets, only the compiled code does. A single staged headers
+# directory is passed to each -library argument; the modulemap uniffi-bindgen
+# wrote is renamed to module.modulemap so the binary target's headers resolve
+# as a Clang module.
 HEADERS_STAGE="$BINDINGS_DIR/Headers"
 mkdir -p "$HEADERS_STAGE"
 cp "$GENERATED_HEADER" "$HEADERS_STAGE/"

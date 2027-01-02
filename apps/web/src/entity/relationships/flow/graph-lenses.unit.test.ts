@@ -162,4 +162,63 @@ describe("graph spotlight", () => {
       summarizeSubgraphAnswer("top hubs", [purchase], []).matchingNodeKeys,
     ).toEqual([]);
   });
+
+  it("ranks credit expenses with spend ahead of non-expense records without spend", () => {
+    const flaggedCredit: GraphNodeViewModel = {
+      ...credit,
+      record: { ...credit.record, preview: { cost: -200, status: "overdue" } },
+      totalConnections: 1,
+    };
+    const flaggedTask: GraphNodeViewModel = {
+      ...graphNode({
+        entityKind: "task",
+        entityId: "TSK-7777",
+        label: "Synthetic overdue task",
+        metadata: {},
+        preview: { status: "overdue" },
+      }),
+      totalConnections: 5,
+    };
+
+    const answer = summarizeSubgraphAnswer(
+      "is:overdue",
+      [flaggedTask, flaggedCredit],
+      [],
+    );
+    expect(answer.matchingNodeKeys).toEqual([
+      flaggedCredit.key,
+      flaggedTask.key,
+    ]);
+  });
+
+  it("formats multi-word entity kinds with human labels instead of raw camelCase keys", () => {
+    const categoryA = graphNode({
+      entityKind: "productCategory",
+      entityId: "CAT-1111",
+      label: "Synthetic pantry",
+      metadata: {},
+    });
+    const categoryB = graphNode({
+      entityKind: "productCategory",
+      entityId: "CAT-2222",
+      label: "Synthetic tools",
+      metadata: {},
+    });
+
+    const summary = summarizeSubgraphAnswer(
+      "summary",
+      [categoryA, categoryB],
+      [],
+    );
+    expect(summary.bullets.join(" ")).not.toContain("productCategories");
+    expect(summary.bullets[0]).toMatch(/^2 /u);
+    expect(summary.bullets[0]?.toLowerCase()).toContain("categor");
+
+    const miss = summarizeSubgraphAnswer(
+      "zzz-unmatched-term",
+      [categoryA, categoryB],
+      [],
+    );
+    expect(miss.bullets.join(" ")).not.toContain("productCategories");
+  });
 });

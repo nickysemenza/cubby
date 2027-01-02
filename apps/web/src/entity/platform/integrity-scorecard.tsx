@@ -328,11 +328,6 @@ const PRODUCT_WORKLIST_FILTERS = {
   },
 } as const;
 
-interface IntegrityScorecardOperations {
-  problemsReport: typeof problems.report;
-  repairReferentialLiveness: typeof maintenance.repairReferentialLiveness;
-}
-
 interface ScorecardRow {
   key: ProblemKey;
   def: IntegrityCheckDefinition;
@@ -503,12 +498,15 @@ function RemediationCell({
   onRepaired,
 }: {
   row: ScorecardRow;
-  repairOp: typeof maintenance.repairReferentialLiveness;
+  repairOp?: typeof maintenance.repairReferentialLiveness;
   onInspectReferentialLiveness?: () => void;
-  onRepaired: () => void;
+  onRepaired?: () => void;
 }) {
   const { remediation } = row.def;
   if (remediation?.kind === "referential-liveness") {
+    if (!repairOp || !onRepaired) {
+      return <span className="text-xs text-muted-foreground">—</span>;
+    }
     return (
       <ReferentialLivenessActions
         count={row.skipped || row.timedOut ? null : row.count}
@@ -636,9 +634,9 @@ function ScorecardTable({
   ariaLabel: string;
   rows: readonly ScorecardRow[];
   emptyMessage: string;
-  repairOp: typeof maintenance.repairReferentialLiveness;
+  repairOp?: typeof maintenance.repairReferentialLiveness;
   onInspectReferentialLiveness?: () => void;
-  onRepaired: () => void;
+  onRepaired?: () => void;
 }) {
   const columns: StaticTableColumn<ScorecardRow>[] = useMemo(
     () => [
@@ -714,18 +712,16 @@ function ScorecardTable({
  * are visible in one place.
  */
 export function IntegrityScorecard({
-  operations,
   onInspectReferentialLiveness,
   onRepaired,
 }: {
-  operations: IntegrityScorecardOperations;
   onInspectReferentialLiveness?: () => void;
   onRepaired: () => void;
 }) {
   const [nonZeroOnly, setNonZeroOnly] = useState(false);
 
   const reportQuery = useQuery({
-    ...operations.problemsReport.queryOptions(COUNTS_ONLY_INPUT),
+    ...problems.report.queryOptions(COUNTS_ONLY_INPUT),
     select: (result) => {
       if (!isProblemsCount(result))
         throw new Error("The integrity scan did not return counts.");
@@ -903,7 +899,7 @@ export function IntegrityScorecard({
               ariaLabel="Hard integrity invariants"
               rows={visibleInvariants}
               emptyMessage="All hard integrity invariants are healthy."
-              repairOp={operations.repairReferentialLiveness}
+              repairOp={maintenance.repairReferentialLiveness}
               onInspectReferentialLiveness={onInspectReferentialLiveness}
               onRepaired={handleRefresh}
             />
@@ -924,8 +920,6 @@ export function IntegrityScorecard({
               ariaLabel="Data quality and hygiene"
               rows={visibleHygiene}
               emptyMessage="All data-quality and hygiene checks are clear."
-              repairOp={operations.repairReferentialLiveness}
-              onRepaired={handleRefresh}
             />
           </Section>
 
@@ -940,8 +934,6 @@ export function IntegrityScorecard({
               ariaLabel="Coverage backlogs"
               rows={visibleCoverage}
               emptyMessage="No non-zero coverage backlogs."
-              repairOp={operations.repairReferentialLiveness}
-              onRepaired={handleRefresh}
             />
           </Section>
         </Stack>

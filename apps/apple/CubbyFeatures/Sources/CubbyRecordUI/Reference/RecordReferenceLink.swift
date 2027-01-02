@@ -109,23 +109,23 @@ struct RecordReferenceLabel: View {
         .accessibilityLabel(ref.accessibilityLabel)
         .accessibilityAddTraits(ref.opens ? .isLink : [])
         .task(id: given) { given.requestTitle(in: appModel) }
-        if chrome == .chip {
-            face
+        if chrome == .chip || chrome == .field {
+            let chipped =
+                face
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .chipChrome()
                 .help(ref.label)
-        } else if chrome == .field {
-            face
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .chipChrome()
-                .help(ref.label)
-                .frame(
-                    minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget,
-                    alignment: frameAlignment
-                )
-                .contentShape(Rectangle())
+            if chrome == .field {
+                chipped
+                    .frame(
+                        minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget,
+                        alignment: frameAlignment
+                    )
+                    .contentShape(Rectangle())
+            } else {
+                chipped
+            }
         } else {
             face.help(ref.label)
         }

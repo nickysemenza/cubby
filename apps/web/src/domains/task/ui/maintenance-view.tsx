@@ -46,12 +46,9 @@ export function MaintenanceView({
     typeof search.maintenanceYear === "string"
       ? Number(search.maintenanceYear)
       : NaN;
-  const year =
-    Number.isInteger(requestedYear) &&
-    requestedYear >= 1900 &&
-    requestedYear <= 9999
-      ? requestedYear
-      : Number(householdLocalDate().slice(0, 4));
+  const year = isValidYear(requestedYear)
+    ? requestedYear
+    : Number(householdLocalDate().slice(0, 4));
   const projectIds = history.data?.projectIds ?? [];
   const datedGroups =
     history.data?.groups.filter((group) => group.completedDates.length > 0) ??
@@ -313,6 +310,12 @@ export function MaintenanceView({
   );
 }
 
+const MIN_YEAR = 1900;
+const MAX_YEAR = 9999;
+
+const isValidYear = (value: number): boolean =>
+  Number.isInteger(value) && value >= MIN_YEAR && value <= MAX_YEAR;
+
 function SpendingYearField({
   year,
   onCommit,
@@ -323,8 +326,7 @@ function SpendingYearField({
   const [draft, setDraft] = useState(String(year));
   const commit = () => {
     const value = Number(draft);
-    if (Number.isInteger(value) && value >= 1900 && value <= 9999)
-      onCommit(value);
+    if (isValidYear(value)) onCommit(value);
     else setDraft(String(year));
   };
   return (
@@ -332,8 +334,8 @@ function SpendingYearField({
       <label htmlFor="maintenance-year">Spending year</label>
       <NumberInput
         id="maintenance-year"
-        min={1900}
-        max={9999}
+        min={MIN_YEAR}
+        max={MAX_YEAR}
         step={1}
         inputMode="numeric"
         // A year reads as 2026, not 2,026.

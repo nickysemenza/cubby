@@ -1,17 +1,22 @@
 import { entitySchema } from "@cubby/schemas/entity";
-import { shipmentTimeBasis } from "@cubby/schemas/shipment-evidence";
+import {
+  shipmentTimeBasis,
+  type ShipmentEvidenceSource,
+} from "@cubby/schemas/shipment-evidence";
 import {
   SHIPMENT_IDENTITY_PERIOD_DAYS,
   SHIPMENT_TRACKING_GRAMMAR,
 } from "@cubby/schemas/shipment-fields";
 import { sql, type SQL, type SQLWrapper } from "drizzle-orm";
+import { z } from "zod";
 
+import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 
 /**
- * Shared inline PostgreSQL SQL builders replacing the 6 read-only `shipment_*`
- * SQL/PLpgSQL functions in `apps/web/tooling/db-ddl/shipment-identity-ddl.ts`
- * so runtime callers never invoke database-stored `shipment_*(` functions.
+ * Shared inline PostgreSQL SQL builders for the 6 read-only `shipment_*`
+ * helpers so runtime callers never invoke database-stored `shipment_*(` functions.
  *
  * Every helper preserves exact PostgreSQL 17 semantics (timezone conversion,
  * `22007`/`22008`-only invalid-datetime handling via `pg_input_error_info`,
@@ -35,15 +40,19 @@ const PG_ERR_DATETIME_OVERFLOW_SQL = sql.raw("'22008'");
 const VENDOR_ENTITY_KIND_SQL = sql.raw(`'${entitySchema.enum.vendor}'`);
 const SOURCE_KIND_EMAIL_SQL = sql.raw("'email'");
 
+export const SMS_KINDS_IN_SQL = sql.raw(
+  (["sms_export", "sms_message"] satisfies ShipmentEvidenceSource["kind"][])
+    .map((v) => `'${v.replaceAll("'", "''")}'`)
+    .join(","),
+);
+
 /**
  * Inline SQL equivalent of `shipment_event_day(event jsonb) RETURNS date`.
  *
  * Uses PostgreSQL 16+ `pg_input_error_info(...)` inside nested `CASE`
  * expressions so ONLY `invalid_datetime_format` (`22007`) and
- * `datetime_field_overflow` (`22008`) evaluate to `NULL::date` (matching the
- * legacy `EXCEPTION WHEN invalid_datetime_format OR datetime_field_overflow`
- * block) while other errors such as `22009` (`invalid_time_zone_displacement_value`)
- * raise identically to legacy DDL.
+ * `datetime_field_overflow` (`22008`) evaluate to `NULL::date` while other
+ * errors such as `22009` (`invalid_time_zone_displacement_value`) still raise.
  */
 export function shipmentEventDaySql(eventExpr: SQLWrapper): SQL<string | null> {
   return sql<string | null>`(CASE
@@ -174,6 +183,23 @@ export function shipmentIdentityWindowSql(shipmentIdExpr: SQLWrapper): SQL {
     WHERE _o."shipmentId" = (${shipmentIdExpr})
       AND _o."supersededById" IS NULL
   )`;
+}
+
+const shipmentIdentityWindowRow = z.object({
+  first: z.string().nullable(),
+  last: z.string().nullable(),
+});
+
+/** Load a Shipment's `[first, last]` identity date window via {@link shipmentIdentityWindowSql}. */
+export async function loadShipmentIdentityWindow(
+  db: Database,
+  shipmentId: string,
+): Promise<{ first: string | null; last: string | null }> {
+  const rows = await repositoryQueries(db).execute(
+    sql`SELECT first_day::text AS first, last_day::text AS last FROM ${shipmentIdentityWindowSql(sql`${shipmentId}::uuid`)} w`,
+    "objects",
+  );
+  return shipmentIdentityWindowRow.parse(rows[0]);
 }
 
 /**

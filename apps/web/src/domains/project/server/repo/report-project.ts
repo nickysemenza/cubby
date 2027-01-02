@@ -54,6 +54,9 @@ const unpricedNote = (count: number): ReportBlock => ({
  * One row per direct child, each rolled up over its own subtree. `byProject`
  * groups spend by the expense's own project, so a child sums its descendants.
  */
+export const formatOptionalMoney = (value: number | null) =>
+  value == null ? "—" : formatCurrency(value, 2, { fixedCents: true });
+
 function subProjectBudgetTable(
   { id, tree }: ProjectReportContext,
   byProject: readonly ExpenseProjectAggregate[],
@@ -64,8 +67,6 @@ function subProjectBudgetTable(
   const spendByShortcode = new Map(
     byProject.map((row) => [String(row.projectId), row]),
   );
-  const money = (value: number | null) =>
-    value == null ? "—" : formatCurrency(value, 2, { fixedCents: true });
   const byName = [...children].sort((a, b) =>
     (tree.nameById.get(a) ?? "").localeCompare(tree.nameById.get(b) ?? ""),
   );
@@ -96,10 +97,10 @@ function subProjectBudgetTable(
         id: child.shortcode,
         cells: [
           child.name,
-          money(scope.estimate),
-          money(dollars(split.actual)),
-          money(dollars(split.committed)),
-          money(remaining),
+          formatOptionalMoney(scope.estimate),
+          formatOptionalMoney(dollars(split.actual)),
+          formatOptionalMoney(dollars(split.committed)),
+          formatOptionalMoney(remaining),
           child.estimateMode === "extra" ? "Extra to parent" : "Included",
         ],
         ref: { entity: "project" as const, id: child.shortcode },
@@ -125,13 +126,13 @@ function subProjectBudgetTable(
  * Estimate against actual, committed and credited spend over the subtree.
  * `byProject` (when the project has sub-projects) appends a per-child rollup.
  */
-export async function projectBudgetReport(
+export function projectBudgetReport(
   context: ProjectReportContext,
   spend: ExpenseAnalyticsOut["summary"],
   byProject?: readonly ExpenseProjectAggregate[],
   rateEstimatedSpend = 0,
   unpricedProjectIds?: ReadonlySet<ProjectId>,
-): Promise<ReportBlock[]> {
+): ReportBlock[] {
   const { id, tree } = context;
   const coverage = projectEstimateCoverage(tree, id);
   const { estimate, estimateUpper, projectsCovered, projectsInScope } =
@@ -241,9 +242,9 @@ export async function projectBudgetReport(
 const TOP = 10;
 
 /** Expense analytics scoped to the project and its sub-project subtree. */
-export async function projectAnalyticsReport(
+export function projectAnalyticsReport(
   analytics: ExpenseAnalyticsOut,
-): Promise<ReportBlock[]> {
+): ReportBlock[] {
   const { summary } = analytics;
   if (summary.count === 0)
     return [{ kind: "note", text: "No expenses recorded for this project." }];

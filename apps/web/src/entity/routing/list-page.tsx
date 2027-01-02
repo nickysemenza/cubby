@@ -279,20 +279,8 @@ export function listChromePage({
           layout={layout}
           eyebrow={eyebrow}
           actions={actions?.()}
-          status={
-            resolvedHeaderStatus ? (
-              <EntityListCardDensityProvider value={cardDensity}>
-                {resolvedHeaderStatus()}
-              </EntityListCardDensityProvider>
-            ) : undefined
-          }
-          workbenchControls={
-            resolvedWorkbenchControls ? (
-              <EntityListCardDensityProvider value={cardDensity}>
-                {resolvedWorkbenchControls()}
-              </EntityListCardDensityProvider>
-            ) : undefined
-          }
+          status={resolvedHeaderStatus?.()}
+          workbenchControls={resolvedWorkbenchControls?.()}
           bodyGutter={density === "contact-sheet" ? "none" : gutter}
         >
           <PageBody />

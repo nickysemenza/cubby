@@ -237,16 +237,15 @@ export async function readSourceFamilyOrder(
   return { claim, association };
 }
 
-export async function resolveImportSourceOrder(
+async function resolveSourceFamilyOrder(
   db: Reader,
-  input: FamilyIdentity & {
+  family: NonNullable<Awaited<ReturnType<typeof readImportSourceClaimFamily>>>,
+  input: {
     orderKey: typeof importSourceOrder.$inferSelect.orderKey;
     vendorId?: import("@cubby/schemas/identifiers").VendorId;
   },
   options: ReadOptions = {},
 ) {
-  const family = await readImportSourceClaimFamily(db, input, options);
-  if (!family) return null;
   const exact = await readSourceFamilyOrder(
     db,
     family,
@@ -269,6 +268,19 @@ export async function resolveImportSourceOrder(
   return { claim, association };
 }
 
+export async function resolveImportSourceOrder(
+  db: Reader,
+  input: FamilyIdentity & {
+    orderKey: typeof importSourceOrder.$inferSelect.orderKey;
+    vendorId?: import("@cubby/schemas/identifiers").VendorId;
+  },
+  options: ReadOptions = {},
+) {
+  const family = await readImportSourceClaimFamily(db, input, options);
+  if (!family) return null;
+  return resolveSourceFamilyOrder(db, family, input, options);
+}
+
 /** Reuse a vendor's historical order key only through its durable merge identity. */
 async function mergedVendorSourceOrder(
   tx: Reader,
@@ -278,7 +290,9 @@ async function mergedVendorSourceOrder(
   lock: "update" | "share" = "update",
 ) {
   const originalVendor = alias(entityIdentity, "source_order_original_vendor");
-  const suffix = orderKey.slice(orderKey.indexOf("/"));
+  const slashIndex = orderKey.indexOf("/");
+  if (slashIndex === -1) return null;
+  const suffix = orderKey.slice(slashIndex);
   const rows = await tx
     .select({ association: importSourceOrder })
     .from(importSourceOrder)
@@ -335,7 +349,7 @@ export async function recordRetainedImportAcceptance(
     writable: true,
   });
   if (!family) return;
-  const retained = await resolveImportSourceOrder(tx, input, {
+  const retained = await resolveSourceFamilyOrder(tx, family, input, {
     lock: "update",
     writable: true,
   });

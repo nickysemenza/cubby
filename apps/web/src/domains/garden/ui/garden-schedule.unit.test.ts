@@ -145,6 +145,25 @@ describe("garden schedule", () => {
       }),
     ]);
   });
+
+  it("formats missing or snake_case planting status in meta without raw null or underscores", () => {
+    const missingStatus = fromPartial<PlantingOut>({
+      fields: {
+        ...plantingFields("planned"),
+        status: { result: { kind: "missing" } },
+      },
+      id: testShortcode("planting", "missing-status"),
+      displayName: "Example herb",
+      locationId: testShortcode("location", "bed"),
+      locationName: "Example bed",
+      plannedWindow: "early spring",
+      season: null,
+      transplantedOn: null,
+    });
+    const rows = plantingScheduleRows([missingStatus], 2026);
+    expect(rows[1]?.meta).toBe("Unknown · Planned window: early spring");
+    expect(rows[1]?.metaShort).toBe("Unknown");
+  });
 });
 
 type PlantingOut = DetailRecordOf<"planting">;

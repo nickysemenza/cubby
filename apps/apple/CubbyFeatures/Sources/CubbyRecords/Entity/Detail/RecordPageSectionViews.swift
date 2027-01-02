@@ -817,17 +817,10 @@ struct RecordPageSectionView: View {
                     section.emptyActions.contains("create:\(model.target.key.rawValue)"),
                     model.spec.plan.seed != nil
                 {
-                    Button {
-                        onAdd(["create:\(model.target.key.rawValue)"])
-                    } label: {
-                        Label("Add", icon: .add)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(CubbyTokens.interaction)
-                    }
-                    .buttonStyle(.plain)
-                    .compactHitTarget()
-                    .accessibilityLabel("Add \(section.title.lowercased())")
-                    .accessibilityIdentifier("recordPage.relation.add.\(section.id)")
+                    sectionAddButton(
+                        action: "create:\(model.target.key.rawValue)",
+                        accessibilityLabel: "Add \(section.title.lowercased())",
+                        identifier: "recordPage.relation.add.\(section.id)")
                 }
             }
         } content: {
@@ -1113,17 +1106,10 @@ struct RecordPageSectionView: View {
             ) {
                 HStack(spacing: CubbyTokens.Space.sm) {
                     if section.emptyActions.contains("create:product") {
-                        Button {
-                            onAdd(["create:product"])
-                        } label: {
-                            Label("Add", icon: .add)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(CubbyTokens.interaction)
-                        }
-                        .buttonStyle(.plain)
-                        .compactHitTarget()
-                        .accessibilityLabel("Add product")
-                        .accessibilityIdentifier("recordPage.catalog.add")
+                        sectionAddButton(
+                            action: "create:product",
+                            accessibilityLabel: "Add product",
+                            identifier: "recordPage.catalog.add")
                     }
                 }
             } content: {
@@ -1316,8 +1302,9 @@ struct RecordPageSectionView: View {
         let emptyPhotoBatchMessage = RunWorkPresentation.emptyPhotoBatchMessage(
             in: row.raw, photos: photos, presentation: serverPresentation)
         // A finished photo run says nothing about its photos until its review has answered.
-        let awaitsPhotos = RunWorkPresentation.awaitsPhotoReview(
-            in: row.raw, presentation: serverPresentation)
+        let awaitsPhotos =
+            runSession != nil
+            && RunWorkPresentation.awaitsPhotoReview(in: row.raw, presentation: serverPresentation)
         let photosFailed = awaitsPhotos && photos == .failed
         // When `needs_review`, the repair notice at the top of the page already carries its action.
         let showsRepairLink =
@@ -1571,20 +1558,29 @@ struct RecordPageSectionView: View {
         .accessibilityIdentifier("detail.handoff.\(descriptor.key.rawValue).\(section.id)")
     }
 
+    private func sectionAddButton(
+        action: String, accessibilityLabel: String, identifier: String
+    ) -> some View {
+        Button {
+            onAdd([action])
+        } label: {
+            Label("Add", icon: .add)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(CubbyTokens.interaction)
+        }
+        .buttonStyle(.plain)
+        .compactHitTarget()
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityIdentifier(identifier)
+    }
+
     @ViewBuilder
     private var customAddButton: some View {
         if let createAction = section.emptyActions.first(where: { $0.hasPrefix("create:") }) {
-            Button {
-                onAdd([createAction])
-            } label: {
-                Label("Add", icon: .add)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(CubbyTokens.interaction)
-            }
-            .buttonStyle(.plain)
-            .compactHitTarget()
-            .accessibilityLabel("Add \(section.title.lowercased())")
-            .accessibilityIdentifier("recordPage.custom.add.\(section.id)")
+            sectionAddButton(
+                action: createAction,
+                accessibilityLabel: "Add \(section.title.lowercased())",
+                identifier: "recordPage.custom.add.\(section.id)")
         }
     }
 
@@ -1694,22 +1690,8 @@ struct RecordPageSectionView: View {
                         Button {
                             selectedPhoto = PhotoSelection(id: photo.id)
                         } label: {
-                            PhotoAttachmentImage(
-                                photo: photo, renderedWidth: 140, contentMode: .fill
-                            )
-                            .aspectRatio(1, contentMode: .fill)
-                            .frame(minWidth: 0, maxWidth: .infinity)
-                            .background(CubbyTokens.well)
-                            .clipShape(
-                                RoundedRectangle(
-                                    cornerRadius: CubbyTokens.Radius.well, style: .continuous)
-                            )
-                            .overlay(
-                                RoundedRectangle(
-                                    cornerRadius: CubbyTokens.Radius.well, style: .continuous
-                                )
-                                .strokeBorder(
-                                    CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth))
+                            SquarePhotoTile(photo: photo, renderedWidth: 140)
+                                .frame(minWidth: 0, maxWidth: .infinity)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Preview \(photo.filename)")
@@ -1991,19 +1973,7 @@ struct RecordPhotosSheet: View {
                                 selectedPhoto = Selection(id: photo.id, cutout: false)
                             } label: {
                                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                                    PhotoAttachmentImage(photo: photo, renderedWidth: 160, contentMode: .fill)
-                                        .aspectRatio(1, contentMode: .fill)
-                                        .background(CubbyTokens.well)
-                                        .clipShape(
-                                            RoundedRectangle(
-                                                cornerRadius: CubbyTokens.Radius.well, style: .continuous)
-                                        )
-                                        .overlay(
-                                            RoundedRectangle(
-                                                cornerRadius: CubbyTokens.Radius.well, style: .continuous
-                                            )
-                                            .strokeBorder(
-                                                CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth))
+                                    SquarePhotoTile(photo: photo, renderedWidth: 160)
                                     Text(photo.ownerLabel ?? photo.filename)
                                         .font(.caption)
                                         .foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -2206,5 +2176,19 @@ struct SimilarRecordsCard: View {
         } catch {
             Diagnostics.report(error, context: "recordPage.relatedness")
         }
+    }
+}
+
+private struct SquarePhotoTile: View {
+    let photo: PhotoAttachment
+    let renderedWidth: CGFloat
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
+        PhotoAttachmentImage(photo: photo, renderedWidth: renderedWidth, contentMode: .fill)
+            .aspectRatio(1, contentMode: .fill)
+            .background(CubbyTokens.well)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth))
     }
 }

@@ -13,7 +13,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/ui/primitives/tabs";
 
 import {
   type ColorRoleName,
-  countTokenTweaks,
   defaultColorFor,
   effectiveColorFor,
   effectiveMetricValue,
@@ -47,7 +46,6 @@ interface TokenTweakerProps {
 export function TokenTweaker({ tweaks, onChange, onClose }: TokenTweakerProps) {
   const [query, setQuery] = useState("");
   const [changedOnly, setChangedOnly] = useState(false);
-  const overrideCount = countTokenTweaks(tweaks);
   const colorCount = useMemo(() => {
     let total = 0;
     for (const entry of Object.values(tweaks.colors)) {
@@ -57,6 +55,7 @@ export function TokenTweaker({ tweaks, onChange, onClose }: TokenTweakerProps) {
     return total;
   }, [tweaks.colors]);
   const metricCount = Object.keys(tweaks.values).length;
+  const overrideCount = colorCount + metricCount;
   const needle = query.trim().toLocaleLowerCase();
 
   const filteredGroups = useMemo(() => {

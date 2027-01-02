@@ -15,11 +15,8 @@ type SaltCrystalClass =
 const hasWord = (text: string, word: string): boolean =>
   new RegExp(`\\b${word}\\b`, "iu").test(text);
 
-export function detectSaltCrystalClass(text: string): SaltCrystalClass | null {
-  return classifySalt(text.trim().toLowerCase());
-}
-
-function classifySalt(lower: string): SaltCrystalClass | null {
+export function classifySalt(text: string): SaltCrystalClass | null {
+  const lower = text.trim().toLowerCase();
   if (!hasWord(lower, "salt")) return null;
   if (lower.includes("diamond crystal")) return "diamond_crystal";
   if (hasWord(lower, "morton") && hasWord(lower, "kosher")) {

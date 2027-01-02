@@ -6,7 +6,7 @@ import type {
 import { z } from "zod";
 
 import { usesScaledYAxis } from "./plot-layout";
-import { quantileSorted } from "./plot-statistics";
+import { isFiniteNumber, quantileSorted } from "./plot-statistics";
 
 export const plotScaleModeSchema = z.enum([
   "auto",
@@ -36,8 +36,6 @@ interface InternalGap {
   nextIndex: number;
   nextValue: number;
 }
-
-type SingleInternalGap = InternalGap;
 
 interface TrendGapBridge {
   prevIndex: number;
@@ -76,10 +74,6 @@ export interface ResolvedYAxisScale {
   fallbackReason: string | null;
 }
 
-function isFiniteValue(v: number | null | undefined): v is number {
-  return v !== null && v !== undefined && Number.isFinite(v);
-}
-
 /**
  * Series that are already modeled trend outputs (e.g. exponential trend weight)
  * should not be double-smoothed with another rolling mean.
@@ -106,10 +100,6 @@ const CONTINUOUS_GAP_BRIDGE_METRICS: ReadonlySet<PlotMetricId> = new Set([
   "health.lean_body_mass",
 ]);
 
-function isContinuousGapBridgeMetric(metric: PlotMetricId): boolean {
-  return CONTINUOUS_GAP_BRIDGE_METRICS.has(metric);
-}
-
 /**
  * Only non-bar, non-additive, average-aggregated series with `missingPolicy: "gap"`
  * and explicit continuous-series capability are eligible for optional
@@ -127,7 +117,7 @@ export function isGapBridgeEligible(
     series.missingPolicy === "gap" &&
     !series.additive &&
     series.aggregation === "avg" &&
-    isContinuousGapBridgeMetric(series.metric)
+    CONTINUOUS_GAP_BRIDGE_METRICS.has(series.metric)
   );
 }
 
@@ -143,7 +133,7 @@ export function findInternalGaps(
   let lastValue = 0;
   for (let i = 0; i < values.length; i++) {
     const v = values[i];
-    if (!isFiniteValue(v)) continue;
+    if (!isFiniteNumber(v)) continue;
     if (lastIndex >= 0 && i - lastIndex > 1) {
       gaps.push({
         gapIndex: lastIndex + 1,
@@ -166,7 +156,7 @@ export function findInternalGaps(
  */
 export function findSingleInternalGaps(
   values: readonly (number | null)[],
-): SingleInternalGap[] {
+): InternalGap[] {
   return findInternalGaps(values).filter((gap) => gap.span === 1);
 }
 
@@ -185,32 +175,24 @@ export function findTrendGapBridges(
   const anchors: Array<{
     index: number;
     value: number;
-    kind: "trend" | "lone";
   }> = [];
   for (let i = 0; i < rawValues.length; i++) {
     const tv = trendValues[i];
-    if (isFiniteValue(tv)) {
-      anchors.push({ index: i, value: tv, kind: "trend" });
+    if (isFiniteNumber(tv)) {
+      anchors.push({ index: i, value: tv });
     } else if (isLonePoint(rawValues, i)) {
-      anchors.push({ index: i, value: rawValues[i]!, kind: "lone" });
+      anchors.push({ index: i, value: rawValues[i]! });
     }
   }
   const bridges: TrendGapBridge[] = [];
   for (let k = 1; k < anchors.length; k++) {
     const prev = anchors[k - 1]!;
     const next = anchors[k]!;
-    if (
-      next.index - prev.index <= 1 &&
-      prev.kind !== "lone" &&
-      next.kind !== "lone"
-    ) {
-      continue;
-    }
     let missingRawCount = 0;
     let maxNullRun = 0;
     let currentNullRun = 0;
     for (let i = prev.index + 1; i < next.index; i++) {
-      if (isFiniteValue(rawValues[i])) {
+      if (isFiniteNumber(rawValues[i])) {
         currentNullRun = 0;
       } else {
         missingRawCount += 1;
@@ -239,9 +221,10 @@ export function isLonePoint(
   values: readonly (number | null)[],
   index: number,
 ): boolean {
-  if (!isFiniteValue(values[index])) return false;
-  const hasPrev = index > 0 && isFiniteValue(values[index - 1]);
-  const hasNext = index + 1 < values.length && isFiniteValue(values[index + 1]);
+  if (!isFiniteNumber(values[index])) return false;
+  const hasPrev = index > 0 && isFiniteNumber(values[index - 1]);
+  const hasNext =
+    index + 1 < values.length && isFiniteNumber(values[index + 1]);
   return !hasPrev && !hasNext;
 }
 
@@ -302,7 +285,7 @@ export function isolatedReadingMarks(
 export function resolveLogScaleEligibility(
   values: readonly (number | null)[],
 ): { eligible: boolean; reason: string | null } {
-  const finite = values.filter(isFiniteValue);
+  const finite = values.filter(isFiniteNumber);
   if (finite.length === 0) {
     return { eligible: false, reason: "Log scale needs positive values" };
   }
@@ -342,7 +325,7 @@ export function resolveFocusBounds(
   const allFinite: number[] = [];
   for (const s of seriesList) {
     for (const v of s.values) {
-      if (isFiniteValue(v)) allFinite.push(v);
+      if (isFiniteNumber(v)) allFinite.push(v);
     }
   }
   if (allFinite.length < 5) {
@@ -374,7 +357,7 @@ export function resolveFocusBounds(
 
   for (const s of seriesList) {
     for (const v of s.values) {
-      if (!isFiniteValue(v)) continue;
+      if (!isFiniteNumber(v)) continue;
       if (v < fenceLow || v > fenceHigh) {
         hasFenceOutlier = true;
       } else {
@@ -411,7 +394,7 @@ export function resolveFocusBounds(
   for (const s of seriesList) {
     for (let bi = 0; bi < s.values.length; bi++) {
       const v = s.values[bi];
-      if (!isFiniteValue(v)) continue;
+      if (!isFiniteNumber(v)) continue;
       if (v < min) {
         belowCount += 1;
         outOfBoundsPoints.push({

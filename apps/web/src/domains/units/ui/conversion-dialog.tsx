@@ -154,7 +154,6 @@ function ConversionDialogContent({
   );
   const multipleProducts = pricingProducts.length > 1;
 
-  // Function to perform conversions using useCallback for memoization
   const performConversions = React.useCallback(
     (currentAmount: Amount) => {
       const results: Partial<Record<AmountKind, Result<WAmount>>> = {};

@@ -55,6 +55,50 @@ import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-res
 
 import { refreshPaidPurchases } from "./spending-predictions";
 
+export async function refuseNewSettlementConflicts(
+  tx: DrizzleTransaction,
+  entries: readonly {
+    transactionId: FinancialTransactionId;
+    shortcode?: string;
+    heldPurchaseIds: readonly PurchaseId[];
+    nextPurchaseIds: readonly PurchaseId[];
+    chargeChanged: boolean;
+    prior: {
+      accountId: FinancialAccountId;
+      kind: FinancialTransactionKind;
+      transactionDate: string | null;
+    };
+  }[],
+): Promise<void> {
+  const existing = await transactionsSettlementConflicts(
+    tx,
+    entries.map(({ transactionId, heldPurchaseIds, prior }) => ({
+      transactionId,
+      purchaseIds: [...heldPurchaseIds],
+      prior,
+    })),
+  );
+  const checks = entries.map(
+    ({
+      transactionId,
+      shortcode,
+      heldPurchaseIds,
+      nextPurchaseIds,
+      chargeChanged,
+    }) => ({
+      transactionId,
+      purchaseIds: chargeChanged
+        ? [...nextPurchaseIds]
+        : nextPurchaseIds.filter(
+            (purchaseId) => !heldPurchaseIds.includes(purchaseId),
+          ),
+      existing: existing.get(transactionId),
+      shortcode,
+    }),
+  );
+  await refuseSettlementConflictsFor(tx, checks);
+}
+
 /**
  * How much of one settlement transaction settled one Purchase.
  *
@@ -699,15 +743,18 @@ export async function commitSettlementAllocations(
     }
 
     if (!options.acknowledgeSettlementConflicts) {
-      const existing = await transactionsSettlementConflicts(
+      await refuseNewSettlementConflicts(
         tx,
-        sets.map(({ transactionId, priorCharge }) => {
+        sets.map(({ transactionId, next, priorCharge, chargeChanged }) => {
           const ftRow = ftById.get(transactionId)!;
           return {
             transactionId,
-            purchaseIds: (before.get(transactionId) ?? []).map(
+            shortcode: ftRow.shortcode,
+            heldPurchaseIds: (before.get(transactionId) ?? []).map(
               (row) => row.purchaseId,
             ),
+            nextPurchaseIds: next.map((row) => row.purchaseId),
+            chargeChanged: Boolean(chargeChanged),
             prior: priorCharge ?? {
               accountId: ftRow.accountId,
               kind: financialTransactionKind.parse(ftRow.kind),
@@ -716,22 +763,6 @@ export async function commitSettlementAllocations(
           };
         }),
       );
-      const checks = sets.map(({ transactionId, next, chargeChanged }) => {
-        const ftRow = ftById.get(transactionId)!;
-        const held = (before.get(transactionId) ?? []).map(
-          (row) => row.purchaseId,
-        );
-        const nextNamed = next.map((row) => row.purchaseId);
-        return {
-          transactionId,
-          purchaseIds: chargeChanged
-            ? nextNamed
-            : nextNamed.filter((purchaseId) => !held.includes(purchaseId)),
-          existing: existing.get(transactionId),
-          shortcode: ftRow.shortcode,
-        };
-      });
-      await refuseSettlementConflictsFor(tx, checks);
     }
 
     const mode = options.merchantConfirmation ?? "policy";

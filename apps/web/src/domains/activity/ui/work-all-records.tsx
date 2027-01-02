@@ -388,7 +388,7 @@ function usePeekRecordItem({
       type: listEntity,
       query: id,
       pageIndex: 0,
-      pageSize: 1,
+      pageSize: 10,
     }),
     enabled: Boolean(listEntity && isPrivateList && !rowItem),
   });
@@ -397,14 +397,20 @@ function usePeekRecordItem({
     Number.isInteger(parsedUsdaId) && parsedUsdaId > 0 ? parsedUsdaId : null;
   const usdaDetailQuery = useQuery({
     ...usdaFood.detail.queryOptions({ id: usdaFdcId ?? 1 }),
-    enabled: usdaFdcId !== null,
+    enabled: usdaFdcId !== null && !rowItem,
   });
 
-  if (rowItem) return { resolvedItem: rowItem, isLoading: false };
+  if (rowItem)
+    return { resolvedItem: rowItem, isLoading: false, errorQuery: undefined };
   if (isPrivateList) {
     return {
-      resolvedItem: privateFallbackQuery.data?.items[0],
+      resolvedItem: privateFallbackQuery.data?.items.find(
+        (item) => item.id === id,
+      ),
       isLoading: privateFallbackQuery.isLoading,
+      errorQuery: privateFallbackQuery.isError
+        ? privateFallbackQuery
+        : undefined,
     };
   }
   if (listEntity) {
@@ -412,6 +418,7 @@ function usePeekRecordItem({
     return {
       resolvedItem: row ? browseItemFromEntityRow(listEntity, row) : undefined,
       isLoading: fallbackRowQuery.isLoading,
+      errorQuery: fallbackRowQuery.isError ? fallbackRowQuery : undefined,
     };
   }
   const detail = usdaDetailQuery.data;
@@ -440,7 +447,11 @@ function usePeekRecordItem({
         },
       }
     : undefined;
-  return { resolvedItem, isLoading: usdaDetailQuery.isLoading };
+  return {
+    resolvedItem,
+    isLoading: usdaDetailQuery.isLoading,
+    errorQuery: usdaDetailQuery.isError ? usdaDetailQuery : undefined,
+  };
 }
 
 function PeekWorkSection({
@@ -619,7 +630,7 @@ function RecordPeekPanel({
   const headingRef = useRef<HTMLHeadingElement>(null);
   const isUsda = entity === "usda-food";
   const listEntity = isListEntity(entity) ? entity : undefined;
-  const { resolvedItem, isLoading } = usePeekRecordItem({
+  const { resolvedItem, isLoading, errorQuery } = usePeekRecordItem({
     entity,
     id,
     rowItem,
@@ -719,13 +730,20 @@ function RecordPeekPanel({
         onOpenInQueue={onOpenInQueue}
       />
 
-      <PeekChecklistSection
-        isUsda={isUsda}
-        listEntity={listEntity}
-        resolvedItem={resolvedItem}
-        isLoading={isLoading}
-        scoreWords={scoreSummary.words}
-      />
+      {errorQuery ? (
+        <QueryError
+          query={errorQuery}
+          title={isUsda ? "USDA food details" : "Record details"}
+        />
+      ) : (
+        <PeekChecklistSection
+          isUsda={isUsda}
+          listEntity={listEntity}
+          resolvedItem={resolvedItem}
+          isLoading={isLoading}
+          scoreWords={scoreSummary.words}
+        />
+      )}
 
       {listEntity && (
         <footer className="border-t border-hairline-soft pt-3">
@@ -809,6 +827,24 @@ function WorkRecordsSearchForm({
   );
 }
 
+function usdaFoodsListQuery(
+  query: string | undefined,
+  pageIndex: number,
+  linkedProductsOnly: boolean,
+) {
+  return usdaFood.list.queryOptions({
+    filters: {
+      nameFilter: query || undefined,
+      foodsOnly: true,
+      linkedProductsOnly,
+    },
+    sort: query
+      ? [{ orderBy: "relevance", direction: "asc" }]
+      : [{ orderBy: "fdc_id", direction: "asc" }],
+    pagination: { pageIndex, pageSize: WORK_ALL_RECORDS_PAGE_SIZE },
+  });
+}
+
 function UsdaCatalogPanel({
   query,
   pageIndex,
@@ -825,19 +861,7 @@ function UsdaCatalogPanel({
     setDraft(query ?? "");
   }, [query]);
 
-  const catalogQuery = useQuery(
-    usdaFood.list.queryOptions({
-      filters: {
-        nameFilter: query || undefined,
-        foodsOnly: true,
-        linkedProductsOnly: false,
-      },
-      sort: query
-        ? [{ orderBy: "relevance", direction: "asc" }]
-        : [{ orderBy: "fdc_id", direction: "asc" }],
-      pagination: { pageIndex, pageSize: WORK_ALL_RECORDS_PAGE_SIZE },
-    }),
-  );
+  const catalogQuery = useQuery(usdaFoodsListQuery(query, pageIndex, false));
 
   const items = (catalogQuery.data?.items ?? []).map(browseItemFromUsdaRow);
   const totalCount = catalogQuery.data?.meta.totalCount ?? 0;
@@ -1082,17 +1106,7 @@ function useWorkAllRecordsData({
   });
 
   const directUsdaQuery = useQuery({
-    ...usdaFood.list.queryOptions({
-      filters: {
-        nameFilter: query,
-        foodsOnly: true,
-        linkedProductsOnly: true,
-      },
-      sort: query
-        ? [{ orderBy: "relevance", direction: "asc" }]
-        : [{ orderBy: "fdc_id", direction: "asc" }],
-      pagination: { pageIndex, pageSize: WORK_ALL_RECORDS_PAGE_SIZE },
-    }),
+    ...usdaFoodsListQuery(query, pageIndex, true),
     enabled: mode === "direct-usda",
   });
 

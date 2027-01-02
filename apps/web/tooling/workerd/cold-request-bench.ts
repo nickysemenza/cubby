@@ -143,6 +143,17 @@ function startWorker(
   return new Miniflare(options as unknown as MiniflareOptions);
 }
 
+function parsePsCpuSeconds(raw: string): number {
+  const dashIndex = raw.indexOf("-");
+  const days = dashIndex === -1 ? 0 : Number(raw.slice(0, dashIndex));
+  const timePart = dashIndex === -1 ? raw : raw.slice(dashIndex + 1);
+  const timeSeconds = timePart
+    .split(":")
+    .map(Number)
+    .reduce((total, part) => total * 60 + part, 0);
+  return days * 86_400 + timeSeconds;
+}
+
 /** CPU milliseconds used so far by the workerd processes this process started. */
 function workerdCpu(): number {
   const rows = execFileSync("ps", ["-axo", "pid=,ppid=,cputime=,comm="], {
@@ -158,12 +169,7 @@ function workerdCpu(): number {
   }
   const seconds = rows
     .filter((row) => own.has(row[0]!) && row[3]!.includes("workerd"))
-    .map((row) =>
-      row[2]!
-        .split(":")
-        .map(Number)
-        .reduce((total, part) => total * 60 + part, 0),
-    )
+    .map((row) => parsePsCpuSeconds(row[2]!))
     .reduce((total, value) => total + value, 0);
   return Math.round(seconds * 1000);
 }
@@ -211,13 +217,37 @@ async function startupCpu(bundle: Bundle, databaseUrl: string) {
   }
 }
 
+const jsonErrorEnvelope = z.object({
+  ok: z.boolean().optional(),
+  isError: z.boolean().optional(),
+  error: z.record(z.string(), z.unknown()).optional(),
+  result: z.object({ isError: z.boolean().optional() }).optional(),
+});
+
+function hasJsonErrorEnvelope(body: string): boolean {
+  const trimmed = body.trimStart();
+  if (!trimmed.startsWith("{")) return false;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    // SILENT: non-JSON text is checked via response.ok alone.
+    return false;
+  }
+  const envelope = jsonErrorEnvelope.safeParse(parsed);
+  if (!envelope.success) return false;
+  return (
+    envelope.data.ok === false ||
+    envelope.data.isError === true ||
+    envelope.data.error !== undefined ||
+    envelope.data.result?.isError === true
+  );
+}
+
 /** The body, once it is known to be a success: JSON-RPC errors answer 200. */
 async function answered(response: Response): Promise<string> {
   const body = await response.text();
-  if (
-    !response.ok ||
-    (body.startsWith("{") && /"isError":true|"ok":false|"error":\{/u.test(body))
-  )
+  if (!response.ok || hasJsonErrorEnvelope(body))
     throw new Error(`Request failed: ${response.status} ${body.slice(0, 500)}`);
   return body;
 }

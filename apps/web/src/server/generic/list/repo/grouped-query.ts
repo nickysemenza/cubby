@@ -120,7 +120,7 @@ const groupValue = (name: string) =>
 /**
  * Each dimension's key, label and subtree, evaluated once per row by a fenced
  * lateral. Path, label and order otherwise repeat the key, and a derived key
- * (machinery stage, a correlated state) would run several times.
+ * (such as a correlated state expression) would run several times.
  */
 function fenceGroups(groups: readonly ListGroupSql[]) {
   const columns: SQL[] = [];

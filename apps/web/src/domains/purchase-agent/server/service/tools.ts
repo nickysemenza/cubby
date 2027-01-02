@@ -109,10 +109,6 @@ export async function continueMailImportOnYield({
 const MAIL_STOP_REFUSAL =
   "This Run was not stopped. Resolve the current Email with purchase_import mail_resolve as unresolved, naming the blocker and any operation id whose outcome is unknown, then claim the next Email. Use reason provider_failure only when the same failure has now blocked two Emails in a row.";
 
-async function mailBatchContinues(services: () => RunServices) {
-  return (await services().loadScope()).purpose === "mail_import";
-}
-
 function result(
   output: JsonValue,
   terminate = false,
@@ -224,7 +220,7 @@ export function runAgentTools(
   ) => Promise<RunProgressStamp>,
   purpose: AgentImportRunPurpose,
   report: <TError>(error: TError) => void,
-  /** Move the current work item to the escalation model (`escalation.ts`). */
+  /** Ask a stronger model one question about the current Email (`escalation.ts`). */
   escalate?: (
     request: z.infer<ToolInputs["escalate_import_work"]>,
     api: ToolExecutionApi,
@@ -322,7 +318,7 @@ export function runAgentTools(
       execute: async (args, api, context) => {
         if (
           args.reason !== "provider_failure" &&
-          (await mailBatchContinues(services))
+          (await services().loadScope()).purpose === "mail_import"
         )
           return result({ stopped: false, next: MAIL_STOP_REFUSAL });
         return result(

@@ -2,6 +2,7 @@ import type {
   BrowserLiveState,
   BrowserRepairAction,
 } from "@cubby/schemas/browser-repair";
+import type { MouseEvent } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCurrency } from "~/lib/number-format";
@@ -11,6 +12,15 @@ import { WebIcon } from "~/ui/icons/web.gen";
 import { Badge } from "~/ui/primitives/badge";
 
 import { useRunAnchorPrefix } from "./run-anchor";
+
+function focusRepairRow(event: MouseEvent<HTMLButtonElement>, id: string) {
+  const scope = event.currentTarget.closest("[data-repair-run-view]");
+  const row =
+    scope?.querySelector<HTMLElement>(`[id="${CSS.escape(id)}"]`) ??
+    document.getElementById(id);
+  row?.focus({ preventScroll: true });
+  row?.scrollIntoView({ block: "center" });
+}
 
 type Order = NonNullable<BrowserLiveState["inspectedOrders"]>[number];
 type Page = BrowserLiveState["visitedPages"][number];
@@ -189,18 +199,12 @@ export function RepairOrderReview({
                         type="button"
                         key={action.id}
                         className="block text-left text-link hover:underline"
-                        onClick={(event) => {
-                          const id = `${prefix}repair-change-${action.id}`;
-                          const scope = event.currentTarget.closest(
-                            "[data-repair-run-view]",
-                          );
-                          const row =
-                            scope?.querySelector<HTMLElement>(
-                              `[id="${CSS.escape(id)}"]`,
-                            ) ?? document.getElementById(id);
-                          row?.focus({ preventScroll: true });
-                          row?.scrollIntoView({ block: "center" });
-                        }}
+                        onClick={(event) =>
+                          focusRepairRow(
+                            event,
+                            `${prefix}repair-change-${action.id}`,
+                          )
+                        }
                       >
                         {actionStatus(action)}
                       </button>
@@ -209,18 +213,12 @@ export function RepairOrderReview({
                       <button
                         type="button"
                         className="block text-left text-link hover:underline"
-                        onClick={(event) => {
-                          const id = `${prefix}repair-finding-${rowFindings[0]!.id}`;
-                          const scope = event.currentTarget.closest(
-                            "[data-repair-run-view]",
-                          );
-                          const row =
-                            scope?.querySelector<HTMLElement>(
-                              `[id="${CSS.escape(id)}"]`,
-                            ) ?? document.getElementById(id);
-                          row?.focus({ preventScroll: true });
-                          row?.scrollIntoView({ block: "center" });
-                        }}
+                        onClick={(event) =>
+                          focusRepairRow(
+                            event,
+                            `${prefix}repair-finding-${rowFindings[0]!.id}`,
+                          )
+                        }
                       >
                         {rowFindings.length === 1
                           ? "View finding"

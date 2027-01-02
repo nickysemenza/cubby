@@ -95,24 +95,6 @@ final class RecordNeedsYouModel {
             actionError = message
         }
     }
-
-    func answer(
-        _ question: NeedsYouQuestionWire,
-        with action: NeedsYouAction,
-        appModel: AppModel,
-        recordID: String,
-        descriptor: EntityDescriptor
-    ) async {
-        await answer(
-            question,
-            with: action,
-            client: appModel.client,
-            recordID: recordID,
-            descriptor: descriptor
-        ) {
-            appModel.recordEntityMutation(keys: [descriptor.key])
-        }
-    }
 }
 
 /// Needs you for one record: open Needs you questions plus failing quality checks, matching web's
@@ -223,9 +205,12 @@ struct DetailNeedsRow: View {
                     await needsYou.answer(
                         question,
                         with: action,
-                        appModel: appModel,
+                        client: appModel.client,
                         recordID: row.id,
-                        descriptor: descriptor)
+                        descriptor: descriptor
+                    ) {
+                        appModel.recordEntityMutation(keys: [descriptor.key])
+                    }
                 }
             }
         }

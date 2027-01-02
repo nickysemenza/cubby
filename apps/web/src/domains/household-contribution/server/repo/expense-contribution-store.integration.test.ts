@@ -19,8 +19,12 @@ import {
   loadExpenseAllocationsLive,
 } from "~/domains/household-contribution/server/repo/allocation";
 import { expenseAllocationSeedsSql } from "~/domains/household-contribution/server/repo/allocation-seeds";
-import { refreshExpenseContributions } from "~/domains/household-contribution/server/repo/expense-contribution-store";
+import {
+  checkDirtyExpenseContributions,
+  refreshExpenseContributions,
+} from "~/domains/household-contribution/server/repo/expense-contribution-store";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { derivedWriteOpSchema } from "~/server/db/derived-write-schema";
 import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
@@ -738,5 +742,38 @@ describe("expense-contribution-store diff-upsert and hoisted allocation-seeds pa
         cents: 2000n,
       }),
     ]);
+  });
+
+  it("ignores malformed non-UUID previous values in DerivedDirtyTarget without throwing", async () => {
+    const db = ctx.db;
+    const item = await insertWithShortcode(db, "expense", {
+      name: "Synthetic Guarded UUID Item",
+      date: DATE,
+      cost: moneyToMinor(15),
+      costType: "materials",
+      lineKind: "principal",
+      future: false,
+    });
+    await refreshExpenseContributions(db, [item.id]);
+    await drainStoredDerived(db);
+
+    const syntheticDirtyId = crypto.randomUUID();
+    const updateOp = derivedWriteOpSchema.enum.update;
+    await unwrapDb(db).execute(sql`
+      INSERT INTO "DerivedDirtyTarget" (compute, "entityId", op, previous)
+      VALUES
+        ('table:ExpenseAttribution', ${syntheticDirtyId}::uuid, ${updateOp}, '{"expenseId": ["not-a-uuid", ""]}'::jsonb),
+        ('table:Expense', ${syntheticDirtyId}::uuid, ${updateOp}, '{"purchaseId": ["malformed"]}'::jsonb),
+        ('table:FinancialTransactionAllocation', ${syntheticDirtyId}::uuid, ${updateOp}, '{"purchaseId": ["bad-id"]}'::jsonb),
+        ('table:SourceOrderObservation', ${syntheticDirtyId}::uuid, ${updateOp}, '{"purchaseId": ["bad-id"]}'::jsonb),
+        ('table:ImportSourceOrder', ${syntheticDirtyId}::uuid, ${updateOp}, '{"purchaseId": ["bad-id"]}'::jsonb)
+    `);
+
+    await expect(
+      checkDirtyExpenseContributions(db, {
+        expenseIds: [item.id],
+        includeFuture: true,
+      }),
+    ).resolves.toEqual({ isBroad: false, dirtyIds: [] });
   });
 });

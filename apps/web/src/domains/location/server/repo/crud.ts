@@ -175,31 +175,6 @@ export const createLocation = async (
   actor: ActorContext,
 ) => (await createLocationRecord(db, data, actor)).output;
 
-/** `createLocation` with the inserted row's id, so a caller never re-resolves the code it just minted. */
-export const createLocationRecord = defineMutationWriter({
-  entity: "location",
-  read: async (
-    receipt: MutationReceipt<"location">,
-    db: Database,
-    _data: LocationCreateInput,
-    _actor: ActorContext,
-  ) => readMutationById(readLocationById, db, receipt.entityId),
-  write: async (
-    readOutput,
-    db: Database,
-    data: LocationCreateInput,
-    actor: ActorContext,
-  ) => {
-    try {
-      return await createLocationTx.withOutput(readOutput, db, data, actor);
-    } catch (error) {
-      // Safe on a clean connection: withTransaction has already rolled back.
-      await throwIfDuplicateLocation(db, data.name, error);
-      throw error;
-    }
-  },
-});
-
 /**
  * A caller-supplied product code that does not resolve is bad input, not a
  * missing page — `REFERENCED_RECORD_MISSING` rather than `PRODUCT_NOT_FOUND`.
@@ -222,7 +197,8 @@ const raiseMissingType = (): never => {
   );
 };
 
-const createLocationTx = defineMutationWriter({
+/** `createLocation` with the inserted row's id, so a caller never re-resolves the code it just minted. */
+export const createLocationRecord = defineMutationWriter({
   entity: "location",
   read: async (
     receipt: MutationReceipt<"location">,
@@ -236,88 +212,95 @@ const createLocationTx = defineMutationWriter({
     data: LocationCreateInput,
     actor: ActorContext,
   ) => {
-    return await withTransaction(db, async (tx) => {
-      await acquireMoneyLock(tx);
-      let parentId: LocationId;
-      if (data.parentId) {
-        const resolvedParent = await resolveLiveShortcode(
-          tx,
-          data.parentId,
+    try {
+      return await withTransaction(db, async (tx) => {
+        await acquireMoneyLock(tx);
+        let parentId: LocationId;
+        if (data.parentId) {
+          const resolvedParent = await resolveLiveShortcode(
+            tx,
+            data.parentId,
+            "location",
+          );
+          if (!resolvedParent) {
+            throw createAppError(
+              "REFERENCED_RECORD_MISSING",
+              "Cannot set parent: the specified parent location does not exist",
+            );
+          }
+          parentId = parseEntityId("location", resolvedParent);
+        } else {
+          parentId = (await getHomeLocation(tx)).id;
+        }
+        // A miss here is a validation failure on caller-supplied input, not a 404
+        // for the location being created — hence the raw resolve rather than
+        // `resolveOrThrow`.
+        const productId = data.productId
+          ? parseEntityId(
+              "product",
+              (await resolveLiveShortcode(tx, data.productId, "product")) ??
+                raiseMissingProduct(),
+            )
+          : null;
+        const type =
+          data.type ?? (productId ? "furniture" : raiseMissingType());
+        assertClassificationPolicies("location", { type, productId });
+        const fields = holdFieldsValues(
           "location",
+          {
+            name: data.name,
+            aliases: data.aliases,
+            tags: data.tags ?? [],
+            // `type` is the physical form factor; `productId` is identity. A
+            // product-linked location can still carry a type (e.g. a raised bed
+            // that is also a specific product); without one it is `furniture`.
+            type,
+            notes: data.notes ?? null,
+            productId,
+            parentId,
+          },
+          "create",
         );
-        if (!resolvedParent) {
-          throw createAppError(
-            "REFERENCED_RECORD_MISSING",
-            "Cannot set parent: the specified parent location does not exist",
+        const newLocation = await insertWithShortcode(
+          tx,
+          "location",
+          fields.values,
+        );
+        await fields.settle(tx, actor, newLocation);
+
+        if (data.pendingImageIds && data.pendingImageIds.length > 0) {
+          const resolvedImageIds = await resolveAllPresent(
+            tx,
+            "image",
+            data.pendingImageIds,
+          );
+          await associateUploadedImages(
+            tx,
+            galleryBinding("location"),
+            newLocation.id,
+            resolvedImageIds,
           );
         }
-        parentId = parseEntityId("location", resolvedParent);
-      } else {
-        parentId = (await getHomeLocation(tx)).id;
-      }
-      // A miss here is a validation failure on caller-supplied input, not a 404
-      // for the location being created — hence the raw resolve rather than
-      // `resolveOrThrow`.
-      const productId = data.productId
-        ? parseEntityId(
-            "product",
-            (await resolveLiveShortcode(tx, data.productId, "product")) ??
-              raiseMissingProduct(),
-          )
-        : null;
-      const type = data.type ?? (productId ? "furniture" : raiseMissingType());
-      assertClassificationPolicies("location", { type, productId });
-      const fields = holdFieldsValues(
-        "location",
-        {
-          name: data.name,
-          aliases: data.aliases,
-          tags: data.tags ?? [],
-          // `type` is the physical form factor; `productId` is identity. A
-          // product-linked location can still carry a type (e.g. a raised bed
-          // that is also a specific product); without one it is `furniture`.
-          type,
-          notes: data.notes ?? null,
-          productId,
-          parentId,
-        },
-        "create",
-      );
-      const newLocation = await insertWithShortcode(
-        tx,
-        "location",
-        fields.values,
-      );
-      await fields.settle(tx, actor, newLocation);
 
-      if (data.pendingImageIds && data.pendingImageIds.length > 0) {
-        const resolvedImageIds = await resolveAllPresent(
-          tx,
-          "image",
-          data.pendingImageIds,
-        );
-        await associateUploadedImages(
-          tx,
-          galleryBinding("location"),
-          newLocation.id,
-          resolvedImageIds,
-        );
-      }
-
-      await logAuditEntry(tx, actor, {
-        entityKind: "location",
-        entityId: newLocation.id,
-        action: "create",
-      });
-
-      return readOutput(
-        { entityId: newLocation.id, shortcode: newLocation.shortcode },
-        async () => ({
-          output: await readLocationById(tx, newLocation.id),
+        await logAuditEntry(tx, actor, {
+          entityKind: "location",
           entityId: newLocation.id,
-        }),
-      );
-    });
+          action: "create",
+        });
+
+        return readOutput(
+          { entityId: newLocation.id, shortcode: newLocation.shortcode },
+          async () => ({
+            output: await readLocationById(tx, newLocation.id),
+            entityId: newLocation.id,
+          }),
+        );
+      });
+    } catch (error) {
+      // Safe on a clean connection: withTransaction has already rolled back.
+      await throwIfDuplicateLocation(db, data.name, error);
+      throw error;
+    }
   },
 });
 
@@ -400,7 +383,6 @@ export const updateLocation = defineMutationWriter({
     id: LocationId,
     data: LocationUpdateInput["data"],
     actor: ActorContext,
-    options?: { resolvedParentId?: LocationId | null },
   ) => {
     let detachedImageKeys: string[] = [];
     const resolveUpdatedParentId = async (tx: DrizzleTransaction) => {
@@ -412,10 +394,8 @@ export const updateLocation = defineMutationWriter({
           "Home cannot be reparented",
         );
       }
-      let parentId: LocationId | null;
-      if (options && "resolvedParentId" in options) {
-        parentId = options.resolvedParentId ?? home.id;
-      } else if (data.parentId === null) {
+      let parentId: LocationId;
+      if (data.parentId === null) {
         parentId = home.id;
       } else {
         const resolved = await resolveLiveShortcode(
@@ -431,7 +411,7 @@ export const updateLocation = defineMutationWriter({
         }
         parentId = parseEntityId("location", resolved);
       }
-      if (parentId && (await wouldCreateParentCycle(tx, id, parentId))) {
+      if (await wouldCreateParentCycle(tx, id, parentId)) {
         throw createAppError(
           "LOCATION_CYCLE_DETECTED",
           "Cannot set parent: would create a circular reference",
@@ -472,6 +452,9 @@ export const updateLocation = defineMutationWriter({
         .from(location)
         .where(and(eq(location.id, id), notDeleted(location)))
         .limit(1);
+      if (!before) {
+        throw createAppError("LOCATION_NOT_FOUND", `Location ${id} not found`);
+      }
       const parentId = await resolveUpdatedParentId(tx);
       // `type` (form factor) and `productId` (identity) are independent facts
       // now — neither write clears the other.
@@ -1068,9 +1051,6 @@ export const updateLocationAiDescription = async (
   });
 };
 
-/**
- * Find live locations that have live images but no AI description.
- */
 export const findLocationsNeedingAiDescription = async (
   db: Database,
 ): Promise<LocationId[]> => {

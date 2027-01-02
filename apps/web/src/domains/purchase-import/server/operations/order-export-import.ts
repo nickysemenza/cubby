@@ -50,11 +50,12 @@ import {
   runOperation,
   vendor,
 } from "~/server/db/schema";
-import { AppError, createAppError } from "~/server/errors/app-error";
+import { AppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 
 import { commitPurchaseImport, preparePurchaseImport } from "./import-orders";
 import {
+  csvError as refuse,
   parseOrderExport,
   type ParsedOrderExportRow,
 } from "./order-export-csv";
@@ -66,10 +67,6 @@ type Inspection = {
   amazon?: { order: ImportOrder };
   ebay?: Awaited<ReturnType<typeof ebayEvidence>>;
 };
-
-function refuse(message: string): never {
-  throw createAppError("CONSTRAINT_VIOLATION", message);
-}
 
 function readExport(csv: string) {
   if (new TextEncoder().encode(csv).length > ORDER_EXPORT_MAX_BYTES)
@@ -646,11 +643,40 @@ async function commitEbay(
   const operationId = `report:${await sha256Hex(JSON.stringify([input.fingerprint, await sha256Hex(input.csv), input.page, input.selected]))}`;
   return repositoryTransactionDatabase(db, async (tx) => {
     const query = getDb(tx);
-    const lockScopeOrReplay = async (
+    async function lockScopeOrReplay(
+      where: SQL,
+      retiredMessage: string,
+      requireRow: true,
+    ): Promise<
+      | {
+          kind: "replay";
+          replay: NonNullable<Awaited<ReturnType<typeof getEbayReceipt>>>;
+        }
+      | {
+          kind: "scope";
+          scope: { id: RunId; shortcode: string; retiredAt: Date | null };
+        }
+    >;
+    async function lockScopeOrReplay(
+      where: SQL,
+      retiredMessage: string,
+      requireRow?: false,
+    ): Promise<
+      | {
+          kind: "replay";
+          replay: NonNullable<Awaited<ReturnType<typeof getEbayReceipt>>>;
+        }
+      | {
+          kind: "scope";
+          scope: { id: RunId; shortcode: string; retiredAt: Date | null };
+        }
+      | null
+    >;
+    async function lockScopeOrReplay(
       where: SQL,
       retiredMessage: string,
       requireRow = false,
-    ) => {
+    ) {
       const [found] = await query
         .select({
           id: run.id,
@@ -671,7 +697,7 @@ async function commitEbay(
       return replay
         ? { kind: "replay" as const, replay }
         : { kind: "scope" as const, scope: found };
-    };
+    }
     const existing = await lockScopeOrReplay(
       eq(run.clientKey, ebayRunKey(member)),
       "The settlement evidence Run is retired.",
@@ -695,8 +721,6 @@ async function commitEbay(
         "The settlement evidence Run is unavailable.",
         true,
       );
-      if (!created)
-        return refuse("The settlement evidence Run is unavailable.");
       if (created.kind === "replay") return created.replay;
       scope = created.scope;
       // Another report can establish the evidence run between the preview and the unique run insert.

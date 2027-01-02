@@ -299,6 +299,9 @@ describe("openAgentObservation", () => {
     await vi.waitFor(() =>
       expect(observation.getSnapshot().conversation?.status).toBe("running"),
     );
+    await vi.waitFor(() =>
+      expect(observation.getSnapshot().error).toBeTruthy(),
+    );
     // The malformed line that followed must not have cleared the snapshot.
     expect(observation.getSnapshot().conversation?.status).toBe("running");
     observation.close();

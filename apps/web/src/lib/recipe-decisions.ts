@@ -1,5 +1,4 @@
 import type {
-  WAmount,
   WDecisionLineInput,
   WDecisionRecipeInput,
   WLineOption,
@@ -22,6 +21,7 @@ import type {
 } from "@cubby/schemas/recipe-shared";
 import type { ReadonlyDeep } from "type-fest";
 
+import { fromWAmount, toWAmount } from "~/lib/unit-mapping-utils";
 import { wasm } from "~/lib/wasm";
 
 type DecisionSource = "primary" | "recipe_default" | "decision";
@@ -151,12 +151,6 @@ export const pruneDefaultDecisions = (
   return out;
 };
 
-const toWAmountLocal = (a: Amount): WAmount => {
-  const out: WAmount = { value: a.value, unit: a.unit };
-  if (a.upperValue != null) out.upper_value = a.upperValue;
-  return out;
-};
-
 const lookupSubstituteName = (
   id: IngredientShortcode,
   substituteNames?: Map<string, string> | Readonly<Record<string, string>>,
@@ -191,7 +185,7 @@ export const toWRecipeDecisions = (
       if (subName) w.substitute_ingredient_name = subName;
     }
     if (entry.amountsOverride && entry.amountsOverride.length > 0) {
-      w.amounts_override = entry.amountsOverride.map(toWAmountLocal);
+      w.amounts_override = entry.amountsOverride.map(toWAmount);
     }
     if (entry.retainedFraction !== undefined) {
       w.retained_fraction = entry.retainedFraction;
@@ -260,17 +254,11 @@ export const collectDecisionSubstituteIds = (
   return [...ids];
 };
 
-const fromWAmountLocal = (a: ReadonlyDeep<WAmount>): Amount => {
-  const out: Amount = { value: a.value, unit: a.unit };
-  if (a.upper_value != null) out.upperValue = a.upper_value;
-  return out;
-};
-
-const toWDecisionOption = (opt: DecisionLineOption): WLineOption => ({
+export const toWLineOption = (opt: DecisionLineOption): WLineOption => ({
   kind: opt.type,
   target_id: opt.type === "ingredient" ? opt.ingredient.id : opt.recipe.id,
   name: opt.type === "ingredient" ? opt.ingredient.name : opt.recipe.name,
-  amounts: (opt.amounts ?? []).map(toWAmountLocal),
+  amounts: (opt.amounts ?? []).map(toWAmount),
   ...(opt.quantity ? { quantity: opt.quantity } : {}),
   ...(opt.modifier != null ? { modifier: opt.modifier } : {}),
   ...(opt.densityQualifier ? { density_qualifier: opt.densityQualifier } : {}),
@@ -281,13 +269,13 @@ const toWDecisionLine = (row: DecisionLineRow): WDecisionLineInput => ({
   kind: row.type,
   target_id: row.type === "ingredient" ? row.ingredient.id : row.recipe.id,
   name: row.type === "ingredient" ? row.ingredient.name : row.recipe.name,
-  amounts: row.amounts.map(toWAmountLocal),
+  amounts: row.amounts.map(toWAmount),
   ...(row.quantity ? { quantity: row.quantity } : {}),
   ...(row.modifier != null ? { modifier: row.modifier } : {}),
   ...(row.densityQualifier ? { density_qualifier: row.densityQualifier } : {}),
   ...(row.optional ? { optional: true } : {}),
   ...(row.options && row.options.length > 0
-    ? { options: row.options.map(toWDecisionOption) }
+    ? { options: row.options.map(toWLineOption) }
     : {}),
   ...(row.type === "recipe" && row.recipe.defaultSubstituteIngredientId
     ? {
@@ -332,7 +320,7 @@ const fromWResolvedLineChoice = (
     null) as StoredIngredientQuantity | null;
   const common = {
     name: resolved.name,
-    amounts: resolved.amounts.map(fromWAmountLocal),
+    amounts: resolved.amounts.map(fromWAmount),
     quantity,
     modifier: resolved.modifier ?? null,
     densityQualifier: resolved.density_qualifier ?? null,
@@ -486,6 +474,26 @@ export type RecipeLineDecisionPatch = {
   [K in keyof RecipeLineDecision]?: RecipeLineDecision[K] | undefined;
 };
 
+const PATCH_KEYS: readonly (keyof RecipeLineDecision)[] = [
+  "productId",
+  "optionIndex",
+  "excluded",
+  "subRecipeMode",
+  "substituteIngredientId",
+  "amountsOverride",
+  "retainedFraction",
+];
+
+function applyPatchField<K extends keyof RecipeLineDecision>(
+  target: RecipeLineDecision,
+  patch: RecipeLineDecisionPatch,
+  key: K,
+): void {
+  if (!(key in patch)) return;
+  if (patch[key] === undefined) delete target[key];
+  else target[key] = patch[key];
+}
+
 /**
  * Apply a decision patch to either every occurrence of a sub-recipe (`scope = "all"`)
  * or a single line (`scope = "single"`), then prune default/empty entries.
@@ -510,36 +518,8 @@ export const applySubRecipeDecision = (
     ) {
       delete merged.productId;
     }
-    if ("productId" in patch) {
-      if (patch.productId === undefined) delete merged.productId;
-      else merged.productId = patch.productId;
-    }
-    if ("optionIndex" in patch) {
-      if (patch.optionIndex === undefined) delete merged.optionIndex;
-      else merged.optionIndex = patch.optionIndex;
-    }
-    if ("excluded" in patch) {
-      if (patch.excluded === undefined) delete merged.excluded;
-      else merged.excluded = patch.excluded;
-    }
-    if ("subRecipeMode" in patch) {
-      if (patch.subRecipeMode === undefined) delete merged.subRecipeMode;
-      else merged.subRecipeMode = patch.subRecipeMode;
-    }
-    if ("substituteIngredientId" in patch) {
-      if (patch.substituteIngredientId === undefined) {
-        delete merged.substituteIngredientId;
-      } else {
-        merged.substituteIngredientId = patch.substituteIngredientId;
-      }
-    }
-    if ("amountsOverride" in patch) {
-      if (patch.amountsOverride === undefined) delete merged.amountsOverride;
-      else merged.amountsOverride = patch.amountsOverride;
-    }
-    if ("retainedFraction" in patch) {
-      if (patch.retainedFraction === undefined) delete merged.retainedFraction;
-      else merged.retainedFraction = patch.retainedFraction;
+    for (const key of PATCH_KEYS) {
+      applyPatchField(merged, patch, key);
     }
     next[path] = merged;
   }

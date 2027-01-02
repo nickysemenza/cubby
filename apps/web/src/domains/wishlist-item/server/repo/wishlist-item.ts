@@ -130,7 +130,10 @@ export const wishlistItemScaffold = listScaffold("wishlistItem", wishlistItem, {
                       actualExpense(),
                     ),
                   )
-                  .orderBy(desc(expense.date), desc(expense.createdAt))
+                  .orderBy(
+                    sql`${expense.date} DESC NULLS LAST`,
+                    desc(expense.createdAt),
+                  )
               : [],
           ]);
 

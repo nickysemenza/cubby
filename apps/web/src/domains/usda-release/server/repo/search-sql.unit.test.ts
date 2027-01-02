@@ -192,4 +192,25 @@ describe("USDA relevance search ranking", () => {
       db.close();
     }
   });
+
+  it("matches exact tier when description has multiple spaces after a comma", () => {
+    const db = createSearchDb([
+      {
+        fdc_id: 5001,
+        data_type: "branded_food",
+        description: "GARLIC RAW SAUERKRAUT",
+      },
+      {
+        fdc_id: 5002,
+        data_type: "foundation_food",
+        description: "Garlic,  raw",
+      },
+    ]);
+    try {
+      const results = db.search("garlic raw");
+      expect(results[0]?.fdc_id).toBe(5002);
+    } finally {
+      db.close();
+    }
+  });
 });

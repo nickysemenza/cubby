@@ -34,10 +34,13 @@ interface BridgeModule {
       failedOwnedTargets?: unknown[];
     }>;
   }>;
-  buildWaitForExpression: (condition: {
-    selector?: string;
-    text?: string;
-  }) => string;
+  buildWaitForExpression: (
+    condition: {
+      selector?: string;
+      text?: string;
+    },
+    allowedOrigins?: string[] | null,
+  ) => string;
   ensurePrivateSocketDir: (socketPath: string) => string;
 }
 
@@ -537,10 +540,14 @@ describe("chrome-cdp-bridge hardening", () => {
 
   it("waits for SPA hydration by selector and text with bounded, read-only polling", async () => {
     const socketPath = makeTempSocketPath("wait.sock");
-    const rowsProbe = buildWaitForExpression({ selector: ".order-row" });
-    const textProbe = buildWaitForExpression({ text: "Order #42" });
-    const neverProbe = buildWaitForExpression({ selector: ".never" });
-    const invalidProbe = buildWaitForExpression({ selector: "[[bad" });
+    const allowed = ["https://orders.example.test"];
+    const rowsProbe = buildWaitForExpression(
+      { selector: ".order-row" },
+      allowed,
+    );
+    const textProbe = buildWaitForExpression({ text: "Order #42" }, allowed);
+    const neverProbe = buildWaitForExpression({ selector: ".never" }, allowed);
+    const invalidProbe = buildWaitForExpression({ selector: "[[bad" }, allowed);
     let hydrationPolls = 0;
 
     const bridge = await createBridgeServer({

@@ -20,13 +20,13 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 function setTypeLabel(value: string): string {
-  return value in OUTING_SET_TYPE_LABELS
+  return Object.hasOwn(OUTING_SET_TYPE_LABELS, value)
     ? OUTING_SET_TYPE_LABELS[value as OutingSetType]
     : value;
 }
 
 function outingKindLabel(value: string): string {
-  return value in OUTING_KIND_LABELS
+  return Object.hasOwn(OUTING_KIND_LABELS, value)
     ? OUTING_KIND_LABELS[value as OutingKind]
     : value;
 }

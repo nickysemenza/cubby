@@ -79,17 +79,7 @@ interface DeriveImageCaptureInput {
   exif: DeriveImageCaptureExif | null;
 }
 
-interface DeriveImageCaptureResult {
-  source: DerivedImageSource;
-  captureAttribution: ImageCaptureAttribution;
-  capturedAt: Date | null;
-  capturedAtOffsetMinutes: number | null;
-  captureLocation: ImageCaptureLocation | null;
-  capturePlaceName: string | null;
-  captureDeviceLabel: string | null;
-  capturedByPartyId: LedgerPartyId | null;
-  provenanceEvidence: ImageProvenanceEvidence | null;
-}
+type DeriveImageCaptureResult = DeriveImageCaptureCurrent;
 
 const HEIC_RAW_FILENAME = /\.(heic|heif|raw|cr2|cr3|nef|arw|dng)$/i;
 const SCREENSHOT_SUBTYPE = "screenshot";
@@ -162,36 +152,36 @@ function compareNullableDatesAscending(a: Date | null, b: Date | null): number {
   return a.getTime() - b.getTime();
 }
 
+function earliestDate(
+  items: readonly DeriveImageCaptureSighting[],
+  pick: (item: DeriveImageCaptureSighting) => Date | null,
+): Date | null {
+  return items.reduce<Date | null>(
+    (earliest, item) =>
+      compareNullableDatesAscending(pick(item), earliest) < 0
+        ? pick(item)
+        : earliest,
+    null,
+  );
+}
+
 /** Score a party's representative sighting against the field: `deriveImageCapture`
  * computes this once per party and picks the unique maximum. */
 const scoreRepresentative = (
   representative: DeriveImageCaptureSighting,
-  allRepresentatives: readonly DeriveImageCaptureSighting[],
+  earliestCapture: Date | null,
+  earliestAdded: Date | null,
 ): number => {
   let score = 0;
   if (representative.location !== null) score += 3;
   if (representative.camera !== null) score += 2;
   if (isHeicOrRaw(representative.originalFilename)) score += 1;
-  const earliestCapture = allRepresentatives.reduce<Date | null>(
-    (earliest, item) =>
-      compareNullableDatesAscending(item.capturedAt, earliest) < 0
-        ? item.capturedAt
-        : earliest,
-    representative.capturedAt,
-  );
   if (
     representative.capturedAt !== null &&
     earliestCapture !== null &&
     representative.capturedAt.getTime() === earliestCapture.getTime()
   )
     score += 1;
-  const earliestAdded = allRepresentatives.reduce<Date | null>(
-    (earliest, item) =>
-      compareNullableDatesAscending(item.addedAt, earliest) < 0
-        ? item.addedAt
-        : earliest,
-    representative.addedAt,
-  );
   if (
     representative.addedAt !== null &&
     earliestAdded !== null &&
@@ -266,11 +256,20 @@ export function deriveImageCapture(
     if (parties.length === 1) {
       winner = parties[0]!;
     } else {
+      const earliestCapture = earliestDate(
+        allRepresentatives,
+        (item) => item.capturedAt,
+      );
+      const earliestAdded = earliestDate(
+        allRepresentatives,
+        (item) => item.addedAt,
+      );
       const scored = parties.map((party) => ({
         party,
         score: scoreRepresentative(
           representatives.get(party)!,
-          allRepresentatives,
+          earliestCapture,
+          earliestAdded,
         ),
       }));
       const maxScore = Math.max(...scored.map((entry) => entry.score));
@@ -358,15 +357,7 @@ export function deriveImageCapture(
  * `ImageSighting` create/update/delete.
  *
  * Reads and writes go through `repo/image.ts`'s
- * `getImageCaptureState`/`getLiveSightingsForCapture`/`setImageCaptureState`
- * rather than `~/server/db/schema`/`~/server/db/helpers/*` directly
- * — services may not import either (see the `no-restricted-imports` lint
- * rule; "Services cannot access DB schema directly. Use repo functions
- * instead."). Those repo functions accept `Database | DrizzleTransaction`
- * directly, so this still resolves to one transaction-bound client whether
- * the caller passed a real `DrizzleTransaction` (every `repo/image-sighting.ts`
- * / `repo/device.ts` call site) or the photo-import commit's own transaction
- * wrapper's `Database` handle (`withTransactionDatabase`).
+ * `getImageCaptureState`/`getLiveSightingsForCapture`/`setImageCaptureState`.
  */
 export async function deriveAndStoreImageCapture(
   tx: Database | DrizzleTransaction,

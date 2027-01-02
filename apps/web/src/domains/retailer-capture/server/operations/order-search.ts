@@ -28,7 +28,7 @@ import {
   type PurchaseRepairWindow,
 } from "../repo/purchase-repair-priority";
 import { onAnothersCard, recordedPayments } from "../repo/recorded-payments";
-import { isAccountInRedirectBackoff } from "../repo/redirect-backoff";
+import { readAccountRedirectBackoff } from "../repo/redirect-backoff";
 import {
   CANDIDATE_LIMIT,
   mayOpen,
@@ -90,14 +90,16 @@ export async function nextOrderSearch(
       !host ||
       isForbiddenBrowserHost(host) ||
       !(await mayOpen(db, browser, account)) ||
-      (await isAccountInRedirectBackoff(
-        db,
-        {
-          vendorAccountId: account.vendorAccountId,
-          ledgerPartyId: member.ledgerPartyId,
-        },
-        now,
-      ))
+      (
+        await readAccountRedirectBackoff(
+          db,
+          {
+            vendorAccountId: account.vendorAccountId,
+            ledgerPartyId: member.ledgerPartyId,
+          },
+          now,
+        )
+      ).active
     )
       continue;
     const accountId = parseEntityId("vendorAccount", account.vendorAccountId);

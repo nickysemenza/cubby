@@ -17,6 +17,7 @@ import {
   type MouseEvent,
   type PointerEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 
 import { useChartTokens } from "~/lib/chart-theme";
@@ -525,6 +526,203 @@ interface LivelineCardProps {
   className?: string;
 }
 
+function useElementIntersecting(
+  containerRef: RefObject<HTMLElement | null>,
+  deferOffscreen: boolean,
+): boolean {
+  const supportsIO = typeof IntersectionObserver !== "undefined";
+  const shouldObserve = deferOffscreen && supportsIO;
+  const [isIntersecting, setIsIntersecting] = useState(!shouldObserve);
+
+  useEffect(() => {
+    if (!shouldObserve) {
+      setIsIntersecting(true);
+      return;
+    }
+    const el = containerRef.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[entries.length - 1];
+        if (entry) setIsIntersecting(entry.isIntersecting);
+      },
+      { rootMargin: "100px 0px", threshold: 0 },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [containerRef, shouldObserve]);
+
+  return isIntersecting;
+}
+
+function computeLivelineRange(
+  data: readonly LivelinePoint[],
+): { min: number; max: number } | null {
+  const first = data[0];
+  if (!first) return null;
+  let min = first.value;
+  let max = first.value;
+  for (const point of data) {
+    if (point.value < min) min = point.value;
+    if (point.value > max) max = point.value;
+  }
+  return { min, max };
+}
+
+function formatLivelineSummary(args: {
+  ariaLabel: string;
+  loading: boolean;
+  displayedRange: { min: number; max: number } | null;
+  emptyText: string | undefined;
+  effectivelyPaused: boolean;
+  displayedValue: number;
+  count: number;
+  formatValue: (value: number) => string;
+}): string {
+  if (args.loading) return `${args.ariaLabel}: loading.`;
+  if (!args.displayedRange) {
+    return `${args.ariaLabel}: ${args.emptyText ?? "no observations yet"}.`;
+  }
+  const status = args.effectivelyPaused ? "paused" : "live";
+  return `${args.ariaLabel}, ${status}. Latest ${args.formatValue(args.displayedValue)}, range ${args.formatValue(args.displayedRange.min)} to ${args.formatValue(args.displayedRange.max)} across ${args.count} observations.`;
+}
+
+function clampOptionalIndex(
+  index: number | null,
+  length: number,
+): number | null {
+  if (index === null || length === 0) return null;
+  return Math.min(Math.max(0, index), length - 1);
+}
+
+function useLivelineInspection({
+  displayedData,
+  shouldStream,
+  onHover,
+}: {
+  displayedData: readonly LivelinePoint[];
+  shouldStream: boolean;
+  onHover: ((point: HoverPoint | null) => void) | undefined;
+}) {
+  const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
+  const [liveHover, setLiveHover] = useState<HoverPoint | null>(null);
+  const [staticHoverIndex, setStaticHoverIndex] = useState<number | null>(null);
+  const [staticLockedIndex, setStaticLockedIndex] = useState<number | null>(
+    null,
+  );
+
+  const maxIndex = Math.max(0, displayedData.length - 1);
+  const clampedFocus =
+    focusedIndex !== null
+      ? Math.min(Math.max(0, focusedIndex), maxIndex)
+      : maxIndex;
+  const clampedStaticLock = clampOptionalIndex(
+    staticLockedIndex,
+    displayedData.length,
+  );
+  const clampedStaticHover = clampOptionalIndex(
+    staticHoverIndex,
+    displayedData.length,
+  );
+  const staticActiveIndex =
+    clampedStaticLock ??
+    clampedStaticHover ??
+    (focusedIndex !== null && displayedData.length > 0 ? clampedFocus : null);
+
+  const activePoint: { time: number; value: number } | null = shouldStream
+    ? (liveHover ??
+      (focusedIndex !== null ? (displayedData[clampedFocus] ?? null) : null))
+    : staticActiveIndex !== null
+      ? (displayedData[staticActiveIndex] ?? null)
+      : null;
+
+  const notifyPoint = (index: number | null) => {
+    if (index === null) {
+      onHover?.(null);
+      return;
+    }
+    const pt = displayedData[index];
+    if (pt) onHover?.({ time: pt.time, value: pt.value, x: 0, y: 0 });
+  };
+
+  const emitHoverForIndex = (index: number | null) => {
+    setFocusedIndex(index);
+    notifyPoint(index);
+  };
+
+  const handleLiveHover = (point: HoverPoint | null) => {
+    setLiveHover(point);
+    onHover?.(point);
+  };
+
+  const handleStaticInspect = (index: number | null) => {
+    if (clampedStaticLock !== null) return;
+    setStaticHoverIndex(index);
+    notifyPoint(index);
+  };
+
+  const handleStaticToggleLock = (index: number) => {
+    if (clampedStaticLock === index) {
+      setStaticLockedIndex(null);
+      setStaticHoverIndex(null);
+      onHover?.(null);
+      return;
+    }
+    setStaticLockedIndex(index);
+    setStaticHoverIndex(index);
+    notifyPoint(index);
+  };
+
+  const clearStaticLock = () => {
+    setStaticLockedIndex(null);
+    setStaticHoverIndex(null);
+    setFocusedIndex(null);
+    onHover?.(null);
+  };
+
+  const resetForPauseToggle = (nextPaused: boolean) => {
+    if (!nextPaused) {
+      setStaticLockedIndex(null);
+      setStaticHoverIndex(null);
+    } else {
+      setLiveHover(null);
+    }
+  };
+
+  const handleScrubChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const next = event.currentTarget.valueAsNumber;
+    if (Number.isInteger(next) && next >= 0 && next < displayedData.length) {
+      emitHoverForIndex(next);
+    }
+  };
+
+  const handleScrubKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      setStaticLockedIndex(null);
+      setStaticHoverIndex(null);
+      emitHoverForIndex(null);
+    }
+  };
+
+  return {
+    maxIndex,
+    clampedFocus,
+    focusedPoint: displayedData[clampedFocus],
+    clampedStaticLock,
+    staticActiveIndex,
+    activePoint,
+    emitHoverForIndex,
+    handleLiveHover,
+    handleStaticInspect,
+    handleStaticToggleLock,
+    clearStaticLock,
+    resetForPauseToggle,
+    handleScrubChange,
+    handleScrubKeyDown,
+  };
+}
+
 /**
  * Real-time streaming telemetry (live context tokens, tool latency) on a
  * Liveline canvas in Orchard chrome: inline readout header, range bounds,
@@ -563,30 +761,10 @@ export function LivelineCard({
   const documentHidden = useDocumentHidden();
   const summaryId = useId();
   const containerRef = useRef<HTMLElement>(null);
+  const isIntersecting = useElementIntersecting(containerRef, deferOffscreen);
 
-  const supportsIO = typeof IntersectionObserver !== "undefined";
-  const shouldObserve = deferOffscreen && supportsIO;
-  const [isIntersecting, setIsIntersecting] = useState(!shouldObserve);
   const [internalPaused, setInternalPaused] = useState(false);
   const effectivelyPaused = paused ?? internalPaused;
-
-  useEffect(() => {
-    if (!shouldObserve) {
-      setIsIntersecting(true);
-      return;
-    }
-    const el = containerRef.current;
-    if (!el) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const entry = entries[entries.length - 1];
-        if (entry) setIsIntersecting(entry.isIntersecting);
-      },
-      { rootMargin: "100px 0px", threshold: 0 },
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [shouldObserve]);
 
   const retained = useMemo(
     () => retainLivelinePoints(data, { windowSecs, maxPoints }),
@@ -605,151 +783,49 @@ export function LivelineCard({
   }
   const displayedData = frozenRef.current?.data ?? retained;
   const displayedValue = frozenRef.current?.value ?? value;
-
   const shouldStream =
     !effectivelyPaused && !documentHidden && isIntersecting && !loading;
-
   const resolvedColor = tokens.resolveColor(color ?? "var(--chart-1)");
 
-  const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
-  const [liveHover, setLiveHover] = useState<HoverPoint | null>(null);
-  const [staticHoverIndex, setStaticHoverIndex] = useState<number | null>(null);
-  const [staticLockedIndex, setStaticLockedIndex] = useState<number | null>(
-    null,
-  );
-
-  const maxIndex = Math.max(0, displayedData.length - 1);
-  const clampedFocus =
-    focusedIndex !== null
-      ? Math.min(Math.max(0, focusedIndex), maxIndex)
-      : maxIndex;
-  const focusedPoint = displayedData[clampedFocus];
-  const clampedStaticLock =
-    staticLockedIndex !== null && displayedData.length > 0
-      ? Math.min(Math.max(0, staticLockedIndex), maxIndex)
-      : null;
-  const clampedStaticHover =
-    staticHoverIndex !== null && displayedData.length > 0
-      ? Math.min(Math.max(0, staticHoverIndex), maxIndex)
-      : null;
-  const staticActiveIndex =
-    clampedStaticLock ?? clampedStaticHover ?? focusedIndex;
-
-  const activePoint: { time: number; value: number } | null = shouldStream
-    ? (liveHover ??
-      (focusedIndex !== null ? (displayedData[clampedFocus] ?? null) : null))
-    : staticActiveIndex !== null
-      ? (displayedData[staticActiveIndex] ?? null)
-      : null;
-
-  const displayedRange = useMemo(() => {
-    const first = displayedData[0];
-    if (!first) return null;
-    let min = first.value;
-    let max = first.value;
-    for (const point of displayedData) {
-      if (point.value < min) min = point.value;
-      if (point.value > max) max = point.value;
-    }
-    return { min, max };
-  }, [displayedData]);
-
-  const summaryText = useMemo(() => {
-    if (loading) return `${ariaLabel}: loading.`;
-    if (!displayedRange) {
-      return `${ariaLabel}: ${emptyText ?? "no observations yet"}.`;
-    }
-    const status = effectivelyPaused ? "paused" : "live";
-    return `${ariaLabel}, ${status}. Latest ${formatValue(displayedValue)}, range ${formatValue(displayedRange.min)} to ${formatValue(displayedRange.max)} across ${displayedData.length} observations.`;
-  }, [
-    ariaLabel,
+  const inspection = useLivelineInspection({
     displayedData,
-    displayedValue,
-    effectivelyPaused,
-    emptyText,
-    formatValue,
-    loading,
-    displayedRange,
-  ]);
+    shouldStream,
+    onHover,
+  });
+
+  const displayedRange = useMemo(
+    () => computeLivelineRange(displayedData),
+    [displayedData],
+  );
+  const summaryText = useMemo(
+    () =>
+      formatLivelineSummary({
+        ariaLabel,
+        loading,
+        displayedRange,
+        emptyText,
+        effectivelyPaused,
+        displayedValue,
+        count: displayedData.length,
+        formatValue,
+      }),
+    [
+      ariaLabel,
+      displayedData.length,
+      displayedRange,
+      displayedValue,
+      effectivelyPaused,
+      emptyText,
+      formatValue,
+      loading,
+    ],
+  );
 
   const handleTogglePause = () => {
     const next = !effectivelyPaused;
     if (paused === undefined) setInternalPaused(next);
-    if (!next) {
-      setStaticLockedIndex(null);
-      setStaticHoverIndex(null);
-    } else {
-      setLiveHover(null);
-    }
+    inspection.resetForPauseToggle(next);
     onPausedChange?.(next);
-  };
-
-  const emitHoverForIndex = (index: number | null) => {
-    setFocusedIndex(index);
-    if (index === null) {
-      onHover?.(null);
-      return;
-    }
-    const pt = displayedData[index];
-    if (pt) {
-      onHover?.({ time: pt.time, value: pt.value, x: 0, y: 0 });
-    }
-  };
-
-  const handleLiveHover = (point: HoverPoint | null) => {
-    setLiveHover(point);
-    onHover?.(point);
-  };
-
-  const handleStaticInspect = (index: number | null) => {
-    if (clampedStaticLock !== null) return;
-    setStaticHoverIndex(index);
-    if (index === null) {
-      onHover?.(null);
-      return;
-    }
-    const pt = displayedData[index];
-    if (pt) {
-      onHover?.({ time: pt.time, value: pt.value, x: 0, y: 0 });
-    }
-  };
-
-  const handleStaticToggleLock = (index: number) => {
-    if (clampedStaticLock === index) {
-      setStaticLockedIndex(null);
-      setStaticHoverIndex(null);
-      onHover?.(null);
-      return;
-    }
-    setStaticLockedIndex(index);
-    setStaticHoverIndex(index);
-    const pt = displayedData[index];
-    if (pt) {
-      onHover?.({ time: pt.time, value: pt.value, x: 0, y: 0 });
-    }
-  };
-
-  const clearStaticLock = () => {
-    setStaticLockedIndex(null);
-    setStaticHoverIndex(null);
-    setFocusedIndex(null);
-    onHover?.(null);
-  };
-
-  const handleScrubChange = (event: ChangeEvent<HTMLInputElement>) => {
-    const next = event.currentTarget.valueAsNumber;
-    if (Number.isInteger(next) && next >= 0 && next < displayedData.length) {
-      emitHoverForIndex(next);
-    }
-  };
-
-  const handleScrubKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      setStaticLockedIndex(null);
-      setStaticHoverIndex(null);
-      emitHoverForIndex(null);
-    }
   };
 
   const rangeLabel = displayedRange
@@ -778,36 +854,36 @@ export function LivelineCard({
           announce={effectivelyPaused}
           className="sr-only"
           min={0}
-          max={maxIndex}
+          max={inspection.maxIndex}
           step={1}
-          value={clampedFocus}
+          value={inspection.clampedFocus}
           aria-label={`${ariaLabel} observations`}
           aria-valuetext={
-            focusedPoint
-              ? `${formatTime(focusedPoint.time)}: ${formatValue(focusedPoint.value)}`
+            inspection.focusedPoint
+              ? `${formatTime(inspection.focusedPoint.time)}: ${formatValue(inspection.focusedPoint.value)}`
               : undefined
           }
           aria-keyshortcuts="ArrowLeft ArrowRight Home End Escape"
-          onChange={handleScrubChange}
-          onKeyDown={handleScrubKeyDown}
-          onFocus={() => emitHoverForIndex(clampedFocus)}
-          onBlur={() => emitHoverForIndex(null)}
+          onChange={inspection.handleScrubChange}
+          onKeyDown={inspection.handleScrubKeyDown}
+          onFocus={() => inspection.emitHoverForIndex(inspection.clampedFocus)}
+          onBlur={() => inspection.emitHoverForIndex(null)}
         />
       ) : null}
       {showHeader ? (
         <LivelineHeader
           title={title}
-          activePoint={activePoint}
+          activePoint={inspection.activePoint}
           displayedValue={displayedValue}
           rangeLabel={rangeLabel}
           loading={loading}
           hasRange={displayedRange !== null}
           effectivelyPaused={effectivelyPaused}
-          staticLocked={!shouldStream && clampedStaticLock !== null}
+          staticLocked={!shouldStream && inspection.clampedStaticLock !== null}
           allowPauseToggle={allowPauseToggle}
           formatTime={formatTime}
           formatValue={formatValue}
-          onClearLock={clearStaticLock}
+          onClearLock={inspection.clearStaticLock}
           onTogglePause={handleTogglePause}
         />
       ) : allowPauseToggle ? (
@@ -842,7 +918,7 @@ export function LivelineCard({
             referenceLine={referenceLine}
             formatValue={formatValue}
             formatTime={formatTime}
-            onHover={handleLiveHover}
+            onHover={inspection.handleLiveHover}
             pulse={!reducedMotion}
             lerpSpeed={reducedMotion ? 1 : undefined}
             style={{ width: "100%", height: "100%" }}
@@ -859,12 +935,12 @@ export function LivelineCard({
             paused={effectivelyPaused}
             loading={loading}
             emptyText={emptyText}
-            activeIndex={staticActiveIndex}
-            locked={clampedStaticLock !== null}
+            activeIndex={inspection.staticActiveIndex}
+            locked={inspection.clampedStaticLock !== null}
             showAxisLabels={showAxisLabels}
-            onInspect={handleStaticInspect}
-            onToggleLock={handleStaticToggleLock}
-            onClearLock={clearStaticLock}
+            onInspect={inspection.handleStaticInspect}
+            onToggleLock={inspection.handleStaticToggleLock}
+            onClearLock={inspection.clearStaticLock}
           />
         )}
       </div>

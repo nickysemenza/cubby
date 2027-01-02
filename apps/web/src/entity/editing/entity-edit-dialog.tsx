@@ -196,24 +196,15 @@ function OpenEntityEditDialog<E extends EditableEntity>(
     ) : (
       <output>Loading editor…</output>
     );
-    if (props.anchor !== undefined)
-      return <AnchoredEditorPending {...props} body={body} />;
-    if (docked) {
-      return (
-        <DockedEditorPending onCancel={() => props.onOpenChange(false)}>
-          {body}
-        </DockedEditorPending>
-      );
-    }
     return (
-      <Overlay
-        finalFocus={false}
+      <EditorPendingFrame
+        anchor={props.anchor}
+        docked={docked}
         open={props.open}
         onOpenChange={props.onOpenChange}
         title="Loading editor…"
-      >
-        {body}
-      </Overlay>
+        body={body}
+      />
     );
   }
   preloadEditDialogModules(metadata.data, props.request);
@@ -300,11 +291,45 @@ function EntityEditDialogBaseline<E extends EditableEntity>(
         : "Loading current values…"}
     </output>
   );
-  if (props.anchor !== undefined)
-    return <AnchoredEditorPending {...props} body={body} />;
-  if (props.presentation === "docked") {
+  return (
+    <EditorPendingFrame
+      anchor={props.anchor}
+      docked={props.presentation === "docked"}
+      open={props.open}
+      onOpenChange={props.onOpenChange}
+      title="Loading current values…"
+      body={body}
+    />
+  );
+}
+
+function EditorPendingFrame({
+  anchor,
+  docked,
+  open,
+  onOpenChange,
+  title,
+  body,
+}: {
+  anchor?: Element | null;
+  docked: boolean;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: string;
+  body: ReactNode;
+}) {
+  if (anchor !== undefined)
     return (
-      <DockedEditorPending onCancel={() => props.onOpenChange(false)}>
+      <AnchoredEditorPending
+        anchor={anchor}
+        open={open}
+        onOpenChange={onOpenChange}
+        body={body}
+      />
+    );
+  if (docked) {
+    return (
+      <DockedEditorPending onCancel={() => onOpenChange(false)}>
         {body}
       </DockedEditorPending>
     );
@@ -312,9 +337,9 @@ function EntityEditDialogBaseline<E extends EditableEntity>(
   return (
     <Overlay
       finalFocus={false}
-      open={props.open}
-      onOpenChange={props.onOpenChange}
-      title="Loading current values…"
+      open={open}
+      onOpenChange={onOpenChange}
+      title={title}
     >
       {body}
     </Overlay>

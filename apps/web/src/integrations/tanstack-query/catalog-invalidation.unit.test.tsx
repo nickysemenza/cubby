@@ -28,7 +28,7 @@ import { getContext } from "./root-provider";
  * `useMutation` over catalog descriptors and asks which cached queries went
  * stale. It pins the three contract-data behaviors a refactor could lose: a
  * defaulted tag reached by prefix, an explicit `tags: []` opt-out, and the one
- * fan-out chosen from the mutation's input (`operation-overrides.ts`).
+ * fan-out chosen from the mutation's input (`operation-overrides/entityMutation.ts`).
  */
 function mountedClient() {
   const { queryClient } = getContext({

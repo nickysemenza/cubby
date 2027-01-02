@@ -118,82 +118,48 @@ export function borrowedProductCoverInputs(
     where: { purpose: "transparent", status: "ready" },
   };
 
-  if ("productIdColumn" in source) {
-    return [
-      {
-        table: "EntityAttachment",
-        match: { entityId: source.productIdColumn },
-        where: { entityKind: "product" },
-      },
-      {
-        table: "Image",
-        match: { id: source.productIdColumn },
-        columns: imageColumns,
-        path: [PRODUCT_ATTACHMENT_TO_OWNER],
-      },
-      ...(cutoutEligible
-        ? [
-            {
-              ...derivativeBase,
-              match: { imageId: source.productIdColumn },
-              path: [PRODUCT_ATTACHMENT_TO_OWNER],
+  const matchColumn =
+    "productIdColumn" in source ? source.productIdColumn : "id";
+  const pathModifier =
+    "productIdColumn" in source
+      ? {
+          attachment: {} as const,
+          linked: { path: [PRODUCT_ATTACHMENT_TO_OWNER] },
+        }
+      : "path" in source
+        ? {
+            attachment: { path: source.path },
+            linked: { path: [PRODUCT_ATTACHMENT_TO_OWNER, ...source.path] },
+          }
+        : {
+            attachment: { paths: source.paths },
+            linked: {
+              paths: source.paths.map((steps) => [
+                PRODUCT_ATTACHMENT_TO_OWNER,
+                ...steps,
+              ]),
             },
-          ]
-        : []),
-    ];
-  }
-
-  if ("path" in source) {
-    return [
-      {
-        table: "EntityAttachment",
-        match: { entityId: "id" },
-        where: { entityKind: "product" },
-        path: source.path,
-      },
-      {
-        table: "Image",
-        match: { id: "id" },
-        columns: imageColumns,
-        path: [PRODUCT_ATTACHMENT_TO_OWNER, ...source.path],
-      },
-      ...(cutoutEligible
-        ? [
-            {
-              ...derivativeBase,
-              match: { imageId: "id" },
-              path: [PRODUCT_ATTACHMENT_TO_OWNER, ...source.path],
-            },
-          ]
-        : []),
-    ];
-  }
+          };
 
   return [
     {
       table: "EntityAttachment",
-      match: { entityId: "id" },
+      match: { entityId: matchColumn },
       where: { entityKind: "product" },
-      paths: source.paths,
+      ...pathModifier.attachment,
     },
     {
       table: "Image",
-      match: { id: "id" },
+      match: { id: matchColumn },
       columns: imageColumns,
-      paths: source.paths.map((steps) => [
-        PRODUCT_ATTACHMENT_TO_OWNER,
-        ...steps,
-      ]),
+      ...pathModifier.linked,
     },
     ...(cutoutEligible
       ? [
           {
             ...derivativeBase,
-            match: { imageId: "id" },
-            paths: source.paths.map((steps) => [
-              PRODUCT_ATTACHMENT_TO_OWNER,
-              ...steps,
-            ]),
+            match: { imageId: matchColumn },
+            ...pathModifier.linked,
           },
         ]
       : []),

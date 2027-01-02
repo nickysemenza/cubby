@@ -12,7 +12,6 @@ import type { UsdaFoodListRow } from "@cubby/schemas/usda";
 
 import { type AiCallOwner } from "~/server/ai/policy/call-owner";
 import { USDA_FOOD_SUGGEST_FEATURE } from "~/server/ai/policy/features";
-import type { UsdaShortlistEntry } from "~/server/ai/policy/prompts/ingredient-selection";
 import { runAiSelection } from "~/server/ai/selection";
 import type { Database } from "~/server/db";
 
@@ -30,12 +29,6 @@ interface UsdaFoodSuggestion {
   confidence: Confidence;
   reasoning: string;
 }
-
-interface UsdaMatchAiPort {
-  select: typeof runAiSelection<UsdaShortlistEntry>;
-}
-
-const productionUsdaMatchAiPort: UsdaMatchAiPort = { select: runAiSelection };
 
 const formatSubjectDescriptor = (
   ingredientName: string,
@@ -69,7 +62,6 @@ export async function suggestUsdaFood(
     ingredientId?: IngredientId;
     hint?: UsdaIngredientHint;
   },
-  ai: UsdaMatchAiPort = productionUsdaMatchAiPort,
 ): Promise<UsdaFoodSuggestion> {
   const profile = buildUsdaQueryProfile(ingredientName, opts.hint);
   const shortlist = await buildUsdaShortlist(
@@ -88,19 +80,22 @@ export async function suggestUsdaFood(
   }
 
   const descriptor = formatSubjectDescriptor(ingredientName, profile);
-  const { selected, confidence, reasoning } = await ai.select(usdaFoodSpec, {
-    subject: USDA_FOOD_SUGGEST_FEATURE.subject(descriptor),
-    candidates: shortlist,
-    usage: {
-      db,
-      ...opts.owner,
-      operation: "suggestUsdaFood",
-      cacheStatus: "none",
-      entity: opts.ingredientId
-        ? { entityKind: "ingredient", entityId: opts.ingredientId }
-        : null,
+  const { selected, confidence, reasoning } = await runAiSelection(
+    usdaFoodSpec,
+    {
+      subject: USDA_FOOD_SUGGEST_FEATURE.subject(descriptor),
+      candidates: shortlist,
+      usage: {
+        db,
+        ...opts.owner,
+        operation: "suggestUsdaFood",
+        cacheStatus: "none",
+        entity: opts.ingredientId
+          ? { entityKind: "ingredient", entityId: opts.ingredientId }
+          : null,
+      },
     },
-  });
+  );
 
   if (!selected) {
     return {

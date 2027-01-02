@@ -72,14 +72,14 @@ export function runPauseHold(run: {
   return null;
 }
 
-type PassObservation = RunHealth["debug"]["passes"][number];
-type PassDebug = Exclude<PassObservation, { source: "step" }>;
 type WorkOperation = {
   kind: string;
   state: string;
   startedAt: Date;
   completedAt: Date | null;
 };
+
+type PassObservation = RunHealth["debug"]["passes"][number];
 
 type StepDurationSample = {
   key: string;
@@ -310,7 +310,7 @@ function runPhases(
   progress: readonly HealthProgress[],
   endedAtDate: Date | null,
   verdict: RunHealth["verdict"],
-  waitCause: PassDebug["waitCause"],
+  waitCause: RunHealth["phases"][number]["waitCause"],
 ) {
   const phases: RunHealth["phases"] = progress.map((event, index) => {
     const endedAt =

@@ -907,8 +907,21 @@ interface EncodedStarterUrlResult {
   readonly exceedsRecommendedLength: boolean;
 }
 
+function canonicalizeForEquality(value: unknown): unknown {
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map(canonicalizeForEquality);
+  const entries = Object.entries(value)
+    .filter(([, entry]) => entry !== undefined && entry !== null)
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    .map(([key, entry]) => [key, canonicalizeForEquality(entry)] as const);
+  return Object.fromEntries(entries);
+}
+
 function stableJsonEqual(a: unknown, b: unknown): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
+  return (
+    JSON.stringify(canonicalizeForEquality(a)) ===
+    JSON.stringify(canonicalizeForEquality(b))
+  );
 }
 
 /**

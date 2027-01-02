@@ -7,8 +7,6 @@ import { z } from "zod";
 
 import { CLAIM_IMPORT_WORK_TOOL } from "./tool-protocol";
 
-const CLAIM_TOOL = CLAIM_IMPORT_WORK_TOOL;
-
 /** A purpose's models: the harness override when present, else its manifest. */
 export function coordinatorModelsFor(
   manifest: Pick<ImportRunAgentConfig, "model" | "escalationModel">,
@@ -52,7 +50,7 @@ const answeredQuestions = z.array(
  * The work item a claim returned: its Email, else that claim call. Per-Email
  * budgets key on it, so re-claiming the same Email keeps what it spent.
  */
-export function claimedWorkItem(
+function claimedWorkItem(
   call: Pick<ToolCall, "id">,
   result: ToolExecutionResult,
 ): string {
@@ -72,6 +70,24 @@ export function emailWorkItemKey(email: {
   messageId: string;
 }) {
   return `email:${email.mailboxId}:${email.messageId}`;
+}
+
+/** Tracks the active work-item key for per-Email budgets in `store`. */
+export function emailWorkItemTracker(store: EscalationStore, key: string) {
+  const item = () => store.read(key) ?? "";
+  const observeEmail = (next: string) => {
+    if (item() !== next) store.write(key, next);
+  };
+  const afterTool = (
+    call: Pick<ToolCall, "id" | "name">,
+    result: ToolExecutionResult,
+    active = true,
+  ): undefined => {
+    if (!active || call.name !== CLAIM_IMPORT_WORK_TOOL) return undefined;
+    observeEmail(claimedWorkItem(call, result));
+    return undefined;
+  };
+  return { item, observeEmail, afterTool };
 }
 
 /** The stronger model's reply to one escalated question. */
@@ -106,7 +122,8 @@ export function coordinatorEscalation(input: {
   const ladder = input.ladder.filter((model) => model !== primary);
   const active = ladder.length > 0;
   const { store } = input;
-  const item = () => store.read(KEYS.item) ?? "";
+  const tracker = emailWorkItemTracker(store, KEYS.item);
+  const { item, observeEmail } = tracker;
   const answers = (key = item()) => {
     const raw = store.read(KEYS.questions(key));
     return raw ? answeredQuestions.parse(JSON.parse(raw)) : [];
@@ -160,27 +177,18 @@ export function coordinatorEscalation(input: {
     return { answered: true, model, answer: reply.text };
   }
 
-  function observeEmail(key: string) {
-    if (item() !== key) store.write(KEYS.item, key);
-  }
-
   return {
     active,
     observeEmail,
     /** Whether the current Email has received a stronger model's answer. */
     escalated: () => answers().length > 0,
     escalate,
-    /**
-     * A claim changes the active item, and returns a conversation an earlier
-     * coordinator switched to its escalation model to the primary.
-     */
+    /** A claim changes the active Email that escalation budgets are counted against. */
     async afterTool(
       call: ToolCall,
       result: ToolExecutionResult,
     ): Promise<undefined> {
-      if (!active || call.name !== CLAIM_TOOL) return undefined;
-      observeEmail(claimedWorkItem(call, result));
-      return undefined;
+      return tracker.afterTool(call, result, active);
     },
   };
 }

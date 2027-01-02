@@ -1228,7 +1228,7 @@ const attentionMember = <T extends ProjectAttentionType>(type: T) =>
  *
  * The members are listed rather than mapped from `projectAttentionTypeValues`
  * because `z.discriminatedUnion` infers from a literal tuple — a `.map()` erases
- * the per-member types. `attentionUnionIsExhaustive` below restores the
+ * the per-member types. `assertExhaustiveAttention` below restores the
  * guarantee that every rule appears.
  */
 export const projectAttentionItemSchema = z.discriminatedUnion("type", [

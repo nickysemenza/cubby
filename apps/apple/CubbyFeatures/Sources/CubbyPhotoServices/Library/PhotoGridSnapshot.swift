@@ -72,8 +72,12 @@ nonisolated package struct PhotoMatchMembership: Sendable {
     package static let empty = PhotoMatchMembership()
 
     /// Review-only draft candidates (`draft:` codes from an in-progress import) never count.
+    package static func stored(_ candidates: [DedupCandidate]) -> [DedupCandidate] {
+        candidates.filter { !$0.id.rawValue.hasPrefix("draft:") }
+    }
+
     private func stored(_ id: String) -> [DedupCandidate] {
-        (candidates[id] ?? []).filter { !$0.id.rawValue.hasPrefix("draft:") }
+        Self.stored(candidates[id] ?? [])
     }
 
     package func kind(for id: String) -> Kind {

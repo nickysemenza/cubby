@@ -197,6 +197,117 @@ describe("carrier-feed recovery", () => {
     const second = await recover();
     expect(second.carrierFeeds).toMatchObject({ matched: 0, remaining: 0 });
   });
+
+  it("records missing forecast estimates on already-settled related feed Emails without reopening them, and skips excluded Emails", async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const settledTracking = "100000000403";
+    const { mail: settledMail, eta } = await feedMail(
+      party.id,
+      "synthetic-feed-settled",
+      settledTracking,
+    );
+    await readEmailMailKeys(ctx.db, settledMail);
+    const settledRunId = await syntheticMailImportRun(ctx.db, ctx.actor, {
+      mailboxId: "synthetic-mailbox",
+    });
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "completed", endedAt: new Date() })
+      .where(eq(run.id, settledRunId));
+    const [settledRow] = await getDb(ctx.db)
+      .select({ shortcode: email.shortcode })
+      .from(email)
+      .where(eq(email.orderMailId, settledMail.id));
+    await recordShipmentEvidence(
+      ctx.db,
+      {
+        source: {
+          kind: "email",
+          emailId: parseShortcodeFor("email", settledRow!.shortcode),
+          checksum: settledMail.rawChecksum,
+        },
+        purchaseId: null,
+        shipments: [
+          {
+            shipmentId: null,
+            sourceShipmentKey: null,
+            distinctPackageEvidence: null,
+            carrierId: null,
+            carrierName: "FedEx",
+            trackingNumber: settledTracking,
+            extraTrackingNumbers: [],
+            purpose: "unknown",
+            observations: [
+              {
+                sourceEventKey: null,
+                kind: "in_transit",
+                time: { kind: "date", value: householdLocalDate() },
+                timeBasis: "notification_received",
+                rawStatus: `Your shipment is on the way ${settledTracking}`,
+                location: null,
+                carrierId: null,
+                carrierName: "FedEx",
+                trackingNumber: settledTracking,
+              },
+            ],
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    await writeEmailStateWhere(
+      ctx.db,
+      {
+        classification: "related",
+        classificationStage: "rule",
+        status: "completed",
+        runId: settledRunId,
+        importAttempts: { revision: settledMail.rawChecksum, count: 1 },
+      },
+      eq(email.orderMailId, settledMail.id),
+    );
+
+    const { mail: excludedMail } = await feedMail(
+      party.id,
+      "synthetic-feed-excluded",
+      "100000000404",
+    );
+    await writeEmailStateWhere(
+      ctx.db,
+      { status: "excluded" },
+      eq(email.orderMailId, excludedMail.id),
+    );
+
+    const first = await recover();
+    expect(first.carrierFeeds).toMatchObject({ matched: 1, applied: 1 });
+    expect(await estimates()).toEqual([{ kind: "date", value: eta }]);
+
+    const [afterSettled] = await getDb(ctx.db)
+      .select({
+        status: email.status,
+        runId: email.runId,
+        importAttempts: email.importAttempts,
+      })
+      .from(email)
+      .where(eq(email.orderMailId, settledMail.id));
+    expect(afterSettled).toEqual({
+      status: "completed",
+      runId: settledRunId,
+      importAttempts: { revision: settledMail.rawChecksum, count: 1 },
+    });
+
+    const [afterExcluded] = await getDb(ctx.db)
+      .select({ status: email.status, classification: email.classification })
+      .from(email)
+      .where(eq(email.orderMailId, excludedMail.id));
+    expect(afterExcluded).toEqual({
+      status: "excluded",
+      classification: "uncertain",
+    });
+
+    const second = await recover();
+    expect(second.carrierFeeds).toMatchObject({ matched: 0, remaining: 0 });
+  });
 });
 
 // Failure: proof-retry backlog counts every nondeleted uncertain quote-proof

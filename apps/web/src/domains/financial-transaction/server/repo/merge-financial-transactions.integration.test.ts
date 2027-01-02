@@ -1,4 +1,6 @@
 import {
+  type FinancialAccountId,
+  type FinancialTransactionId,
   type FinancialTransactionShortcode,
   type PurchaseId,
   type PurchaseShortcode,
@@ -51,6 +53,50 @@ import { previewFinancialTransactionMerge } from "./merge-financial-transactions
 
 describe("financialTransaction merge (entity.merge + entity_read.preview)", () => {
   const ctx = withTestDb();
+
+  async function seedAcceptedSourceRecord(params: {
+    id: string;
+    importLabel: string;
+    importFingerprint: string;
+    identityScope: string;
+    providerIdentity: string;
+    accountId: FinancialAccountId;
+    accountDescriptor: string;
+    statementDate: string;
+    amountDollars: number;
+    rawDescription: string;
+    factFingerprint: string;
+    acceptedTransactionId: FinancialTransactionId;
+  }) {
+    await unwrapDb(ctx.db)
+      .insert(externalSource)
+      .values({ slug: "monarch", label: "Monarch" })
+      .onConflictDoNothing();
+    const txImport = await insertWithShortcode(ctx.db, "transactionImport", {
+      source: "monarch",
+      label: params.importLabel,
+      fingerprint: params.importFingerprint,
+    });
+    const strId = parseEntityId("sourceTransactionRecord", params.id);
+    return insertWithShortcode(ctx.db, "sourceTransactionRecord", {
+      id: strId,
+      eventId: strId,
+      source: "monarch",
+      batchId: txImport.id,
+      identityScope: params.identityScope,
+      identityKind: "provider",
+      providerIdentity: params.providerIdentity,
+      accountId: params.accountId,
+      accountDescriptor: params.accountDescriptor,
+      statementDate: params.statementDate,
+      amount: moneyToMinor(params.amountDollars),
+      providerAmount: moneyToMinor(params.amountDollars),
+      rawDescription: params.rawDescription,
+      providerStatus: "posted",
+      factFingerprint: params.factFingerprint,
+      acceptedTransactionId: params.acceptedTransactionId,
+    });
+  }
 
   const kernelCtx = () =>
     entityKernelContextSchema.parse(
@@ -192,34 +238,17 @@ describe("financialTransaction merge (entity.merge + entity_read.preview)", () =
     );
 
     // Attach an accepted SourceTransactionRecord to the copy.
-    await unwrapDb(ctx.db)
-      .insert(externalSource)
-      .values({ slug: "monarch", label: "Monarch" })
-      .onConflictDoNothing();
-    const txImport = await insertWithShortcode(ctx.db, "transactionImport", {
-      source: "monarch",
-      label: "Synthetic Import",
-      fingerprint: "syn-import-1",
-    });
-    const strId = parseEntityId(
-      "sourceTransactionRecord",
-      "00000000-0000-4000-8000-000000000002",
-    );
-    const str = await insertWithShortcode(ctx.db, "sourceTransactionRecord", {
-      id: strId,
-      eventId: strId,
-      source: "monarch",
-      batchId: txImport.id,
+    const str = await seedAcceptedSourceRecord({
+      id: "00000000-0000-4000-8000-000000000002",
+      importLabel: "Synthetic Import",
+      importFingerprint: "syn-import-1",
       identityScope: "monarch:syn-1",
-      identityKind: "provider",
       providerIdentity: "syn-tx-1",
       accountId: account.entityId,
       accountDescriptor: "Synthetic Card Unalloc",
       statementDate: "2026-08-12",
-      amount: moneyToMinor(25),
-      providerAmount: moneyToMinor(25),
+      amountDollars: 25,
       rawDescription: "Synthetic Bakery",
-      providerStatus: "posted",
       factFingerprint: "syn-fp-unalloc-1",
       acceptedTransactionId: copy.entityId,
     });
@@ -1275,34 +1304,17 @@ describe("financialTransaction merge (entity.merge + entity_read.preview)", () =
       bookingTransactionCode: copy.output.id,
     });
 
-    await unwrapDb(ctx.db)
-      .insert(externalSource)
-      .values({ slug: "monarch", label: "Monarch" })
-      .onConflictDoNothing();
-    const txImport = await insertWithShortcode(ctx.db, "transactionImport", {
-      source: "monarch",
-      label: "Synthetic Import NoTrace",
-      fingerprint: "syn-import-notrace",
-    });
-    const strId = parseEntityId(
-      "sourceTransactionRecord",
-      "00000000-0000-4000-8000-000000000099",
-    );
-    await insertWithShortcode(ctx.db, "sourceTransactionRecord", {
-      id: strId,
-      eventId: strId,
-      source: "monarch",
-      batchId: txImport.id,
+    await seedAcceptedSourceRecord({
+      id: "00000000-0000-4000-8000-000000000099",
+      importLabel: "Synthetic Import NoTrace",
+      importFingerprint: "syn-import-notrace",
       identityScope: "monarch:syn-notrace",
-      identityKind: "provider",
       providerIdentity: "syn-tx-notrace",
       accountId: account.entityId,
       accountDescriptor: "Synthetic Card NoTrace",
       statementDate: "2026-08-10",
-      amount: moneyToMinor(30),
-      providerAmount: moneyToMinor(30),
+      amountDollars: 30,
       rawDescription: "Synthetic Roasters",
-      providerStatus: "posted",
       factFingerprint: "syn-fp-notrace-1",
       acceptedTransactionId: copy.entityId,
     });

@@ -1315,3 +1315,60 @@ it("renders findings once with humanized severity labels and summarizes captured
   expect(screen.getByText("Check")).toBeTruthy();
   expect(screen.queryByText("warning")).toBeNull();
 });
+
+it("shows an error toast and resets undo state when the undo request rejects", async () => {
+  const errorSpy = vi.spyOn(toast, "error").mockImplementation(() => "");
+  mountRepairWorkflow({
+    run: {
+      publicId: runShortcode.parse(testShortcode("run", "undo-err")),
+      status: "completed",
+      startedAt: "2026-11-01T00:00:00Z",
+      endedAt: "2026-11-01T00:00:05Z",
+    },
+    browserState: fromPartial<BrowserLiveState>({
+      stage: "completed",
+      latestProposal: {
+        proposalId: "00000000-0000-4000-8000-000000000099",
+        status: "applied",
+        proposal: {
+          summary: "Applied metadata update.",
+          findings: [],
+          actions: [
+            {
+              kind: "update_purchase_metadata",
+              id: "act-1",
+              purchaseShortcode: "PUR-23456",
+              label: "Add URL",
+              orderLocatorUrl: "https://shop.example/order/99",
+              rationale: "Matched receipt.",
+            },
+          ],
+        },
+        applyResult: {
+          appliedCount: 1,
+          failedCount: 0,
+          outcomes: [
+            {
+              actionId: "act-1",
+              status: "applied",
+              undo: { reversible: true },
+              detail: "Saved",
+            },
+          ],
+        },
+      },
+    }),
+    onDecision: async () => {
+      throw new Error("Synthetic network offline");
+    },
+    wrap: (node) => <Unfolded>{node}</Unfolded>,
+  });
+
+  const undoButton = screen.getByRole("button", { name: "Undo all (1)" });
+  fireEvent.click(undoButton);
+
+  await waitFor(() => {
+    expect(errorSpy).toHaveBeenCalled();
+  });
+  expect(undoButton).not.toBeDisabled();
+});

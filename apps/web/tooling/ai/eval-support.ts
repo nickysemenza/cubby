@@ -129,11 +129,12 @@ export const evalCostUsd = evalCostEstimator(evalPricing);
 
 /** A candidate's mean cost; one unpriced run leaves the mean unpriced. */
 export function meanEvalCostUsd(costs: readonly (number | null)[]) {
-  if (costs.some((cost) => cost === null)) return null;
-  const priced = costs.filter((cost) => cost !== null);
-  return (
-    priced.reduce((sum, cost) => sum + cost, 0) / Math.max(1, priced.length)
-  );
+  let sum = 0;
+  for (const cost of costs) {
+    if (cost === null) return null;
+    sum += cost;
+  }
+  return sum / Math.max(1, costs.length);
 }
 
 function gatewayApiKey() {

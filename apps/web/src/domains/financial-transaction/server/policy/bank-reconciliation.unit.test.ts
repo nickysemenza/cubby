@@ -1124,6 +1124,24 @@ describe("triage gate, finance cluster keys, and post-dedup routing", () => {
       }),
     ).toEqual({ kind: "ask" });
     expect(closestFungibleCandidate(row, [farTwin, tx1])).toBe(tx1);
+    // Same-source candidates are skipped even across distinct batches/imports.
+    const sameSourceDifferentBatch = makeCandidate(5, {
+      transactionDate: row.statementDate,
+      postedDate: row.statementDate,
+      owners: [
+        {
+          source: row.source,
+          batchId: uuid(999),
+          physicalImportId: uuid(998),
+        },
+      ],
+    });
+    expect(
+      closestFungibleCandidate(row, [sameSourceDifferentBatch, farTwin, tx1]),
+    ).toBe(tx1);
+    expect(
+      closestFungibleCandidate(row, [sameSourceDifferentBatch]),
+    ).toBeNull();
   });
 });
 
@@ -1332,6 +1350,35 @@ describe("classification plans, AI triage outcomes, book-always fallback, and cr
         observationDescription: 'Sam Outside "Charge"',
       }),
     ).toBeNull();
+    // When a wrong-sign member Decision is skipped on a stored-value P2P account,
+    // resolvePriorityBankCreatePlan still falls through to household-member P2P matching,
+    // whereas evaluateBankTriageGate disables automatic triage whenever any member kind exists.
+    const wrongSignMemberDecisions = [
+      makeDecision({ slot: "kind", value: "refund" }),
+    ];
+    expect(
+      resolvePriorityBankCreatePlan({
+        ...basePriority,
+        effectiveAmount: 5_000n,
+        decisions: wrongSignMemberDecisions,
+      }),
+    ).toEqual({
+      createKind: { kind: "create", transactionKind: "account_transfer" },
+      proofTier: "proven",
+      kindSource: "p2p_member_match",
+      notes: "Jordan Taylor — Shared groceries",
+      merchantOverride: "Venmo",
+    });
+    expect(
+      evaluateBankTriageGate({
+        decisions: wrongSignMemberDecisions,
+        resolvedAccount: VENMO_ACCOUNT,
+        merchant: basePriority.record.merchant,
+        observationDescription: basePriority.observationDescription,
+        effectiveAmount: 5_000n,
+        movementClass: "standard",
+      }),
+    ).toMatchObject({ automatic: false, p2pApp: null });
     expect(
       resolvePriorityBankCreatePlan({
         ...basePriority,

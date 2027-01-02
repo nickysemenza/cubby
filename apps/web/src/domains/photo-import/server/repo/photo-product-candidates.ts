@@ -1,7 +1,6 @@
 import type { OptionalAiUnavailable } from "@cubby/schemas/ai";
 import type { ActorContext } from "@cubby/schemas/context";
 import {
-  GTIN_KIND,
   normalizeGtin,
   type ProductIdentityProofTier,
   type ProductIdentityProvenBasis,
@@ -46,7 +45,12 @@ import { z } from "zod";
 
 import { loadImageRepresentations } from "~/domains/image-processing/server/repo/image-processing";
 import { photoFieldCrossCheck } from "~/domains/photo-import/server/repo/photo-correctness";
+import { verifiedGtinsOf } from "~/domains/photo-import/server/repo/run/photo-review-evidence";
 import { loadCategorySummaries } from "~/domains/product-category/server/repo/product-category";
+import {
+  liveProductBrandJoin,
+  productCandidateIdentityColumns,
+} from "~/domains/product/server/repo/candidate-identity-select";
 import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/repo/crud";
 import { loadProductInventoryEntries } from "~/domains/product/server/repo/lookup";
 import { mapProductExternalIds } from "~/domains/product/server/repo/mappers";
@@ -632,21 +636,6 @@ export function photoLookupIdentifiers(
   ];
 }
 
-/** Canonical GTIN-14s from verified `gtin_14` identifiers. */
-export function verifiedGtinsOf(
-  externalIds: readonly { kind: string; externalId: string }[] | undefined,
-): string[] {
-  return [
-    ...new Set(
-      (externalIds ?? []).flatMap((id) =>
-        id.kind === GTIN_KIND
-          ? (normalizeGtin(id.externalId.trim()) ?? [])
-          : [],
-      ),
-    ),
-  ];
-}
-
 async function vendorNamedOnce(db: Database, name: string | null | undefined) {
   const trimmed = name?.trim();
   if (!trimmed) return null;
@@ -799,22 +788,13 @@ export async function findPhotoProductCandidates(
   );
   const matched = getDb(db)
     .select({
-      id: product.id,
-      shortcode: product.shortcode,
-      name: product.name,
-      brandId: product.brandId,
+      ...productCandidateIdentityColumns,
       brandName: sql<string | null>`${vendor.name}`.as("brand_name"),
-      categoryId: product.categoryId,
-      model: product.model,
-      size: product.size,
-      color: product.color,
-      fit: product.fit,
-      aliases: product.aliases,
       attributes: productVariantColumns.attributes,
       ratingProfile: productVariantColumns.ratingProfile.as("rating_profile"),
     })
     .from(product)
-    .leftJoin(vendor, and(eq(vendor.id, product.brandId), notDeleted(vendor)))
+    .leftJoin(vendor, liveProductBrandJoin)
     .where(
       and(
         notDeleted(product),
@@ -944,9 +924,7 @@ export async function findPhotoProductCandidates(
           candidate.name,
           candidate.model,
           candidate.color ? `Color: ${candidate.color}` : null,
-          candidate.size
-            ? `Size: ${candidate.sizeSystem ? `${candidate.sizeSystem} ` : ""}${candidate.size}`
-            : null,
+          candidate.size ? `Size: ${candidate.size}` : null,
         ]
           .filter(Boolean)
           .join("\n"),

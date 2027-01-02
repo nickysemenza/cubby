@@ -124,16 +124,7 @@ const mcpShortcodeEntityRef = z
       pattern: z.toJSONSchema(anyEntityShortcodeSchema).pattern,
     }),
   })
-  .superRefine((ref, ctx) => {
-    const parsed = parseShortcode(ref.id);
-    if (!parsed || parsed.type !== ref.entity) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["id"],
-        message: "expected a shortcode for the declared entity",
-      });
-    }
-  });
+  .superRefine(refineOptionalEntityShortcode);
 
 const mcpExplainEntityRef = z
   .strictObject({
@@ -142,14 +133,7 @@ const mcpExplainEntityRef = z
   })
   .superRefine((ref, ctx) => {
     if (ref.entity === "usda-food") return;
-    const parsed = parseShortcode(ref.id);
-    if (!parsed || parsed.type !== ref.entity) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["id"],
-        message: "expected a shortcode for the declared entity",
-      });
-    }
+    refineOptionalEntityShortcode(ref, ctx);
   });
 
 const mcpEntityGraphInput = entityGraphInputSchema
@@ -227,7 +211,7 @@ export const MCP_TOOL_DESCRIPTIONS = {
   },
   duplicates: {
     description:
-      "Keep one or many Likely duplicates rows separate in one call after re-verifying live evidence under lock.",
+      "Keep one or many Likely duplicates rows separate, or merge duplicate rows into a chosen survivor, after re-verifying live evidence under lock.",
   },
   activity: { description: "What changed recently, and what needs fixing." },
   ai: {

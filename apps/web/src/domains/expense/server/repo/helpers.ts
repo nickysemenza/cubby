@@ -101,12 +101,6 @@ export const assertQuantitySignMatchesCost = (
   }
 };
 
-/**
- * Shape of an `expense` row loaded with its (nullable) parent `project`, its
- * linked `product`, and the vendor `purchase` event it belongs to — with that
- * charge's `vendor` in turn.
- */
-
 type ExpenseRow = {
   id: ExpenseId;
   shortcode: string;
@@ -296,16 +290,8 @@ const expenseProjectAllocations = (
       incomplete: allocation.incomplete,
     }));
 
-const expenseProjectId = (
-  row: ExpenseComputationRow,
-  effectiveProjectShortcode: string | null,
-) =>
-  brandJoinShortcode(
-    "project",
-    row.effectiveProjectShortcode === undefined
-      ? resolveLiveJoinShortcode(row.project)
-      : effectiveProjectShortcode,
-  );
+const expenseProjectId = (effectiveProjectShortcode: string | null) =>
+  brandJoinShortcode("project", effectiveProjectShortcode);
 
 const expenseProjectName = (row: ExpenseComputationRow) =>
   row.effectiveProjectName === undefined
@@ -342,7 +328,7 @@ export const expenseRelationFields = (row: ExpenseRow) => {
   return {
     spendingCategoryId: evidence.spendingCategoryId,
     spendingCategoryName: evidence.spendingCategoryName,
-    projectId: expenseProjectId(row, effectiveProjectShortcode),
+    projectId: expenseProjectId(effectiveProjectShortcode),
     projectName: expenseProjectName(row),
     productId: brandJoinShortcode(
       "product",

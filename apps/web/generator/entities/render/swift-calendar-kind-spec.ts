@@ -5,8 +5,6 @@ import {
 import { generatedHeader } from "../../artifacts.ts";
 import type { EntityArtifacts } from "../declarations.ts";
 
-const swiftString = (value: string): string => JSON.stringify(value);
-
 /** A colour token's asset in `Assets.xcassets`: `domain-cook` is `DomainCook`. */
 const assetName = (token: string): string =>
   token
@@ -15,7 +13,7 @@ const assetName = (token: string): string =>
     .join("");
 
 const swiftColor = (token: string): string =>
-  `ColorToken(token: ${swiftString(token)}, asset: ${swiftString(assetName(token))})`;
+  `ColorToken(token: ${JSON.stringify(token)}, asset: ${JSON.stringify(assetName(token))})`;
 
 const swiftSpec = (kind: string, spec: CalendarKindSpec): string => {
   const priority =
@@ -24,7 +22,7 @@ const swiftSpec = (kind: string, spec: CalendarKindSpec): string => {
       : `.spend(base: ${spec.priority.base}, halfAt: ${spec.priority.halfAt})`;
   const planned = spec.plannedColorTokens;
   return [
-    `        ${swiftString(kind)}: CalendarKindSpec(`,
+    `        ${JSON.stringify(kind)}: CalendarKindSpec(`,
     `            sectionOrder: ${spec.sectionOrder},`,
     `            color: ${swiftColor(spec.colorToken)},`,
     `            plannedColor: ${planned ? swiftColor(planned.planned) : "nil"},`,

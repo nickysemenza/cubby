@@ -232,15 +232,24 @@ package struct PhotoLibraryThumbnailButton: View {
         .task(id: library.hasFullAccess) { await loadNewest(library) }
     }
 
+    private nonisolated struct FetchedAsset: @unchecked Sendable {
+        let asset: PHAsset
+    }
+
+    @concurrent
+    private static func fetchNewestImageAsset() async -> FetchedAsset? {
+        let options = PHFetchOptions()
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        options.fetchLimit = 1
+        return PHAsset.fetchAssets(with: .image, options: options).firstObject.map(FetchedAsset.init)
+    }
+
     private func loadNewest(_ library: PhotoLibraryStore) async {
         guard library.hasFullAccess else {
             image = nil
             return
         }
-        let options = PHFetchOptions()
-        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-        options.fetchLimit = 1
-        guard let newest = PHAsset.fetchAssets(with: .image, options: options).firstObject else { return }
+        guard let newest = await Self.fetchNewestImageAsset()?.asset, !Task.isCancelled else { return }
         image = try? await library.gridThumbnail(for: newest, pixelSize: Int(Self.side * displayScale))
     }
 }

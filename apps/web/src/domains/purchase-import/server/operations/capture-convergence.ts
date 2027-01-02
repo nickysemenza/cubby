@@ -398,7 +398,7 @@ export async function readCaptureConvergenceReceipt(
   let itemizedCount = 0;
   let settledCount = 0;
   let cancelledZeroNetCount = 0;
-  const unresolvedExternalKeys = [...missing];
+  const unresolvedExternalKeySet = new Set(missing);
   const items: CaptureConvergenceItemOut[] = [];
   const lookup = {
     bookings: await bookedLinesByObservation(
@@ -421,21 +421,22 @@ export async function readCaptureConvergenceReceipt(
     if (classified.itemized) itemizedCount++;
     if (classified.status === "pending_reconcile") {
       pendingReconcile++;
-      unresolvedExternalKeys.push(classified.key);
+      unresolvedExternalKeySet.add(classified.key);
     } else if (
       classified.status === "needs_review" ||
       classified.status === "materialized_unsettled"
     ) {
-      unresolvedExternalKeys.push(classified.key);
+      unresolvedExternalKeySet.add(classified.key);
     } else if (classified.status === "cancelled_zero_net") {
       cancelledZeroNetCount++;
     } else {
       settledCount++;
       if (classified.item.openGapCount > 0)
-        unresolvedExternalKeys.push(classified.key);
+        unresolvedExternalKeySet.add(classified.key);
     }
     if (input.includeItems) items.push(classified.item);
   }
+  const unresolvedExternalKeys = [...unresolvedExternalKeySet];
 
   return {
     runId: input.runId ?? null,

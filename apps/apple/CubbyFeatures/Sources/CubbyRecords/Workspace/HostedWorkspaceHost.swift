@@ -36,8 +36,9 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession {
     @ObservationIgnored private let credentials: CredentialProvider
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var readinessTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var urlObservation: NSKeyValueObservation?
-    @ObservationIgnored private var credentialRevision: Int?
+    @ObservationIgnored var credentialRevision: Int?
     @ObservationIgnored private var lease: NativeWorkspaceContext.Lease?
     @ObservationIgnored private(set) var isStopped = false
     @ObservationIgnored private(set) var attempt = UUID()
@@ -48,7 +49,8 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession {
     /// The web bridge is listening.
     @ObservationIgnored private var bridgeReady = false
     @ObservationIgnored private var lastReauthentication: ContinuousClock.Instant?
-    @ObservationIgnored private var pendingRefresh: Set<EntityKey> = []
+    @ObservationIgnored private(set) var pendingRefresh: Set<EntityKey> = []
+    @ObservationIgnored var dispatchOverride: ((String, [String: Any]?) async throws -> Void)?
 
     init(
         model: AppModel, surface: NativeWorkspaceSurface, documentURL: URL? = nil,
@@ -123,6 +125,8 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession {
     func retry() {
         guard current else { return }
         loadTask?.cancel()
+        refreshTask?.cancel()
+        refreshTask = nil
         webView.stopLoading()
         let attempt = beginAttempt()
         documentRequested = false
@@ -182,6 +186,8 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession {
         attempt = UUID()
         loadTask?.cancel()
         readinessTask?.cancel()
+        refreshTask?.cancel()
+        refreshTask = nil
         urlObservation?.invalidate()
         urlObservation = nil
         handlers = Handlers()
@@ -249,22 +255,31 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession {
         flushRefresh()
     }
 
-    private func flushRefresh() {
-        guard bridgeReady, !pendingRefresh.isEmpty else { return }
+    @discardableResult
+    func flushRefresh() -> Task<Void, Never>? {
+        guard bridgeReady, !pendingRefresh.isEmpty else { return nil }
+        let keys = pendingRefresh
         pendingRefresh = []
         let attempt = attempt
-        Task { [weak self] in
+        let task = Task { [weak self] in
             guard let self, await authorized(attempt) else { return }
             do {
                 try await dispatch("cubby-workspace-refresh", detail: nil)
             } catch {
                 guard await authorized(attempt) else { return }
-                fail(error)
+                Diagnostics.report(error, context: "nativeWorkspaces.refresh")
+                pendingRefresh.formUnion(keys)
             }
         }
+        refreshTask = task
+        return task
     }
 
     private func dispatch(_ event: String, detail: [String: Any]?) async throws {
+        if let dispatchOverride {
+            try await dispatchOverride(event, detail)
+            return
+        }
         _ = try await webView.callAsyncJavaScript(
             "window.dispatchEvent(new CustomEvent(event, { detail: detail ?? undefined }))",
             arguments: ["event": event, "detail": detail ?? NSNull()], contentWorld: .page)

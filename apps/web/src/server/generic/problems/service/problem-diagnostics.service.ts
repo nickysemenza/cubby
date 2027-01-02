@@ -185,13 +185,11 @@ const runUpcProposals = async (
 
 /** Exhaustive adapter registry: a new DiagnosticKey cannot be silently raw. */
 export const diagnosticAdapters = {
-  "product-identifiers-outside-issuer": listed((db) =>
-    findProductIdentifiersOutsideIssuer(db),
+  "product-identifiers-outside-issuer": listed(
+    findProductIdentifiersOutsideIssuer,
   ),
-  "products-with-invalid-barcodes": listed((db) =>
-    findProductsWithInvalidBarcodes(db),
-  ),
-  "orphaned-products": listed((db) => findOrphanedProducts(db)),
+  "products-with-invalid-barcodes": listed(findProductsWithInvalidBarcodes),
+  "orphaned-products": listed(findOrphanedProducts),
   "unconnected-entities": {
     sample: async (db, _options, limit) => {
       const { items, count } = await findOrphanEntities(db, { limit });
@@ -205,11 +203,9 @@ export const diagnosticAdapters = {
       status: healthy,
     }),
   },
-  "tools-used-outside-ownership": listed((db) =>
-    findToolsUsedOutsideOwnership(db),
-  ),
-  "weight-sold-products": listed((db) => findWeightSoldProducts(db)),
-  "duplicate-vendors": listed((db) => findDuplicateVendors(db)),
+  "tools-used-outside-ownership": listed(findToolsUsedOutsideOwnership),
+  "weight-sold-products": listed(findWeightSoldProducts),
+  "duplicate-vendors": listed(findDuplicateVendors),
   "referential-liveness-violations": {
     sample: async (db, _options, limit) => ({
       ...(await sampleReferentialLivenessViolations(db, limit)),
@@ -221,7 +217,14 @@ export const diagnosticAdapters = {
     }),
   },
   "dependency-cycles": {
-    sample: listed((db) => findDependencyCycles(db)).sample,
+    sample: async (db, _options, limit) => {
+      const items = await findDependencyCycles(db);
+      return {
+        items: items.slice(0, limit),
+        count: items.length,
+        status: healthy,
+      };
+    },
     count: async (db) => ({
       count: await countDependencyCycles(db),
       status: healthy,
@@ -243,21 +246,15 @@ export const diagnosticAdapters = {
   "cancellation-conservation-violations": listed((db) =>
     findCancellationConservationViolations(db, null),
   ),
-  "conflicting-order-line-decisions": listed((db) =>
-    findConflictingOrderLineDecisions(db),
-  ),
+  "conflicting-order-line-decisions": listed(findConflictingOrderLineDecisions),
   "unapplied-order-cancellation": listed((db) =>
     findUnappliedOrderCancellations(db, null),
   ),
-  "cookbook-source-coverage-gaps": listed((db) =>
-    findCookbookSourceCoverageGaps(db),
-  ),
+  "cookbook-source-coverage-gaps": listed(findCookbookSourceCoverageGaps),
   "products-with-better-upc-data": listed(runUpcProposals),
   "title-derivable-unit-size": listed(runTitleSizeProposals),
-  "invalid-financial-json": listed((db) => findInvalidFinancialJson(db)),
-  "incomplete-transaction-imports": listed((db) =>
-    findIncompleteTransactionImports(db),
-  ),
+  "invalid-financial-json": listed(findInvalidFinancialJson),
+  "incomplete-transaction-imports": listed(findIncompleteTransactionImports),
 } as const satisfies Record<DiagnosticKey, DiagnosticAdapter>;
 
 /** Membership, grain, freshness and remediation policy share one registered declaration. */

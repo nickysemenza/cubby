@@ -55,6 +55,7 @@ export type CenterColumnWindow = {
 };
 
 const HORIZONTAL_OVERSCAN_PX = 280;
+const NO_SCROLL_RESTORATION = { getElement: () => null } as const;
 
 export interface VirtualRecordRow<TItem extends RowData> {
   row: Row<TItem>;
@@ -216,9 +217,9 @@ export function VirtualTableBody<TItem extends RowData>({
       );
     };
   }, []);
-  const restorationEntry = useElementScrollRestoration({
-    id: scrollRestorationId ?? "",
-  });
+  const restorationEntry = useElementScrollRestoration(
+    scrollRestorationId ? { id: scrollRestorationId } : NO_SCROLL_RESTORATION,
+  );
   const {
     paneHeight,
     paneRows,

@@ -1,8 +1,6 @@
 import CubbyAppServices
 import Foundation
 
-// The photo stores report their own progress to `BackgroundActivityCenter`.
-
 extension PhotoLibraryStore: BackgroundActivitySource {
     package var currentActivities: [BackgroundActivity] {
         guard isScanning else { return [] }

@@ -74,7 +74,7 @@ export const PlaceOutingsSlot: DetailSlotComponent<"place"> = ({
     <Stack gap="sm">
       {place.ancestors.length > 1 && (
         <Row align="center" wrap gap="xs">
-          {[...place.ancestors].reverse().map((ancestor, index) => (
+          {place.ancestors.map((ancestor, index) => (
             <Row key={ancestor.id} align="center" gap="xs">
               {index > 0 && (
                 <span aria-hidden className="text-xs text-muted-foreground">

@@ -24,6 +24,7 @@ import {
   slimUsdaFood,
   slimUsdaFoodListItem,
 } from "./mcp-projections";
+import { MCP_ACTION_OVERRIDES } from "./mcp-tools";
 
 const ingredientOut = ingredientFieldEnvelopeSchemas.output;
 const ingredientWithFoodOut = ingredientFieldEnvelopeSchemas.detail;
@@ -222,12 +223,33 @@ it("keeps public Recipe and section projections on one field contract", () => {
 });
 
 it("keeps MCP recipe usage references compact while preserving line evidence", () => {
-  const result = {
-    ingredientId: testShortcode("ingredient", "ING-USAGE"),
+  const ingredientId = testShortcode("ingredient", "ING-USAGE");
+  const recipeId = testShortcode("recipe", "RCP-USAGE");
+  const override = MCP_ACTION_OVERRIDES["ingredient.recipeUsages"];
+  if (!override?.project)
+    throw new Error("Expected ingredient.recipeUsages MCP override project");
+  const projected = override.project(
+    [
+      {
+        id: "00000000-0000-4000-8000-000000000010",
+        sectionName: "Assembly",
+        amounts: [{ value: 1, unit: "cup" }],
+        rawLine: "1 cup synthetic flour",
+        modifier: "sifted",
+        recipe: {
+          id: recipeId,
+          name: "Synthetic pastry",
+        },
+      },
+    ],
+    { id: ingredientId },
+  );
+  expect(recipesUsingIngredientOut.parse(projected)).toEqual({
+    ingredientId,
     count: 1,
     recipes: [
       {
-        id: testShortcode("recipe", "RCP-USAGE"),
+        id: recipeId,
         name: "Synthetic pastry",
         usages: [
           {
@@ -240,8 +262,7 @@ it("keeps MCP recipe usage references compact while preserving line evidence", (
         ],
       },
     ],
-  };
-  expect(recipesUsingIngredientOut.parse(result)).toEqual(result);
+  });
 });
 
 describe("USDA linked Product compact references", () => {

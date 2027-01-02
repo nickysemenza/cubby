@@ -55,7 +55,9 @@ def amount(value):
     parsed = Decimal(match["number"].replace(",", ""))
     if accounting or "-" in prefix:
         parsed = parsed.copy_negate()
-    if not parsed.is_finite() or not math.isfinite(float(parsed)):
+    if parsed == 0:
+        parsed = abs(parsed)
+    if not math.isfinite(float(parsed)):
         raise ValueError("non-finite amount")
     return parsed
 
@@ -99,6 +101,8 @@ def normalize(source, record, position, fingerprint, args):
         category, notes = optional(record, "Category"), optional(record, "Type")
         amount_column, convention = "Amount (USD)", "charges-positive"
 
+    if signed == 0:
+        signed = abs(signed)
     if not account.strip() or (signed != 0 and not (description or merchant)):
         raise ValueError("missing account or nonzero row description and merchant")
     status_column = args.status_column or ("status" if source == "copilot" else "Status")

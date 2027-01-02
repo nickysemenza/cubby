@@ -520,62 +520,42 @@ export const inventoryScaffold = listScaffold<
             locationId: true,
           }),
           (row, loaded) => {
-            if (loaded.kind === "detail") {
-              const entry = loaded.loaded.byId.get(row.id);
-              if (!entry)
-                throw new Error(
-                  "Inventory product/location references were not loaded",
-                );
-              return {
-                locationId: parseShortcodeFor(
-                  "location",
-                  entry.location.shortcode,
-                ),
-                location: {
-                  id: parseShortcodeFor("location", entry.location.shortcode),
-                  name: entry.location.name,
-                  type: parseLocationType(entry.location.type),
-                },
-                product: mapDbProductToInventoryList({
-                  ...entry.product,
-                  effectivePrice: requireLoadedProductPricing(
-                    loaded.loaded.pricing,
-                    entry.product.id,
-                  ).effectivePrice,
-                  primaryGtin: primaryGtinOf(entry.product.externalIds),
-                  colorFact: resolveInventoryProductColor(
-                    loaded.loaded.colors,
-                    loaded.loaded.colorHolds,
-                    entry.product,
-                  ),
-                }),
-              };
-            }
-            const entry = loaded.byId.get(row.id);
+            const isDetail = loaded.kind === "detail";
+            const entry = isDetail
+              ? loaded.loaded.byId.get(row.id)
+              : loaded.byId.get(row.id);
             if (!entry)
               throw new Error(
                 "Inventory product/location references were not loaded",
               );
+            const effectivePrice = isDetail
+              ? requireLoadedProductPricing(
+                  loaded.loaded.pricing,
+                  entry.product.id,
+                ).effectivePrice
+              : storedEffectivePrice(loaded.prices, entry.product);
+            const colors = isDetail ? loaded.loaded.colors : loaded.colors;
+            const colorHolds = isDetail
+              ? loaded.loaded.colorHolds
+              : loaded.colorHolds;
+            const locationId = parseShortcodeFor(
+              "location",
+              entry.location.shortcode,
+            );
             return {
-              locationId: parseShortcodeFor(
-                "location",
-                entry.location.shortcode,
-              ),
+              locationId,
               location: {
-                id: parseShortcodeFor("location", entry.location.shortcode),
+                id: locationId,
                 name: entry.location.name,
                 type: parseLocationType(entry.location.type),
               },
               product: mapDbProductToInventoryList({
                 ...entry.product,
-                effectivePrice: storedEffectivePrice(
-                  loaded.prices,
-                  entry.product,
-                ),
+                effectivePrice,
                 primaryGtin: primaryGtinOf(entry.product.externalIds),
                 colorFact: resolveInventoryProductColor(
-                  loaded.colors,
-                  loaded.colorHolds,
+                  colors,
+                  colorHolds,
                   entry.product,
                 ),
               }),
@@ -736,7 +716,6 @@ export const updateInventoryEntry = defineMutationWriter({
         await acquireMoneyLock(tx);
       if (writesOwnership) await enterRemovalGate(tx);
       const txDb = databaseForTransaction(tx);
-      // Guard against re-pointing the entry at a soft-deleted product/location.
       await assertLiveTargets(tx, {
         productId: data.productId,
         locationId: data.locationId,
@@ -896,7 +875,6 @@ export const insertInventoryEntry = async (
     const transactionDb = databaseForTransaction(tx);
     if (data.placement !== "installed")
       await advisoryXactLock(tx, "inventory-receive", data.productId);
-    // Guard against creating an entry pointed at a soft-deleted product/location.
     await assertLiveTargets(tx, {
       productId: data.productId,
       locationId: data.locationId,

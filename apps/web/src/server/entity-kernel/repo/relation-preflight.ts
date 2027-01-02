@@ -46,6 +46,8 @@ import { product } from "~/server/db/retained-tables";
 import { loadCategoryFeatureInSql } from "~/server/entity-kernel/plugins";
 import { createBlockedError } from "~/server/errors/app-error";
 
+import { present } from "./impact";
+
 /**
  * What a relation pre-validation found, in the id space the repo works in.
  *
@@ -188,11 +190,6 @@ export function relationImpact(opts: {
   };
 }
 
-/** Drop the nulls `relationImpact` returns for an empty bucket. */
-const presentImpacts = (
-  items: ReadonlyArray<ImpactItem | null>,
-): ImpactItem[] => items.filter((item): item is ImpactItem => item !== null);
-
 /** What every relation preview planner returns — the dispatcher's `Planned`. */
 export interface RelationPlan {
   blockers: ImpactItem[];
@@ -245,7 +242,7 @@ export function planRelationAttach<Id extends string>(
         (id) => !blocked.has(id) && !pre.alreadySatisfied.includes(id),
       );
   return {
-    blockers: presentImpacts([
+    blockers: present([
       pre.parentMissing ? PARENT_MISSING_BLOCKER : null,
       relationImpact({
         code: "block-component-self-reference",
@@ -277,7 +274,7 @@ export function planRelationAttach<Id extends string>(
           }
         : null,
     ]),
-    changes: presentImpacts([
+    changes: present([
       relationImpact({
         code: "relation-already-attached",
         effect: "preserve",
@@ -325,7 +322,7 @@ export function planRelationDetach<Id extends string>(
     // gone is already a no-op. A preview that refused here would contradict the
     // mutation it describes.
     blockers: [],
-    changes: presentImpacts([
+    changes: present([
       relationImpact({
         code: "relation-already-detached",
         effect: "preserve",
@@ -359,7 +356,7 @@ export function throwRelationRefusal(opts: {
   const codes = opts.ids.map((id) => opts.codeById.get(id) ?? "?");
   let blockers: PublicImpactItem[];
   try {
-    blockers = presentImpacts(opts.items).map((item) =>
+    blockers = present([...opts.items]).map((item) =>
       toPublicImpact(item, opts.codeById, "throw"),
     );
   } catch {

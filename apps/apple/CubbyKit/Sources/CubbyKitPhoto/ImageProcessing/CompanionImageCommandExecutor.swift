@@ -36,7 +36,7 @@ public struct CompanionImageCommandExecutor: Sendable {
                     outcome: failed(metadata.jobKind, retryable: true, reason: "deadline_exceeded"),
                     diagnostics: .init(processingMilliseconds: 0))
             }
-            execution = try await executeBeforeDeadline(command)
+            execution = try await executeBeforeDeadline(command, metadata: metadata)
         } catch DeadlineFailure.exceeded {
             execution = failureExecution(metadata, "deadline_exceeded", true, started)
         } catch is CancellationError {
@@ -62,12 +62,8 @@ public struct CompanionImageCommandExecutor: Sendable {
     }
 
     private func executeBeforeDeadline(
-        _ command: ImageProcessingCommand
+        _ command: ImageProcessingCommand, metadata: CompanionImageCommandMetadata
     ) async throws -> Execution {
-        let metadata = try CompanionImageCommandMetadata(command)
-        guard Self.deadline(metadata.deadline).timeIntervalSinceNow > 0 else {
-            throw DeadlineFailure.exceeded
-        }
         return try await withThrowingTaskGroup(
             of: Execution.self
         ) { group in

@@ -171,6 +171,7 @@ export function InspectorResizeHandle() {
     };
   }, []);
   const drag = useRef<{
+    pointerId: number;
     x: number;
     width: number;
     /** 1 when the grip is on the card's start side, -1 after an edge-jump. */
@@ -181,13 +182,14 @@ export function InspectorResizeHandle() {
     latest?: number;
   } | null>(null);
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
+    if (drag.current || event.button !== 0) return;
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
     const card = event.currentTarget.closest<HTMLElement>(
       "[data-floating-inspector], [data-peek-popover]",
     );
     drag.current = {
+      pointerId: event.pointerId,
       x: event.clientX,
       width: card?.getBoundingClientRect().width ?? DEFAULT_WIDTH_PX,
       sign: gripSign(card),
@@ -197,7 +199,7 @@ export function InspectorResizeHandle() {
   };
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const start = drag.current;
-    if (!start) return;
+    if (start?.pointerId !== event.pointerId) return;
     const next = clampWidth(
       start.width + start.sign * (start.x - event.clientX),
     );
@@ -205,13 +207,21 @@ export function InspectorResizeHandle() {
     // Only the card follows the pointer; the page reflows once, on release.
     start.card?.style.setProperty(SIDE_PANEL_WIDTH_VAR, `${next}px`);
   };
-  const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+  const finishDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
     const start = drag.current;
+    if (start?.pointerId !== event.pointerId) return null;
     drag.current = null;
     if (event.currentTarget.hasPointerCapture(event.pointerId))
       event.currentTarget.releasePointerCapture(event.pointerId);
-    start?.card?.style.setProperty(SIDE_PANEL_WIDTH_VAR, start.resting);
+    start.card?.style.setProperty(SIDE_PANEL_WIDTH_VAR, start.resting);
+    return start;
+  };
+  const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const start = finishDrag(event);
     if (start?.latest !== undefined) setWidth(start.latest);
+  };
+  const onPointerCancel = (event: ReactPointerEvent<HTMLDivElement>) => {
+    finishDrag(event);
   };
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Home" || event.key === "0") {
@@ -245,7 +255,8 @@ export function InspectorResizeHandle() {
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
-      onPointerCancel={onPointerUp}
+      onPointerCancel={onPointerCancel}
+      onLostPointerCapture={onPointerCancel}
       onDoubleClick={() => setWidth(null)}
       onKeyDown={onKeyDown}
       // The grip faces the content: the start side, or the end side once the

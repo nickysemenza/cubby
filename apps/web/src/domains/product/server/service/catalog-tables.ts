@@ -114,9 +114,9 @@ const toTable = ({
   columns: readonly CatalogTableColumn[];
 }): CatalogPromptTable => ({ title, columns });
 
-const structuredHash = async <T>(
+export const structuredAnswerInputHash = async <T>(
   feature: AiStructuredFeature<T>,
-  request: ReturnType<typeof CATALOG_LAYOUT_FEATURE.request>,
+  request: Parameters<typeof structuredModelInput>[1],
 ) =>
   answerInputHashOf(
     buildAnswerEnvelope(
@@ -146,7 +146,7 @@ export const catalogTablePorts: CatalogTablePorts = {
         ...(runId && { runId }),
         ...(options?.force && { force: true }),
       }),
-      answerHash: await structuredHash(CATALOG_LAYOUT_FEATURE, req),
+      answerHash: await structuredAnswerInputHash(CATALOG_LAYOUT_FEATURE, req),
     };
   },
   rows: async (db, categoryName, tables, products, runId, options) => {
@@ -158,7 +158,7 @@ export const catalogTablePorts: CatalogTablePorts = {
         ...(runId && { runId }),
         ...(options?.force && { force: true }),
       }),
-      answerHash: await structuredHash(CATALOG_ROWS_FEATURE, req),
+      answerHash: await structuredAnswerInputHash(CATALOG_ROWS_FEATURE, req),
     };
   },
 };

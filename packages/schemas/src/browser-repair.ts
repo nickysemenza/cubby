@@ -287,7 +287,9 @@ export function repairWritesLabel(
     (total, write) => total + ("itemCount" in write ? write.itemCount : 0),
     0,
   );
-  const pages = live.filter((write) => "pageOnly" in write).length;
+  const pages = live.filter(
+    (write) => write.kind === "link_products" && write.pageOnly === true,
+  ).length;
   const parts = [
     ["Added", items, "item"],
     ["Linked", count("link_products") - pages, "item"],

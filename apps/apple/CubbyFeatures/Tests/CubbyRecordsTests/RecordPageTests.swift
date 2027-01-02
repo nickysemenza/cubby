@@ -1085,47 +1085,56 @@ struct RecordPageTests {
                         createFields: nil)))
     }
 
-    @Test("ReportBatchModel forwards ReportSetting scale and decisions on setSetting")
-    func reportBatchForwardsSetting() async throws {
-        actor CaptureService: ReportServing {
-            private(set) var receivedSettings: [ReportSetting?] = []
+    private actor StubReportService: ReportServing {
+        let report: EntityReportOut
+        let staticBatch: Bool
+        private(set) var receivedSettings: [ReportSetting?] = []
 
-            private func emptyReport() throws -> EntityReportOut {
-                try JSONDecoder().decode(
+        init(report: EntityReportOut? = nil, staticBatch: Bool = false) throws {
+            if let report {
+                self.report = report
+            } else {
+                self.report = try JSONDecoder().decode(
                     EntityReportOut.self, from: Data(#"{"blocks":[],"live":false}"#.utf8))
             }
-
-            func report(
-                slot: ReportSlot, id: String, cursor: String?
-            ) async throws -> EntityReportOut {
-                try await report(slot: slot, id: id, cursor: cursor, setting: nil)
-            }
-
-            func report(
-                slot: ReportSlot, id: String, cursor: String?, setting: ReportSetting?
-            ) async throws -> EntityReportOut {
-                receivedSettings.append(setting)
-                return try emptyReport()
-            }
-
-            func reports(
-                slots: [ReportSlot], id: String
-            ) async throws -> [(ReportSlot, EntityReportOut)] {
-                try await reports(slots: slots, id: id, setting: nil)
-            }
-
-            func reports(
-                slots: [ReportSlot], id: String, setting: ReportSetting?
-            ) async throws -> [(ReportSlot, EntityReportOut)] {
-                receivedSettings.append(setting)
-                let report = try emptyReport()
-                return slots.map { ($0, report) }
-            }
-
-            func commitPrepared(_ input: RunCommitPreparedInput) async throws {}
+            self.staticBatch = staticBatch
         }
 
-        let service = CaptureService()
+        func report(
+            slot: ReportSlot, id: String, cursor: String?
+        ) async throws -> EntityReportOut {
+            try await report(slot: slot, id: id, cursor: cursor, setting: nil)
+        }
+
+        func report(
+            slot: ReportSlot, id: String, cursor: String?, setting: ReportSetting?
+        ) async throws -> EntityReportOut {
+            receivedSettings.append(setting)
+            return report
+        }
+
+        func reports(
+            slots: [ReportSlot], id: String
+        ) async throws -> [(ReportSlot, EntityReportOut)] {
+            try await reports(slots: slots, id: id, setting: nil)
+        }
+
+        func reports(
+            slots: [ReportSlot], id: String, setting: ReportSetting?
+        ) async throws -> [(ReportSlot, EntityReportOut)] {
+            receivedSettings.append(setting)
+            if staticBatch {
+                return [(.purchaseReconciliation, report)]
+            }
+            return slots.map { ($0, report) }
+        }
+
+        func commitPrepared(_ input: RunCommitPreparedInput) async throws {}
+    }
+
+    @Test("ReportBatchModel forwards ReportSetting scale and decisions on setSetting")
+    func reportBatchForwardsSetting() async throws {
+        let service = try StubReportService()
         let batch = ReportBatchModel(
             id: "RCP-1001",
             slots: [.recipeAvailability, .recipeCostingCoverage],
@@ -1503,29 +1512,10 @@ struct RecordPageTests {
             """
         let warningOut = try JSONDecoder().decode(
             EntityReportOut.self, from: Data(warningReportJSON.utf8))
-        actor StaticBatchService: ReportServing {
-            let report: EntityReportOut
-            init(report: EntityReportOut) { self.report = report }
-            func report(slot: ReportSlot, id: String, cursor: String?) async throws -> EntityReportOut {
-                report
-            }
-            func report(
-                slot: ReportSlot, id: String, cursor: String?, setting: ReportSetting?
-            ) async throws -> EntityReportOut { report }
-            func reports(slots: [ReportSlot], id: String) async throws -> [(ReportSlot, EntityReportOut)] {
-                try await reports(slots: slots, id: id, setting: nil)
-            }
-            func reports(
-                slots: [ReportSlot], id: String, setting: ReportSetting?
-            ) async throws -> [(ReportSlot, EntityReportOut)] {
-                [(.purchaseReconciliation, report)]
-            }
-            func commitPrepared(_ input: RunCommitPreparedInput) async throws {}
-        }
         let batch = ReportBatchModel(
             id: "PUR-9001",
             slots: [.purchaseReconciliation, .purchaseFinancialSettlement],
-            service: StaticBatchService(report: warningOut)
+            service: try StubReportService(report: warningOut, staticBatch: true)
         )
         await batch.refresh()
         let purchaseNotices = RecordPageNotice.pageLevelNotices(
@@ -1566,7 +1556,7 @@ struct RecordPageTests {
         #expect(notices1.count == 1)
         #expect(notices1.first?.actions.first?.revision == "rev-1")
         #expect(notices2.first?.actions.first?.revision == "rev-2")
-        // Finding #10: changing only command revision must change action equality.
+        // Changing only command revision must change action equality.
         #expect(notices1 != notices2)
     }
 
@@ -1725,20 +1715,19 @@ struct RecordPageTests {
         #expect(RunEvidenceView.section(for: "photo_inventory") == "trace")
         #expect(RunEvidenceView.section(for: nil as String?) == "evidence")
 
-        // Finding #18: VoiceOver figure jump hints resolve human section titles, never raw IDs.
+        // VoiceOver figure jump hints resolve human section titles, never raw IDs.
         let product = EntityCatalog[.product]
-        if let firstJump = product.presentation.page.sections
-            .compactMap({ section -> (String, String)? in
-                guard case .figures(let items) = section.body,
-                    let jump = items.compactMap(\.jump).first,
-                    let target = product.presentation.page.sections.first(where: { $0.id == jump })
-                else { return nil }
-                return (jump, target.title)
-            })
-            .first
-        {
-            #expect(RecordPageFiguresView.jumpTitle(for: firstJump.0, in: product) == firstJump.1)
-        }
+        let firstJump = try #require(
+            product.presentation.page.sections
+                .compactMap({ section -> (String, String)? in
+                    guard case .figures(let items) = section.body,
+                        let jump = items.compactMap(\.jump).first,
+                        let target = product.presentation.page.sections.first(where: { $0.id == jump })
+                    else { return nil }
+                    return (jump, target.title)
+                })
+                .first)
+        #expect(RecordPageFiguresView.jumpTitle(for: firstJump.0, in: product) == firstJump.1)
         #expect(
             RecordPageFiguresView.jumpTitle(for: DetailPagePlanner.headerID, in: product)
                 == product.singular)
@@ -1778,5 +1767,20 @@ struct RecordPageTests {
         let shortHeight = try renderHeight("$2.50/oz")
         let averagedHeight = try renderHeight("$2.50/oz · $0.088/g · average of 3")
         #expect(averagedHeight > shortHeight)
+    }
+
+    @Test("Self-reporting view section does not strip relation: prefix from view:product-group")
+    func selfReportedProductGroupViewDoesNotStripRelationPrefix() throws {
+        let product = EntityCatalog[.product]
+        let productGroup = try #require(
+            product.presentation.page.sections.first { $0.id == "product-group" })
+        #expect(RecordPageLoadStore.selfReportedRelation(for: productGroup) == nil)
+        let productLoads = RecordPageLoadStore(descriptor: product, recordID: "PRD-0001")
+        #expect(!productLoads.countedRelations.contains("duct-group"))
+
+        let category = EntityCatalog[.productCategory]
+        let catalog = try #require(
+            category.presentation.page.sections.first { $0.id == "catalog" })
+        #expect(RecordPageLoadStore.selfReportedRelation(for: catalog) == "products")
     }
 }

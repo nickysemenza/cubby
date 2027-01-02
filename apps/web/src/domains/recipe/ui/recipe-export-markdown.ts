@@ -40,9 +40,6 @@ const yieldText = (node: RecipeTreeNode, factor: number): string | null => {
   });
 };
 
-const headnote = (node: RecipeTreeNode): string =>
-  node.recipe.notes ? `\n${node.recipe.notes}\n` : "";
-
 const prepMarkdown = (
   tree: RecipeTreeNode,
   quantityText: RowQuantityText,
@@ -50,7 +47,7 @@ const prepMarkdown = (
   const lines: string[] = [`# ${tree.recipe.name} — prep sheet`];
   const yld = yieldText(tree, 1);
   if (yld) lines.push(`\n_Yields ${yld}_`);
-  if (tree.recipe.notes) lines.push(headnote(tree));
+  if (tree.recipe.notes) lines.push(`\n${tree.recipe.notes}\n`);
 
   const combined = fullBatchNeeds(tree);
   if (combined.length > 0) {

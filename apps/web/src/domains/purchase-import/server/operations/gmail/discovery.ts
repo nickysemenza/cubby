@@ -537,7 +537,7 @@ async function createDiscoveryPasses(
           merged.scoped,
           input.frozen.scopedQueries.map((query) => query.key),
         ).map(({ query }) => query);
-      if (JSON.stringify(merged) !== JSON.stringify(coverage)) {
+      if (canonicalJson(merged) !== canonicalJson(coverage)) {
         if (
           !(await checkpointMailboxCoverage(tx, {
             ...identity,
@@ -757,6 +757,20 @@ const pauseAuthorization = async (
   return true;
 };
 
+function resolveDiscoveryProvider(
+  db: Database,
+  userId: string,
+  mailboxId: string,
+  providerForUser?: DiscoveryPorts["providerForUser"],
+  signal?: AbortSignal,
+) {
+  return (
+    providerForUser ??
+    ((id) =>
+      gmailProviderForUser(db, id, mailboxId, signal ? { signal } : undefined))
+  )(userId);
+}
+
 /**
  * Probe Gmail history delta for a routine `new_mail` check before creating a
  * `Run` row. Returns `true` when the mailbox has no new messages/events (or is
@@ -780,7 +794,7 @@ async function trySkipZeroWorkNewMail(
     if (!coverage || coverage.history.pageToken) return null;
     if (historyEnabledAt) {
       const merged = mergeMailboxQueries(coverage, target.scopedQueries);
-      if (JSON.stringify(merged) !== JSON.stringify(coverage)) return null;
+      if (canonicalJson(merged) !== canonicalJson(coverage)) return null;
       if (merged.scoped.some((query) => !query.completed)) return null;
     }
     const decision = await mailDiscoveryAdmission(tx, {
@@ -796,10 +810,12 @@ async function trySkipZeroWorkNewMail(
   if (!precheck) return false;
 
   try {
-    const provider = await (
-      providerForUser ??
-      ((id) => gmailProviderForUser(db, id, target.mailboxId))
-    )(target.userId);
+    const provider = await resolveDiscoveryProvider(
+      db,
+      target.userId,
+      target.mailboxId,
+      providerForUser,
+    );
     const page = await listGmailPage(
       provider,
       target.mailboxId,
@@ -1169,13 +1185,13 @@ export async function listMailDiscovery(
         continuing(claimed.progress.page.nextCoverage),
     };
   try {
-    const provider = await (
-      ports.providerForUser ??
-      ((id) =>
-        gmailProviderForUser(db, id, claimed.input.mailboxId, {
-          signal: ports.signal,
-        }))
-    )(claimed.row.actorUserId);
+    const provider = await resolveDiscoveryProvider(
+      db,
+      claimed.row.actorUserId,
+      claimed.input.mailboxId,
+      ports.providerForUser,
+      ports.signal,
+    );
     let { coverage } = await loadGmailCursor(db, {
       ledgerPartyId: claimed.ledgerPartyId,
       mailboxId: claimed.input.mailboxId,
@@ -1208,7 +1224,7 @@ export async function listMailDiscovery(
               ? "selection"
               : "roster",
           );
-    if (JSON.stringify(merged) !== JSON.stringify(coverage)) {
+    if (canonicalJson(merged) !== canonicalJson(coverage)) {
       if (
         !(await checkpointMailboxCoverage(db, {
           ledgerPartyId: claimed.ledgerPartyId,
@@ -1368,15 +1384,14 @@ export async function saveMailDiscoveryBatch(
   const messageOffset = offset + messageIds.length;
   let scheduled = page.messageIds;
   let more = messageOffset < scheduled.length;
-  let checkpoint: ReturnType<typeof saveMailDiscoveryBatch>;
   try {
-    const provider = await (
-      ports.providerForUser ??
-      ((id) =>
-        gmailProviderForUser(db, id, claimed.input.mailboxId, {
-          signal: ports.signal,
-        }))
-    )(claimed.row.actorUserId);
+    const provider = await resolveDiscoveryProvider(
+      db,
+      claimed.row.actorUserId,
+      claimed.input.mailboxId,
+      ports.providerForUser,
+      ports.signal,
+    );
     const removed = new Set(
       page.events
         .filter((event) => event.kind === "message_deleted")
@@ -1523,7 +1538,7 @@ export async function saveMailDiscoveryBatch(
         ports,
         selection,
       );
-    checkpoint = withTransactionDatabase(db, async (tx) => {
+    return await withTransactionDatabase(db, async (tx) => {
       const locked = await lockClaimedBatch(tx, params, index, page);
       if (!locked) return { kind: "stopped" as const };
       const { current } = locked;
@@ -1587,7 +1602,7 @@ export async function saveMailDiscoveryBatch(
         ...counted,
         phase: "listing" as const,
         pagesDone: checkpointed ? index + 1 : index,
-        deleted: counted.deleted + removed.size,
+        deleted: counted.deleted + (checkpointed ? removed.size : 0),
         unrelated: current.unrelated + (checkpointed ? unrelatedCount : 0),
         events: current.events + (checkpointed ? events.saved : 0),
         droppedEvents:
@@ -1616,7 +1631,6 @@ export async function saveMailDiscoveryBatch(
     if (await pauseAuthorization(db, params, error)) return { kind: "stopped" };
     throw error;
   }
-  return checkpoint;
 }
 
 async function admitDiscoveryOriginals(
@@ -1792,12 +1806,12 @@ export async function continueMailDiscovery(
     await releaseDiscoveryRoster(db, previous, input);
 }
 
-/** Returns whether continuation decided this Run's successors from its roster. */
 type CompletedDiscovery = Pick<
   typeof runTable.$inferSelect,
   "id" | "ledgerPartyId" | "actorUserId" | "input" | "progress"
 >;
 
+/** Returns whether continuation decided this Run's successors from its roster. */
 async function continueMailDiscoveryFrom(
   db: Database,
   previous: CompletedDiscovery & { ledgerPartyId: string },
@@ -1944,13 +1958,13 @@ export async function advanceMailDiscoveryPage(
     if (!ids.length)
       return { done: false, cursor: { phase: "list", index: cursor.index } };
     try {
-      const provider = await (
-        ports.providerForUser ??
-        ((id) =>
-          gmailProviderForUser(db, id, begun.input.mailboxId, {
-            signal: ports.signal,
-          }))
-      )(begun.row.actorUserId);
+      const provider = await resolveDiscoveryProvider(
+        db,
+        begun.row.actorUserId,
+        begun.input.mailboxId,
+        ports.providerForUser,
+        ports.signal,
+      );
       const ingested = await ingestGmailMessages(db, provider, {
         ledgerPartyId: begun.ledgerPartyId,
         mailboxId: begun.input.mailboxId,

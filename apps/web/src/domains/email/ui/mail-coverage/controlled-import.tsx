@@ -258,6 +258,94 @@ function ControlledImportConfirmation({
   );
 }
 
+function OtherMemberMailboxNotice({
+  mailbox,
+}: {
+  mailbox: MailCoverageMailbox;
+}) {
+  if (mailbox.isSelf || !mailbox.canControl) return null;
+  return (
+    <Panel tone="muted" className="text-xs text-foreground">
+      Actions below run on{" "}
+      <span className="font-medium">{mailbox.memberName}’s</span> mailbox (
+      {mailbox.label}).
+    </Panel>
+  );
+}
+
+function useMailMatchPreview({
+  mailbox,
+  vendorId,
+  vendorIds,
+  draft,
+  canPreview,
+  datesValid,
+}: {
+  mailbox: MailCoverageMailbox;
+  vendorId?: string;
+  vendorIds?: string[];
+  draft: ControlledMailDraft;
+  canPreview: boolean;
+  datesValid: boolean;
+}) {
+  const { from, to, previewEnabled } = draft;
+  const isOther = !mailbox.isSelf;
+  const ownerFirstName = firstNameOf(mailbox.memberName);
+  const preview = useQuery({
+    ...purchaseImport.mailMatchPreview.queryOptions({
+      mailboxId: mailbox.mailboxId,
+      ...(vendorIds ? { vendorIds } : { vendorId }),
+      ...(from ? { from } : {}),
+      ...(to ? { to } : {}),
+    }),
+    enabled: previewEnabled && canPreview && datesValid,
+    staleTime: 30_000,
+    retry: false,
+  });
+  const previewLabel = preview.isFetching
+    ? "Checking Gmail…"
+    : previewEnabled
+      ? isOther
+        ? `Refresh matches in ${ownerFirstName}’s Gmail`
+        : "Refresh Gmail matches"
+      : isOther
+        ? `Check matches in ${ownerFirstName}’s Gmail`
+        : "Check Gmail matches";
+  return { preview, previewLabel };
+}
+
+function MatchPreviewButton({
+  formId,
+  disabled,
+  label,
+  draft,
+  preview,
+  onDraftChange,
+}: {
+  formId: string;
+  disabled: boolean;
+  label: string;
+  draft: ControlledMailDraft;
+  preview: { refetch: () => unknown };
+  onDraftChange: (draft: ControlledMailDraft) => void;
+}) {
+  return (
+    <Button
+      type="button"
+      form={`${formId}-range`}
+      variant="outline"
+      disabled={disabled}
+      onClick={(event) => {
+        if (!event.currentTarget.form?.reportValidity()) return;
+        if (draft.previewEnabled) void preview.refetch();
+        else onDraftChange({ ...draft, previewEnabled: true });
+      }}
+    >
+      {label}
+    </Button>
+  );
+}
+
 function ControlledImportActions({
   row,
   mailbox,
@@ -277,16 +365,12 @@ function ControlledImportActions({
 
   const canPreview = row.searchesTotal > 0;
   const datesValid = !from || !to || from <= to;
-  const preview = useQuery({
-    ...purchaseImport.mailMatchPreview.queryOptions({
-      mailboxId: row.mailboxId,
-      vendorId: row.vendorId,
-      ...(from ? { from } : {}),
-      ...(to ? { to } : {}),
-    }),
-    enabled: previewEnabled && canPreview && datesValid,
-    staleTime: 30_000,
-    retry: false,
+  const { preview, previewLabel } = useMailMatchPreview({
+    mailbox,
+    vendorId: row.vendorId,
+    draft,
+    canPreview,
+    datesValid,
   });
 
   const searchNow = useActionMutation({
@@ -300,18 +384,6 @@ function ControlledImportActions({
     mutationFn: () => purchaseImport.controlledMailImport.mutationOptions(),
     error: "Couldn't start controlled import",
   });
-
-  const canStart = canPreview;
-
-  const previewLabel = preview.isFetching
-    ? "Checking Gmail…"
-    : previewEnabled
-      ? isOther
-        ? `Refresh matches in ${ownerFirstName}’s Gmail`
-        : "Refresh Gmail matches"
-      : isOther
-        ? `Check matches in ${ownerFirstName}’s Gmail`
-        : "Check Gmail matches";
 
   return (
     <>
@@ -359,7 +431,7 @@ function ControlledImportActions({
         disabled={!canPreview || control.isPending}
         onSubmit={(event) => {
           event.preventDefault();
-          if (!canStart || !datesValid || control.isPending) return;
+          if (!canPreview || !datesValid || control.isPending) return;
           control.mutate({
             mailboxId: row.mailboxId,
             vendorId: row.vendorId,
@@ -370,19 +442,14 @@ function ControlledImportActions({
       />
 
       <div className="space-y-2">
-        <Button
-          type="button"
-          form={`${formId}-range`}
-          variant="outline"
+        <MatchPreviewButton
+          formId={formId}
           disabled={!canPreview || !datesValid || preview.isFetching}
-          onClick={(event) => {
-            if (!event.currentTarget.form?.reportValidity()) return;
-            if (previewEnabled) void preview.refetch();
-            else onDraftChange({ ...draft, previewEnabled: true });
-          }}
-        >
-          {previewLabel}
-        </Button>
+          label={previewLabel}
+          draft={draft}
+          preview={preview}
+          onDraftChange={onDraftChange}
+        />
         <MatchPreviewResult
           isFetching={preview.isFetching}
           enabled={previewEnabled}
@@ -395,7 +462,7 @@ function ControlledImportActions({
         <Button
           type="submit"
           form={`${formId}-range`}
-          disabled={!canStart || !datesValid || control.isPending}
+          disabled={!canPreview || !datesValid || control.isPending}
         >
           {control.isPending
             ? "Starting import…"
@@ -435,7 +502,6 @@ export function ControlledMailImport({
   /** Off inside a dialog that already names the action. */
   titled?: boolean;
 }) {
-  const isOther = !mailbox.isSelf;
   return (
     <section
       className={cn(
@@ -461,13 +527,7 @@ export function ControlledMailImport({
         </span>
       </div>
 
-      {isOther && mailbox.canControl ? (
-        <Panel tone="muted" className="text-xs text-foreground">
-          Actions below run on{" "}
-          <span className="font-medium">{mailbox.memberName}’s</span> mailbox (
-          {mailbox.label}).
-        </Panel>
-      ) : null}
+      <OtherMemberMailboxNotice mailbox={mailbox} />
 
       {!mailbox.canControl ? <MailboxControlReason mailbox={mailbox} /> : null}
 
@@ -589,16 +649,12 @@ export function BatchControlledMailImport({
   const canPreview = mailbox.canControl && vendorIds.length > 0;
   const canStart = canPreview && datesValid;
 
-  const preview = useQuery({
-    ...purchaseImport.mailMatchPreview.queryOptions({
-      mailboxId: mailbox.mailboxId,
-      vendorIds,
-      ...(from ? { from } : {}),
-      ...(to ? { to } : {}),
-    }),
-    enabled: previewEnabled && canPreview && datesValid,
-    staleTime: 30_000,
-    retry: false,
+  const { preview, previewLabel } = useMailMatchPreview({
+    mailbox,
+    vendorIds,
+    draft,
+    canPreview,
+    datesValid,
   });
 
   const submittedRequestKey = control.variables
@@ -626,25 +682,10 @@ export function BatchControlledMailImport({
   const vendorCountLabel = countLabel(vendorIds.length, "Vendor", {
     formatted: true,
   });
-  const previewLabel = preview.isFetching
-    ? "Checking Gmail…"
-    : previewEnabled
-      ? isOther
-        ? `Refresh matches in ${ownerFirstName}’s Gmail`
-        : "Refresh Gmail matches"
-      : isOther
-        ? `Check matches in ${ownerFirstName}’s Gmail`
-        : "Check Gmail matches";
 
   return (
     <section className="min-w-0 space-y-4" aria-label="Batch controlled import">
-      {isOther && mailbox.canControl ? (
-        <Panel tone="muted" className="text-xs text-foreground">
-          Actions below run on{" "}
-          <span className="font-medium">{mailbox.memberName}’s</span> mailbox (
-          {mailbox.label}).
-        </Panel>
-      ) : null}
+      <OtherMemberMailboxNotice mailbox={mailbox} />
 
       {!mailbox.canControl ? <MailboxControlReason mailbox={mailbox} /> : null}
 
@@ -724,24 +765,19 @@ export function BatchControlledMailImport({
                   ? `Import ${vendorCountLabel} from ${ownerFirstName}’s mailbox`
                   : `Import ${vendorCountLabel}`}
             </Button>
-            <Button
-              type="button"
-              form={`${formId}-range`}
-              variant="outline"
+            <MatchPreviewButton
+              formId={formId}
               disabled={
                 !canPreview ||
                 !datesValid ||
                 preview.isFetching ||
                 control.isPending
               }
-              onClick={(event) => {
-                if (!event.currentTarget.form?.reportValidity()) return;
-                if (previewEnabled) void preview.refetch();
-                else onDraftChange({ ...draft, previewEnabled: true });
-              }}
-            >
-              {previewLabel}
-            </Button>
+              label={previewLabel}
+              draft={draft}
+              preview={preview}
+              onDraftChange={onDraftChange}
+            />
           </div>
 
           {matchesCurrentRequest && control.error ? (

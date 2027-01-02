@@ -249,6 +249,9 @@ export async function provePaymentNotice(
           : and(
               isNull(financialTransaction.ledgerTransferId),
               ne(financialTransaction.accountId, account.id),
+              notDeleted(financialAccount),
+              sql`${financialAccount.identity}->>'kind' IN (${financialAccountIdentityKind.enum.bank_account}, ${financialAccountIdentityKind.enum.stored_value})`,
+              sql`(${fundingAccountAvailable}) is true`,
               eq(financialTransaction.kind, "credit_card_payment"),
               eq(financialTransaction.status, "posted"),
               eq(financialTransaction.amount, -card.amount),

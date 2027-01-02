@@ -152,7 +152,8 @@ export type PurchaseDuplicateEvidence = KnownDuplicateEvidenceItem<
   | "empty_order_near_full_order"
 >;
 
-const absBigInt = (value: bigint): bigint => (value < 0n ? -value : value);
+export const absBigInt = (value: bigint): bigint =>
+  value < 0n ? -value : value;
 
 /** Whether `absDiff` falls within the foreign-priced tolerance (rounding, or up to 1% of the order). */
 function isWithinForeignTolerance(

@@ -94,10 +94,7 @@ export async function putContentAddressedJsonBlob<T>(
   const serialized = JSON.stringify(parsed);
   const payloadHash = await sha256Hex(serialized);
   const key = `${prefix.replace(/\/+$/u, "")}/${payloadHash}.json.gz`;
-  const bytes = await transformBytes(
-    encoder.encode(serialized),
-    new CompressionStream("gzip"),
-  );
+  const bytes = await encodeGzipBytes(encoder.encode(serialized));
   await storage.put(key, bytes, "application/gzip");
   return key;
 }

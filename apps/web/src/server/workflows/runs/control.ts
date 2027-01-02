@@ -246,8 +246,6 @@ export async function promoteMailDiscovery(
   actor: ActorContext,
   input: {
     runPublicId: string;
-    /** The caller's own party. It decides nothing: the Run names its mailbox. */
-    ledgerPartyId?: string;
   },
 ): Promise<{ status: string; failureCode: string | null }> {
   if (actor.runId)

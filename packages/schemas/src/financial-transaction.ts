@@ -107,7 +107,10 @@ export const financialTransactionSettlementViolation = (value: {
   if (rule.sign === "positive" && value.amount <= 0) {
     return {
       path: "amount",
-      message: `${value.kind} amounts must be positive`,
+      message:
+        rule.binds === "linked"
+          ? `${value.kind} linked to a Purchase must be positive`
+          : `${value.kind} amounts must be positive`,
     };
   }
   if (rule.sign === "negative" && value.amount >= 0) {

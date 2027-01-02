@@ -11,8 +11,8 @@ const WAKE_RECOVERY_BATCH_SIZE = 50;
 const DISPATCH_PASS_BATCH_SIZE = 8;
 const recoveryToken = z.string().min(1).max(128);
 
-/** A pass key can embed an object storage key (up to 1,024 bytes in R2) after its record id. */
-const PASS_KEY_MAX_LENGTH = 512;
+/** A pass key can embed an object storage key (up to 1,024 bytes in R2) after its record id (36-char UUID + separator). */
+const PASS_KEY_MAX_LENGTH = 1152;
 
 const dispatchPassTargetSchema = z.strictObject({
   name: z.string().min(1).max(120),

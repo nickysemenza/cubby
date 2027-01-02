@@ -44,27 +44,12 @@ const DEFAULT_LEASE_MS = 10 * 60_000;
 const PURCHASE_DISCOVERY_JOB = "purchase-discovery";
 const PURCHASE_DISCOVERY_POOL = "purchase_discovery";
 
-// Leases once lived in `cron_state` under `slot:<pool>:<holder>` keys; the
-// `[slot:, slot;)` half-open range (`;` follows `:`) names those legacy rows.
-const LEGACY_SLOT_KEY_PREFIX = "slot:";
-const LEGACY_SLOT_KEY_PREFIX_END = "slot;";
-
-const EVERY_FIFTEEN_MINUTES_JOBS: readonly CronGateJobKey[] =
-  EVERY_FIFTEEN_MINUTES_JOB_KEYS;
-const EVERY_TWO_HOURS_JOBS: readonly CronGateJobKey[] =
-  LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE.every_two_hours;
-const TWICE_DAILY_JOBS: readonly CronGateJobKey[] =
-  LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE.twice_daily;
-const DAILY_JOBS: readonly CronGateJobKey[] =
-  LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE.daily_upkeep;
-const WEEKLY_JOBS: readonly CronGateJobKey[] =
-  LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE.weekly_upkeep;
 const ALL_JOBS: readonly CronGateJobKey[] = [
-  ...EVERY_FIFTEEN_MINUTES_JOBS,
-  ...EVERY_TWO_HOURS_JOBS,
-  ...TWICE_DAILY_JOBS,
-  ...DAILY_JOBS,
-  ...WEEKLY_JOBS,
+  ...EVERY_FIFTEEN_MINUTES_JOB_KEYS,
+  ...LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE.every_two_hours,
+  ...LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE.twice_daily,
+  ...LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE.daily_upkeep,
+  ...LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE.weekly_upkeep,
 ];
 
 const HOURLY_TICK_STATE_KEY = "hourly:tick";
@@ -107,7 +92,6 @@ type CronRow = {
   last_finished_at_ms: number | null;
   last_status: string | null;
   last_error: string | null;
-  expires_at_ms: number | null;
   updated_at_ms: number;
 };
 
@@ -127,7 +111,6 @@ const SCHEMA_SQL = [
     last_finished_at_ms INTEGER,
     last_status TEXT,
     last_error TEXT,
-    expires_at_ms INTEGER,
     updated_at_ms INTEGER NOT NULL
   )`,
   `CREATE TABLE IF NOT EXISTS slot_lease (
@@ -244,35 +227,39 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
   private ensureSchema(): void {
     if (this.initialized) return;
     for (const statement of SCHEMA_SQL) this.sql.exec(statement);
-    // Legacy `cron_state` leases carry no token; they are short-lived, so drop them.
-    this.sql.exec(
-      `DELETE FROM cron_state WHERE key >= ? AND key < ?`,
-      LEGACY_SLOT_KEY_PREFIX,
-      LEGACY_SLOT_KEY_PREFIX_END,
-    );
     this.initialized = true;
+  }
+
+  private hasTables(names: readonly string[]): boolean {
+    if (this.initialized) return true;
+    const placeholders = names.map(() => "?").join(", ");
+    const rows = [
+      ...this.sql.exec<{ count: number }>(
+        `SELECT count(*) AS count FROM sqlite_master
+         WHERE type = 'table' AND name IN (${placeholders})`,
+        ...names,
+      ),
+    ];
+    return (rows[0]?.count ?? 0) === names.length;
   }
 
   /**
    * Read-only schema check for `status()` so observing a cold Durable Object
-   * never writes DDL or deletes legacy rows.
+   * never writes DDL.
    */
   private hasReadTables(): boolean {
-    if (this.initialized) return true;
-    const rows = [
-      ...this.sql.exec<{ count: number }>(
-        `SELECT count(*) AS count FROM sqlite_master
-         WHERE type = 'table'
-           AND name IN ('gate_state', 'cron_state', 'slot_lease', 'sweep_progress')`,
-      ),
-    ];
-    return (rows[0]?.count ?? 0) === 4;
+    return this.hasTables([
+      "gate_state",
+      "cron_state",
+      "slot_lease",
+      "sweep_progress",
+    ]);
   }
 
   private getCronRow(key: string): CronRow | null {
     const rows = [
       ...this.sql.exec<CronRow>(
-        `SELECT key, last_slot, last_started_at_ms, last_finished_at_ms, last_status, last_error, expires_at_ms, updated_at_ms
+        `SELECT key, last_slot, last_started_at_ms, last_finished_at_ms, last_status, last_error, updated_at_ms
          FROM cron_state WHERE key = ?`,
         key,
       ),
@@ -342,45 +329,24 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
 
     const dueJobs: CronGateJobKey[] = [];
 
-    for (const jobKey of EVERY_FIFTEEN_MINUTES_JOBS) {
-      const existing = this.getCronRow(`job:${jobKey}`);
-      if (!existing?.last_slot || existing.last_slot < quarterSlot) {
-        dueJobs.push(jobKey);
-        this.upsertJobSlot(jobKey, quarterSlot, scheduledTimeMs);
-      }
-    }
-
-    for (const jobKey of EVERY_TWO_HOURS_JOBS) {
-      const existing = this.getCronRow(`job:${jobKey}`);
-      if (!existing?.last_slot || existing.last_slot < twoHourSlot) {
-        dueJobs.push(jobKey);
-        this.upsertJobSlot(jobKey, twoHourSlot, scheduledTimeMs);
-      }
-    }
-
-    for (const jobKey of TWICE_DAILY_JOBS) {
-      const existing = this.getCronRow(`job:${jobKey}`);
-      if (!existing?.last_slot || existing.last_slot < halfDaySlot) {
-        dueJobs.push(jobKey);
-        this.upsertJobSlot(jobKey, halfDaySlot, scheduledTimeMs);
-      }
-    }
-
-    for (const jobKey of DAILY_JOBS) {
-      const existing = this.getCronRow(`job:${jobKey}`);
-      if (!existing?.last_slot || existing.last_slot < day) {
-        dueJobs.push(jobKey);
-        // Offer discovery again until a delivery claims it or joins a walk.
-        if (jobKey !== PURCHASE_DISCOVERY_JOB)
-          this.upsertJobSlot(jobKey, day, scheduledTimeMs);
-      }
-    }
-
-    for (const jobKey of WEEKLY_JOBS) {
-      const existing = this.getCronRow(`job:${jobKey}`);
-      if (!existing?.last_slot || existing.last_slot < weekSlot) {
-        dueJobs.push(jobKey);
-        this.upsertJobSlot(jobKey, weekSlot, scheduledTimeMs);
+    const cadences: ReadonlyArray<
+      readonly [readonly CronGateJobKey[], string]
+    > = [
+      [EVERY_FIFTEEN_MINUTES_JOB_KEYS, quarterSlot],
+      [LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE.every_two_hours, twoHourSlot],
+      [LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE.twice_daily, halfDaySlot],
+      [LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE.daily_upkeep, day],
+      [LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE.weekly_upkeep, weekSlot],
+    ];
+    for (const [jobs, slot] of cadences) {
+      for (const jobKey of jobs) {
+        const existing = this.getCronRow(`job:${jobKey}`);
+        if (!existing?.last_slot || existing.last_slot < slot) {
+          dueJobs.push(jobKey);
+          // Offer discovery again until a delivery claims it or joins a walk.
+          if (jobKey !== PURCHASE_DISCOVERY_JOB)
+            this.upsertJobSlot(jobKey, slot, scheduledTimeMs);
+        }
       }
     }
 
@@ -858,11 +824,9 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
           : OWES_MAIL);
     const remainingWanted = walking
       ? chain.wanted & (OWES_FULL | OWES_TARGETED | OWES_SCHEDULED)
-      : runningMailOnly
-        ? chain.wanted & (OWES_FULL | OWES_TARGETED | OWES_SCHEDULED)
-        : runningTargeted
-          ? chain.wanted & OWES_TARGETED
-          : 0;
+      : runningMailOnly || runningTargeted
+        ? chain.wanted & OWES_TARGETED
+        : 0;
     const expiresAtMs = now + input.leaseMs;
     this.sql.exec(
       `INSERT INTO sweep_chain (pool, token, claimed_by, doing, wanted, walk_started_at_ms)
@@ -1082,14 +1046,7 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
   }
 
   private hasSettingTable(): boolean {
-    if (this.initialized) return true;
-    const rows = [
-      ...this.sql.exec<{ count: number }>(
-        `SELECT count(*) AS count FROM sqlite_master
-         WHERE type = 'table' AND name = 'household_setting'`,
-      ),
-    ];
-    return (rows[0]?.count ?? 0) === 1;
+    return this.hasTables(["household_setting"]);
   }
 
   private readSetting(key: CronGateSettingKey): string | null {
@@ -1167,7 +1124,7 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
 
     const cronRows = [
       ...this.sql.exec<CronRow>(
-        `SELECT key, last_slot, last_started_at_ms, last_finished_at_ms, last_status, last_error, expires_at_ms, updated_at_ms
+        `SELECT key, last_slot, last_started_at_ms, last_finished_at_ms, last_status, last_error, updated_at_ms
          FROM cron_state`,
       ),
     ];

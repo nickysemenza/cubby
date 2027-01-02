@@ -41,9 +41,7 @@ type ThemeMode = (typeof THEMES)[number];
 type MockQueryMode = "populated" | "empty_series" | "all_null" | "denied_error";
 
 function buildStarterSearch(starter: PlotFormulaStarter): ExploreSearch {
-  const parsedSearch = exploreSearchSchema.parse({ starter: starter.id });
-  expect(parsedSearch.starter).toBe(starter.id);
-  return parsedSearch;
+  return exploreSearchSchema.parse({ starter: starter.id });
 }
 
 function formatUtcIsoDate(ms: number): string {
@@ -595,7 +593,7 @@ describe("Explore starters Chromium preview acceptance matrix", () => {
         starterId: "money-refund-rate",
         queryMode: "all_null" as const,
         context: "all-null-formula",
-        expectedText: /No data in this window|—/i,
+        expectedText: /No data in this window/i,
       },
     ])(
       "renders $label response gracefully without errors or overflow in both viewports and themes",

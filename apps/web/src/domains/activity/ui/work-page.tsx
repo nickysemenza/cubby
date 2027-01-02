@@ -180,19 +180,17 @@ function NeedsYouInboxPane({
     );
   }
   return (
-    <>
-      <DecisionSheet
-        key={current.id}
-        item={current}
-        domain={domain}
-        now={now}
-        decision={decision}
-        headingRef={headingRef}
-        onSkip={onSkip}
-        onOpenRecord={onOpenRecord}
-        repairApproveRef={repairApproveRef}
-      />
-    </>
+    <DecisionSheet
+      key={current.id}
+      item={current}
+      domain={domain}
+      now={now}
+      decision={decision}
+      headingRef={headingRef}
+      onSkip={onSkip}
+      onOpenRecord={onOpenRecord}
+      repairApproveRef={repairApproveRef}
+    />
   );
 }
 

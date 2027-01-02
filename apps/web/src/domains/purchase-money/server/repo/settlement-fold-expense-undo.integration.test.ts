@@ -12,7 +12,10 @@ import { expect, it } from "vite-plus/test";
 
 import { updateExpense } from "~/domains/expense/server/repo/crud";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
-import { orderObservationFactKeys } from "~/domains/purchase-money/server/policy/payment-keys";
+import {
+  orderEventKey,
+  orderObservationFactKeys,
+} from "~/domains/purchase-money/server/policy/payment-keys";
 import { updatePurchase } from "~/domains/purchase/server/repo/purchase";
 import { attachPurchaseProducts } from "~/domains/purchase/server/repo/purchase-products";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
@@ -37,7 +40,10 @@ import {
 
 const ctx = withTestDb();
 
-async function seedSettlementFold(noDonors: boolean) {
+async function seedSettlementFold(
+  noDonors: boolean,
+  opts?: { defaultOutingId?: string },
+) {
   const db = getDb(ctx.db);
   const date = "2026-12-15";
   const merchant = "Synthetic Fold Merchant";
@@ -157,6 +163,19 @@ async function seedSettlementFold(noDonors: boolean) {
       ...orderObservationFactKeys(order),
     ],
   });
+  if (opts?.defaultOutingId) {
+    const scopeKey = orderEventKey(order);
+    await db.insert(decision).values({
+      channel: "assignment",
+      kind: "set",
+      subject: `purchaseEvent:${scopeKey}`,
+      slot: "defaultOutingId",
+      field: "defaultOutingId",
+      value: opts.defaultOutingId,
+      actorKind: "member",
+      actorId: ctx.actor.userId,
+    });
+  }
   const folded = await reconcilePurchaseOrder(
     ctx.db,
     {
@@ -392,3 +411,18 @@ it.each([
     expect(observation?.purchaseId).toBeNull();
   },
 );
+
+it("preserves headerDefaultOutingId when creating a new survivor Purchase for a multi-charge order", async () => {
+  const outing = await insert(ctx.db, "outing", {
+    name: "Synthetic Weekend Outing",
+    startDate: "2026-12-15",
+  });
+  const { db, survivor } = await seedSettlementFold(true, {
+    defaultOutingId: outing.id,
+  });
+  const [created] = await db
+    .select({ defaultOutingId: purchase.defaultOutingId })
+    .from(purchase)
+    .where(eq(purchase.id, survivor));
+  expect(created?.defaultOutingId).toBe(outing.id);
+});

@@ -15,7 +15,10 @@ import {
   AUTO_PLACEHOLDER_PATTERN,
   shipmentPlaceholders,
 } from "~/domains/shipment/labels";
-import { loadShipmentDeliveryStates } from "~/domains/shipment/server/repo/delivery-state";
+import {
+  formatEtaWindowLabel,
+  loadShipmentDeliveryStates,
+} from "~/domains/shipment/server/repo/delivery-state";
 import { editShipmentReferences } from "~/domains/shipment/server/repo/evidence";
 import { shipmentSearch } from "~/domains/shipment/server/repo/search-read-shipment";
 import { updateShipmentRows } from "~/domains/shipment/server/repo/shipment-mutations";
@@ -206,18 +209,15 @@ export const shipmentScaffold = listScaffold("shipment", shipment, {
             const state = loaded.get(row.id);
             const activeEta =
               state?.lifecycle === "active" ? state.etaDay : null;
-            const dateWindow =
-              state?.etaBounds &&
-              state.etaBounds.from !== state.etaBounds.until;
             return {
               deliveryStatus: state?.status ?? null,
               expectedDeliveryDate: activeEta,
               expectedDeliveryWindow: activeEta
-                ? dateWindow
-                  ? state.etaWindow
-                  : [formatCalendarDay(activeEta, "monthDay"), state?.etaWindow]
-                      .filter(Boolean)
-                      .join(" · ")
+                ? formatEtaWindowLabel(
+                    formatCalendarDay(activeEta, "monthDay"),
+                    state?.etaBounds,
+                    state?.etaWindow,
+                  )
                 : null,
             };
           },

@@ -500,9 +500,7 @@ enum DetailHeaderLine {
         let day: String
         if value.count == 10 {
             day = value
-        } else if let instant = (try? Date(value, strategy: .iso8601))
-            ?? (try? Date(value, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
-        {
+        } else if let instant = RunFieldPresentation.parseISO8601(value) {
             day = HouseholdDay.string(for: instant)
         } else {
             return false
@@ -527,6 +525,88 @@ private struct ImageChainEntry: ViewModifier {
 }
 
 // MARK: - Fields
+
+/// Shared visibility rules for whether a record field carries displayable detail content, used
+/// by both `RecordPageLoadStore` (section planning) and `FieldsSectionView` (row rendering).
+@MainActor
+enum DetailFieldVisibility {
+    static func displayText(
+        for field: FieldDescriptor,
+        in row: EntityRow,
+        summary: Bool = false
+    ) -> String? {
+        let envelope = FieldEnvelope.of(row.raw, field: field)
+        let value =
+            FieldEnvelopePresentation.allocatedReferenceLabel(
+                in: row.raw, field: field, naming: ReferenceTitleStore.shared.name)
+            ?? EntityFieldValue.text(in: row.raw, field: field, surface: "detail")
+            ?? envelope?.visibleEmptyLabel(field: field)
+        if summary, value == nil,
+            FieldEnvelopePresentation.readValue(in: row.raw, field: field, surface: "detail") == .null
+        {
+            return "Unknown"
+        }
+        guard let value else { return nil }
+        return value.trimmingCharacters(in: .whitespacesAndNewlines)
+            .localizedCaseInsensitiveCompare("Not recorded") == .orderedSame ? nil : value
+    }
+
+    /// A product can keep its own shade without naming a color.
+    static func hasProductColor(
+        descriptor: EntityDescriptor,
+        in row: EntityRow,
+        summary: Bool = false
+    ) -> Bool {
+        ProductColorOut.storedKeys.union(["color"])
+            .contains { key in
+                descriptor.field(key).flatMap { displayText(for: $0, in: row, summary: summary) } != nil
+            }
+    }
+
+    static func hasDisplayableContent(
+        field: FieldDescriptor,
+        descriptor: EntityDescriptor,
+        in row: EntityRow,
+        summary: Bool = false
+    ) -> Bool {
+        if descriptor.key == .usdaFood {
+            guard let value = row.raw[field.key], value != .null else { return false }
+            return value.arrayValue?.isEmpty != true
+        }
+        if field.displayApplicabilityRefusal(in: row.raw) != nil { return true }
+        if NativePresentationCoverage.detailHandoff(field) != nil { return true }
+        if field.detailRenderer == .productColor {
+            return hasProductColor(descriptor: descriptor, in: row, summary: summary)
+        }
+        if field.detailRenderer == .recipeSource {
+            return RecipeSourcePresentation.parse(row.raw.recordValue(field.key)) != nil
+        }
+        if field.detailRenderer == .runPurchase {
+            return RunFieldPresentation.purchaseRef(in: row.raw) != nil
+        }
+        if field.detailRenderer == .runStartedBy {
+            return RunFieldPresentation.startedByPartyRef(in: row.raw) != nil
+                || RunFieldPresentation.startedByText(in: row.raw) != nil
+        }
+        if field.detailRenderer == .runWallTime {
+            return RunFieldPresentation.isActive(in: row.raw)
+                || displayText(for: field, in: row, summary: summary) != nil
+        }
+        if field.detailRenderer == .runAiCost {
+            return RunFieldPresentation.hasAiCost(in: row.raw)
+        }
+        if field.itemsPath != nil {
+            return !field.detailItems(in: row.raw).isEmpty
+        }
+        if field.reference?.multiple == true,
+            field.surfaceValue(in: row.raw, surface: "detail")?.arrayValue?.isEmpty == true
+        {
+            return false
+        }
+        return EntityFieldValue.reference(in: row.raw, field: field) != nil
+            || displayText(for: field, in: row, summary: summary) != nil
+    }
+}
 
 /// The `fields` section: one `LabeledContent` per declared key that carries a value. A
 /// `reference` field links to its target (showing the projected name); an `identifier` is mono.
@@ -781,20 +861,7 @@ struct FieldsSectionView: View {
     }
 
     private func displayText(_ field: FieldDescriptor) -> String? {
-        let envelope = FieldEnvelope.of(row.raw, field: field)
-        let value =
-            FieldEnvelopePresentation.allocatedReferenceLabel(
-                in: row.raw, field: field, naming: ReferenceTitleStore.shared.name)
-            ?? EntityFieldValue.text(in: row.raw, field: field, surface: "detail")
-            ?? envelope?.visibleEmptyLabel(field: field)
-        if summary, value == nil,
-            FieldEnvelopePresentation.readValue(in: row.raw, field: field, surface: "detail") == .null
-        {
-            return "Unknown"
-        }
-        guard let value else { return nil }
-        return value.trimmingCharacters(in: .whitespacesAndNewlines)
-            .localizedCaseInsensitiveCompare("Not recorded") == .orderedSame ? nil : value
+        DetailFieldVisibility.displayText(for: field, in: row, summary: summary)
     }
 
     private func externalURL(_ field: FieldDescriptor, value: String) -> URL? {
@@ -826,48 +893,21 @@ struct FieldsSectionView: View {
 
     /// A product can keep its own shade without naming a color.
     private var hasProductColor: Bool {
-        ProductColorOut.storedKeys.union(["color"])
-            .contains { key in descriptor.field(key).flatMap(displayText) != nil }
+        DetailFieldVisibility.hasProductColor(descriptor: descriptor, in: row, summary: summary)
     }
 
     var visibleFields: [FieldDescriptor] {
         candidateFields.filter { field in
             if exactKeys && descriptor.key == .product && field.key == "owners" { return true }
             if missingFieldChecks[field.key] != nil { return true }
-            if field.displayApplicabilityRefusal(in: row.raw) != nil { return true }
-            if NativePresentationCoverage.detailHandoff(field) != nil { return true }
             if ExpenseProjectField.applies(to: row, field: field)
                 || field.detailRenderer == .expenseSpendingCategory
                 || field.detailRenderer == .spendingCategorySummary
             {
                 return true
             }
-            if field.detailRenderer == .productColor { return hasProductColor }
-            if field.detailRenderer == .recipeSource {
-                return RecipeSourcePresentation.parse(row.raw.recordValue(field.key)) != nil
-            }
-            if field.detailRenderer == .runPurchase {
-                return RunFieldPresentation.purchaseRef(in: row.raw) != nil
-            }
-            if field.detailRenderer == .runStartedBy {
-                return RunFieldPresentation.startedByPartyRef(in: row.raw) != nil
-                    || RunFieldPresentation.startedByText(in: row.raw) != nil
-            }
-            if field.detailRenderer == .runWallTime {
-                return RunFieldPresentation.isActive(in: row.raw) || displayText(field) != nil
-            }
-            if field.detailRenderer == .runAiCost {
-                return RunFieldPresentation.hasAiCost(in: row.raw)
-            }
-            if field.itemsPath != nil {
-                return !field.detailItems(in: row.raw).isEmpty
-            }
-            if field.reference?.multiple == true,
-                field.surfaceValue(in: row.raw, surface: "detail")?.arrayValue?.isEmpty == true
-            {
-                return false
-            }
-            return EntityFieldValue.reference(in: row.raw, field: field) != nil || displayText(field) != nil
+            return DetailFieldVisibility.hasDisplayableContent(
+                field: field, descriptor: descriptor, in: row, summary: summary)
         }
     }
 

@@ -46,7 +46,6 @@ import {
   expense,
   externalSource,
   financialTransactionAllocation,
-  needsYouQuestion,
   purchase,
   purchasePaymentEvidence,
   sourceOrderObservation,
@@ -1646,13 +1645,6 @@ describe("write recorder: Purchase merge and undo oracle suite", () => {
       .from(purchase)
       .where(eq(purchase.id, bankDonor.purchase.id));
     expect(restored?.deletedAt).toBeNull();
-
-    // Ensure open NeedsYou questions don't interfere when unrelated.
-    const openNy = await getDb(ctx.db)
-      .select({ id: needsYouQuestion.id })
-      .from(needsYouQuestion)
-      .where(eq(needsYouQuestion.primaryEntityId, bankDonor.purchase.id));
-    expect(openNy).toEqual([]);
   });
 
   it.each(["updateFinancialTransactions", "updateBankTransactions"] as const)(

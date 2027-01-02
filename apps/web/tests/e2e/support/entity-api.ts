@@ -1,8 +1,8 @@
-import type { APIRequestContext } from "@playwright/test";
+import type { APIRequestContext, APIResponse } from "@playwright/test";
 import type { z } from "zod";
 
+import { browserOperationPath } from "#web/src/lib/browser-operation-path.ts";
 import type { entityKernelObject } from "~/contracts/entity-kernel-wire";
-import { browserOperationPath } from "~/lib/browser-operation-path";
 
 type RequestOptions = Parameters<APIRequestContext["post"]>[1];
 /** The kernel's loose wire body; the server parses it with the entity's schema. */
@@ -10,9 +10,7 @@ type KernelInput = z.input<typeof entityKernelObject>;
 
 const requestOrigins = new WeakMap<APIRequestContext, Promise<string>>();
 
-export function resolveRequestOrigin(
-  request: APIRequestContext,
-): Promise<string> {
+function resolveRequestOrigin(request: APIRequestContext): Promise<string> {
   let origin = requestOrigins.get(request);
   if (!origin) {
     origin = request
@@ -27,6 +25,48 @@ export function resolveRequestOrigin(
   return origin;
 }
 
+/** Shared POST helper for browser-dispatched operations with optional surface header. */
+export async function postBrowserOperation(
+  request: APIRequestContext,
+  operation: string,
+  input: unknown,
+  {
+    surface,
+    options,
+  }: {
+    surface?: "browser";
+    options?: RequestOptions;
+  } = {},
+): Promise<{ response: APIResponse; envelope: unknown }> {
+  const headers =
+    options?.headers !== undefined
+      ? options.headers
+      : {
+          Origin: await resolveRequestOrigin(request),
+          ...(surface
+            ? {
+                "Content-Type": "application/json",
+                "x-cubby-surface": surface,
+              }
+            : {}),
+        };
+  const response = await request.post(browserOperationPath(operation), {
+    ...options,
+    headers,
+    data: surface ? JSON.stringify({ operation, input }) : { operation, input },
+  });
+  const envelope: unknown = await response.json();
+  return { response, envelope };
+}
+
+function unwrapEntityEnvelope(envelope: unknown): unknown {
+  if (typeof envelope === "object" && envelope !== null && "ok" in envelope) {
+    if (envelope.ok === true && "data" in envelope) return envelope.data;
+    if ("error" in envelope) return envelope.error;
+  }
+  return envelope;
+}
+
 /** Uses the same authenticated request context as the browser fixtures. */
 export function entityApi(request: APIRequestContext) {
   const post = async (
@@ -34,25 +74,13 @@ export function entityApi(request: APIRequestContext) {
     data: unknown,
     options?: RequestOptions,
   ) => {
-    const headers =
-      options?.headers === undefined
-        ? { Origin: await resolveRequestOrigin(request) }
-        : options.headers;
-    const operationId = `entity.${operation}`;
-    const response = await request.post(browserOperationPath(operationId), {
-      ...options,
-      headers,
-      data: { operation: operationId, input: data },
-    });
-    const envelope: unknown = await response.json();
-    const body =
-      typeof envelope === "object" && envelope !== null && "ok" in envelope
-        ? envelope.ok === true && "data" in envelope
-          ? envelope.data
-          : "error" in envelope
-            ? envelope.error
-            : envelope
-        : envelope;
+    const { response, envelope } = await postBrowserOperation(
+      request,
+      `entity.${operation}`,
+      data,
+      { options },
+    );
+    const body = unwrapEntityEnvelope(envelope);
     return Object.assign(response, {
       parsedBody: body,
       json: async () => body,

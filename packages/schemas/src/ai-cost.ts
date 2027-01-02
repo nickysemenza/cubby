@@ -1,6 +1,6 @@
 import { z } from "zod";
-export { aiCostEvidenceSchema } from "@cubby/schemas/values/ai/pricing";
 import { aiCostEvidenceSchema } from "@cubby/schemas/values/ai/pricing";
+export { aiCostEvidenceSchema };
 export const aiUsageStatus = z.enum(["succeeded", "failed"]);
 export const aiCacheStatus = z
   .enum(["hit", "miss"])

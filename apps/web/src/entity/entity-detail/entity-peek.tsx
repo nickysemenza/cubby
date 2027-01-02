@@ -15,7 +15,7 @@ import { InspectorResizeHandle } from "~/ui/surfaces/floating-inspector";
 import { PeekPopover } from "~/ui/surfaces/peek-popover";
 import { useTableRowStep } from "~/ui/surfaces/side-panel";
 
-function recordCoverImage(record: unknown) {
+export function recordCoverImage(record: unknown) {
   const envelope = fieldEnvelopeFor(record, "displayImages");
   const list = envelope
     ? (displayImagesField

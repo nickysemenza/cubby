@@ -63,7 +63,7 @@ export function renderOptionGlyphs(
             .filter((name) => !eager.has(name))
             .map(
               (name) =>
-                `["${name}", () => import("${leaf(name)}").then((m) => m.${iconExportName(name)})]`,
+                `["${name}", () => import("${iconImportPath(name)}").then((m) => m.${iconExportName(name)})]`,
             )
             .join(",")}]);\n`,
       ),
@@ -72,9 +72,8 @@ export function renderOptionGlyphs(
   ];
 }
 
-const leaf = (name: string) => iconImportPath(name);
 const importLeaf = (name: string) =>
-  `import { ${iconExportName(name)} } from "${leaf(name)}";\n`;
+  `import { ${iconExportName(name)} } from "${iconImportPath(name)}";\n`;
 
 /**
  * The option rosters the web draws synchronously, as value → icon component

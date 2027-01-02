@@ -11,9 +11,10 @@
 //   pnpm apple mac           build, sign, install and relaunch /Applications/Cubby Dev.app
 //   pnpm apple ios           build Cubby-iOS, install + launch on the iPhone
 //   pnpm apple sim           build Cubby-iOS, install + launch on a simulator
-//   pnpm apple gen           build-rust.sh → pnpm generate → xcodegen
+//   pnpm apple gen           ensure.ts (apple-ffi → generate → safari-extension) → xcodegen
 //   pnpm apple test          swift test for CubbyKit and CubbyFeatures
 //   pnpm apple check [host|app|lint]  native checks (all by default)
+//   pnpm apple build-check <host|safari|app>  targeted native build check
 //   pnpm apple clean [--apply]  preview/remove this checkout's build artifacts
 //
 // Options: --device <name> (ios; default: the first paired iPhone),
@@ -97,8 +98,8 @@ const parseArguments = (argv: readonly string[]): Options => {
     apply: false,
     rest: [],
   };
-  // Everything after `cli` belongs to the CLI, flags included; the other
-  // commands take only the options above.
+  // Everything after `cli`, `check`, or `build-check` is forwarded as-is;
+  // the other commands take only the options above.
   if (command === "cli" || command === "check" || command === "build-check") {
     options.rest = [...tail];
     return options;
@@ -150,41 +151,35 @@ const parseArguments = (argv: readonly string[]): Options => {
   return options;
 };
 
-const run = (
-  program: string,
-  arguments_: readonly string[],
-  cwd: string = ROOT,
-) => runSyncChecked(program, arguments_, cwd);
-
-const capture = (program: string, arguments_: readonly string[]): string =>
-  captureSyncChecked(program, arguments_, ROOT);
-
 // Always the full three-slice xcframework: one fingerprint shared by every
 // command, where a one-slice build would change the marker and make the next
 // mac/sim/ios launch rebuild. Run build-rust.sh directly for one-slice
 // iteration.
 const ensureFfi = () =>
-  run("node", [join(ROOT, "tools/ensure.ts"), "apple-ffi"]);
+  runSyncChecked("node", [join(ROOT, "tools/ensure.ts"), "apple-ffi"], ROOT);
 
 const ensureGenerate = () => {
-  run("node", [join(ROOT, "tools/ensure.ts"), "generate"]);
+  runSyncChecked("node", [join(ROOT, "tools/ensure.ts"), "generate"], ROOT);
   // Tell Xcode's scheme pre-action that this invocation already ran codegen.
   process.env.CUBBY_GENERATE_DONE = "1";
 };
 
 const ensureSafariExtension = () =>
-  run("node", [join(ROOT, "tools/ensure.ts"), "safari-extension"]);
+  runSyncChecked(
+    "node",
+    [join(ROOT, "tools/ensure.ts"), "safari-extension"],
+    ROOT,
+  );
 
 // `--use-cache` regenerates only when the spec or its tracked file set
 // changed (or the gitignored project is missing), so a project.yml edit takes
 // effect without deleting Cubby.xcodeproj by hand.
 const ensureProject = () =>
-  run("xcodegen", [
-    "generate",
-    "--spec",
-    join(APPLE, "project.yml"),
-    "--use-cache",
-  ]);
+  runSyncChecked(
+    "xcodegen",
+    ["generate", "--spec", join(APPLE, "project.yml"), "--use-cache"],
+    ROOT,
+  );
 
 export function cleanApple(root: string, apply: boolean) {
   const apple = join(realpathSync(root), "apps/apple");
@@ -201,8 +196,9 @@ export function cleanApple(root: string, apply: boolean) {
   ]
     .map((path) => join(apple, path))
     .filter((path) => {
-      if (!existsSync(path)) return false;
-      if (lstatSync(path).isSymbolicLink() || realpathSync(path) !== path)
+      const stat = lstatSync(path, { throwIfNoEntry: false });
+      if (!stat) return false;
+      if (stat.isSymbolicLink() || realpathSync(path) !== path)
         throw new Error(`Refusing symlink in Apple cleanup path: ${path}`);
       return true;
     });
@@ -264,10 +260,11 @@ const xcodebuild = (
     ...(options.timing ? ["-showBuildTimingSummary"] : []),
     "build",
   ]);
-  return run(command, args);
+  return runSyncChecked(command, args, ROOT);
 };
 
-const openSimulatorInterface = () => run("open", ["-a", "Device Hub"]);
+const openSimulatorInterface = () =>
+  runSyncChecked("open", ["-a", "Device Hub"], ROOT);
 
 const productPath = (platformDirectory: string, product = PRODUCT) =>
   join(DERIVED, "Build/Products", platformDirectory, product);
@@ -278,7 +275,7 @@ const swiftJobArgs = () => (process.env.CI ? [] : ["-j", "2"]);
 
 const runSwift = (args: readonly string[]) => {
   const [command, commandArgs] = lockedAppleCommand("swift", args);
-  return run(command, commandArgs);
+  return runSyncChecked(command, commandArgs, ROOT);
 };
 
 const cli = (options: Options) => {
@@ -340,12 +337,16 @@ const mac = async (options: Options) => {
   xcodebuild("Cubby-macOS", "platform=macOS,arch=arm64", options);
   const app = productPath("Debug", `${MAC_IDENTITY.productName}.app`);
   // The approval checks below read only the outer app's signature.
-  run("codesign", ["--verify", "--deep", "--strict", app]);
-  const version = capture("/usr/libexec/PlistBuddy", [
-    "-c",
-    "Print :CFBundleShortVersionString",
-    join(app, "Contents/Info.plist"),
-  ]).trim();
+  runSyncChecked("codesign", ["--verify", "--deep", "--strict", app], ROOT);
+  const version = captureSyncChecked(
+    "/usr/libexec/PlistBuddy",
+    [
+      "-c",
+      "Print :CFBundleShortVersionString",
+      join(app, "Contents/Info.plist"),
+    ],
+    ROOT,
+  ).trim();
   if (version !== APPLE_MARKETING_VERSION)
     throw new Error(
       `Built app version ${version} differs from marketing version ${APPLE_MARKETING_VERSION}`,
@@ -367,7 +368,7 @@ const mac = async (options: Options) => {
         "Contents/MacOS",
         MAC_IDENTITY.productName,
       );
-      const pids = capture("ps", ["-axo", "pid=,comm="])
+      const pids = captureSyncChecked("ps", ["-axo", "pid=,comm="], ROOT)
         .split("\n")
         .flatMap((line) => {
           const match = /^\s*(\d+)\s+(.+)$/u.exec(line);
@@ -377,7 +378,7 @@ const mac = async (options: Options) => {
     },
   );
   // Launch the verified installed copy explicitly, after the old process exits.
-  run("open", ["-n", installed]);
+  runSyncChecked("open", ["-n", installed], ROOT);
   if (retainedBackup)
     process.stdout.write(
       `Installed and relaunched Cubby; previous app retained because cleanup failed: ${retainedBackup}\n`,
@@ -389,7 +390,11 @@ const devicectlJson = <T>(arguments_: readonly string[]): T => {
   const directory = mkdtempSync(join(tmpdir(), "cubby-devicectl-"));
   const output = join(directory, "out.json");
   try {
-    capture("xcrun", ["devicectl", ...arguments_, "--json-output", output]);
+    captureSyncChecked(
+      "xcrun",
+      ["devicectl", ...arguments_, "--json-output", output],
+      ROOT,
+    );
     // The consuming command declares the fields it expects from devicectl JSON.
     return JSON.parse(readFileSync(output, "utf8")) as T;
   } finally {
@@ -442,31 +447,35 @@ const ios = (options: Options) => {
   xcodebuild("Cubby-iOS", `platform=iOS,id=${device.id}`, options);
   const app = productPath("Debug-iphoneos");
   // The phone has to be unlocked for both steps.
-  run("xcrun", [
-    "devicectl",
-    "device",
-    "install",
-    "app",
-    "--device",
-    device.id,
-    app,
-  ]);
-  run("xcrun", [
-    "devicectl",
-    "device",
-    "process",
-    "launch",
-    "--terminate-existing",
-    "--device",
-    device.id,
-    BUNDLE_ID,
-  ]);
+  runSyncChecked(
+    "xcrun",
+    ["devicectl", "device", "install", "app", "--device", device.id, app],
+    ROOT,
+  );
+  runSyncChecked(
+    "xcrun",
+    [
+      "devicectl",
+      "device",
+      "process",
+      "launch",
+      "--terminate-existing",
+      "--device",
+      device.id,
+      BUNDLE_ID,
+    ],
+    ROOT,
+  );
 };
 
 const pickSimulator = (name: string | undefined) => {
   // selectIOSSimulator reads the runtime and device fields from Apple's inventory.
   const inventory = JSON.parse(
-    capture("xcrun", ["simctl", "list", "devices", "available", "-j"]),
+    captureSyncChecked(
+      "xcrun",
+      ["simctl", "list", "devices", "available", "-j"],
+      ROOT,
+    ),
   ) as SimulatorInventory;
   const simulator = selectIOSSimulator(inventory, name, {
     allowAnyPreferredPhone: true,
@@ -483,7 +492,7 @@ const sim = (options: Options) => {
   // Boot returns as soon as the device starts coming up, so kicking it off
   // first overlaps the boot with the build; bootstatus below waits for it.
   if (simulator.state !== "Booted") {
-    run("xcrun", ["simctl", "boot", simulator.udid]);
+    runSyncChecked("xcrun", ["simctl", "boot", simulator.udid], ROOT);
   }
   ensureGenerate();
   ensureFfi();
@@ -494,22 +503,25 @@ const sim = (options: Options) => {
     `platform=iOS Simulator,id=${simulator.udid}`,
     options,
   );
-  run("xcrun", ["simctl", "bootstatus", simulator.udid, "-b"]);
+  runSyncChecked("xcrun", ["simctl", "bootstatus", simulator.udid, "-b"], ROOT);
   openSimulatorInterface();
-  run("xcrun", [
-    "simctl",
-    "install",
-    simulator.udid,
-    productPath("Debug-iphonesimulator"),
-  ]);
-  run("xcrun", [
-    "simctl",
-    "launch",
-    "--terminate-running-process",
-    simulator.udid,
-    BUNDLE_ID,
-    ...(options.server ? ["--cubby-dev-server", options.server] : []),
-  ]);
+  runSyncChecked(
+    "xcrun",
+    ["simctl", "install", simulator.udid, productPath("Debug-iphonesimulator")],
+    ROOT,
+  );
+  runSyncChecked(
+    "xcrun",
+    [
+      "simctl",
+      "launch",
+      "--terminate-running-process",
+      simulator.udid,
+      BUNDLE_ID,
+      ...(options.server ? ["--cubby-dev-server", options.server] : []),
+    ],
+    ROOT,
+  );
 };
 
 const gen = () => {

@@ -1,4 +1,4 @@
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { eq, ne } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
@@ -545,7 +545,7 @@ describe("matchTransferPair one-sided transfer completion", () => {
       .where(eq(financialAccount.shortcode, closedAcct.id));
 
     const badCases: Array<[typeof cleanOut, RegExp]> = [
-      [sameAcctIn, new RegExp(`both on account ${acctA.id}`)],
+      [sameAcctIn, new RegExp(`Both legs are on account ${acctA.id}`)],
       [voidIn, new RegExp(`${voidIn.output.id} is void`)],
       [expectedIn, new RegExp(`${expectedIn.output.id} is expected`)],
       [
@@ -740,6 +740,103 @@ describe("matchTransferPair with several legs waiting", () => {
       kind: "matched",
       outflowId: id("o1"),
       inflowId: id("i1"),
+    });
+  });
+
+  it("completes a one-sided transfer when a competing outflow has a legacy transferPair distinct decision in decision.field", async () => {
+    const { output: partyA } = await createLedgerParty(
+      ctx.db,
+      { name: "Synthetic Sender", kind: "member", notes: null },
+      ctx.actor,
+    );
+    const { output: partyB } = await createLedgerParty(
+      ctx.db,
+      { name: "Synthetic Receiver", kind: "member", notes: null },
+      ctx.actor,
+    );
+    const acctOut = await createRepoEntity(ctx, "financialAccount", {
+      name: "Synthetic Out Checking",
+      identity: { kind: "bank_account", accountType: "checking" },
+      ledgerPartyId: partyA.id,
+    });
+    const acctIn = await createRepoEntity(ctx, "financialAccount", {
+      name: "Synthetic In Checking",
+      identity: { kind: "bank_account", accountType: "checking" },
+      ledgerPartyId: partyB.id,
+    });
+
+    const transfer = await createLedgerTransfer(
+      ctx.db,
+      {
+        fromPartyId: partyA.id,
+        toPartyId: partyB.id,
+        amount: 100,
+        date: "2030-04-10",
+        notes: null,
+        evidenceTransactionIds: null,
+        sourceClaims: null,
+      },
+      ctx.actor,
+    );
+    const existingInflow = await createRepoEntity(ctx, "financialTransaction", {
+      accountId: acctIn.output.id,
+      kind: "account_transfer",
+      status: "posted",
+      amount: -100,
+      transactionDate: "2030-04-10",
+      rawDescription: "Synthetic incoming transfer",
+    });
+    await unwrapDb(ctx.db)
+      .update(financialTransaction)
+      .set({
+        ledgerTransferId: parseEntityId("ledgerTransfer", transfer.entityId),
+      })
+      .where(
+        eq(
+          financialTransaction.id,
+          parseEntityId("financialTransaction", existingInflow.entityId),
+        ),
+      );
+
+    const anchorOutflow = await createRepoEntity(ctx, "financialTransaction", {
+      accountId: acctOut.output.id,
+      kind: "account_transfer",
+      status: "posted",
+      amount: 100,
+      transactionDate: "2030-04-10",
+      rawDescription: "Synthetic matching outflow",
+    });
+    const competingOutflow = await createRepoEntity(
+      ctx,
+      "financialTransaction",
+      {
+        accountId: acctOut.output.id,
+        kind: "account_transfer",
+        status: "posted",
+        amount: 100,
+        transactionDate: "2030-04-11",
+        rawDescription: "Synthetic unrelated competing outflow",
+      },
+    );
+
+    // Legacy transferPair distinct decision stores the inflow only in `field` (`other` is null).
+    await unwrapDb(ctx.db)
+      .insert(decision)
+      .values({
+        channel: "identity",
+        subject: `transferPair:${competingOutflow.entityId}`,
+        slot: `financialTransaction:${existingInflow.entityId}`,
+        field: `financialTransaction:${existingInflow.entityId}`,
+        kind: "distinct",
+        other: null,
+        actorKind: "member",
+      });
+
+    expect(await match(anchorOutflow.entityId)).toMatchObject({
+      kind: "matched",
+      transferId: transfer.entityId,
+      outflowId: anchorOutflow.entityId,
+      inflowId: existingInflow.entityId,
     });
   });
 });

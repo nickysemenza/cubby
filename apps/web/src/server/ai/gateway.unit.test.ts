@@ -378,12 +378,6 @@ describe("gatewayFetch metadata contract", () => {
   });
 });
 
-// Regression: Universal `gateway.run({provider: "workers-ai"})` forwarded the
-// model call unscoped, so the account's `default` gateway logged (and
-// recreated itself for) every decision decision a second time with no metadata.
-// `AI.run` with `gateway.id` posts to the binding's `/ai-gateway/run`
-// (workerd `ai-api.ts`), and REST names the gateway in `cf-aig-gateway-id`
-// (https://developers.cloudflare.com/ai-gateway/usage/rest-api/).
 // Accounting reads the gateway's log id and cache verdict from every response
 // a transport received, without taking the body the provider SDK parses.
 describe("gatewayFetch response observation", () => {

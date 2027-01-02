@@ -18,7 +18,10 @@ import { toast } from "sonner";
 import { z } from "zod";
 
 import { imageUpload } from "~/integrations/tanstack-query/generated/domains/imageUpload.gen";
-import { putPresignedObject } from "~/lib/presigned-upload";
+import {
+  putPresignedObject,
+  revokeAndRemoveUploadDraft,
+} from "~/lib/presigned-upload";
 import { TileOverlay } from "~/ui/domain/tile-overlay";
 import { FileDropField } from "~/ui/forms/file-drop-field";
 import { Picker } from "~/ui/forms/picker";
@@ -153,9 +156,19 @@ export function PendingImageUpload({
   const [removedExistingImageIds, setRemovedExistingImageIds] = useState<
     string[]
   >([]);
+  const removedExistingImageIdsRef = useRef<string[]>([]);
+  const onExistingImagesRemoveRef = useRef(onExistingImagesRemove);
+  onExistingImagesRemoveRef.current = onExistingImagesRemove;
   const [existingPurposeChanges, setExistingPurposeChanges] = useState<
     Record<string, ProductImagePurpose>
   >({});
+  const existingPurposeChangesRef = useRef<Record<string, ProductImagePurpose>>(
+    {},
+  );
+  const onExistingImagesPurposeChangeRef = useRef(
+    onExistingImagesPurposeChange,
+  );
+  onExistingImagesPurposeChangeRef.current = onExistingImagesPurposeChange;
   const [existingOrder, setExistingOrder] = useState<string[]>([]);
   const existingById = new Map(
     existingImages
@@ -339,11 +352,9 @@ export function PendingImageUpload({
       try {
         const uploaded = await uploadFile(file, controller.signal);
         if (controller.signal.aborted) return;
-        setUploadDrafts((drafts) => {
-          const completed = drafts.find((draft) => draft.id === draftId);
-          if (completed) URL.revokeObjectURL(completed.url);
-          return drafts.filter((draft) => draft.id !== draftId);
-        });
+        setUploadDrafts((drafts) =>
+          revokeAndRemoveUploadDraft(drafts, draftId),
+        );
         replacePendingImages((current) =>
           current.some((image) => image.id === uploaded.id)
             ? current
@@ -444,11 +455,7 @@ export function PendingImageUpload({
 
   const removeUploadDraft = useCallback((draftId: string) => {
     uploadAbortsRef.current.get(draftId)?.abort();
-    setUploadDrafts((drafts) => {
-      const draft = drafts.find((item) => item.id === draftId);
-      if (draft) URL.revokeObjectURL(draft.url);
-      return drafts.filter((item) => item.id !== draftId);
-    });
+    setUploadDrafts((drafts) => revokeAndRemoveUploadDraft(drafts, draftId));
   }, []);
 
   const removeImage = useCallback(
@@ -460,34 +467,33 @@ export function PendingImageUpload({
     [replacePendingImages],
   );
 
-  const removeExistingImage = useCallback(
-    (imageId: string) => {
-      const updatedRemovedIds = [...removedExistingImageIds, imageId];
+  const removeExistingImage = useCallback((imageId: string) => {
+    if (!removedExistingImageIdsRef.current.includes(imageId)) {
+      const updatedRemovedIds = [
+        ...removedExistingImageIdsRef.current,
+        imageId,
+      ];
+      removedExistingImageIdsRef.current = updatedRemovedIds;
       setRemovedExistingImageIds(updatedRemovedIds);
-
-      onExistingImagesRemove?.(updatedRemovedIds);
-      if (existingPurposeChanges[imageId]) {
-        const next = { ...existingPurposeChanges };
-        delete next[imageId];
-        setExistingPurposeChanges(next);
-        onExistingImagesPurposeChange?.(next);
-      }
-    },
-    [
-      removedExistingImageIds,
-      onExistingImagesRemove,
-      existingPurposeChanges,
-      onExistingImagesPurposeChange,
-    ],
-  );
+      onExistingImagesRemoveRef.current?.(updatedRemovedIds);
+    }
+    if (existingPurposeChangesRef.current[imageId]) {
+      const next = { ...existingPurposeChangesRef.current };
+      delete next[imageId];
+      existingPurposeChangesRef.current = next;
+      setExistingPurposeChanges(next);
+      onExistingImagesPurposeChangeRef.current?.(next);
+    }
+  }, []);
 
   const setExistingImagePurpose = useCallback(
     (imageId: string, purpose: ProductImagePurpose) => {
-      const next = { ...existingPurposeChanges, [imageId]: purpose };
+      const next = { ...existingPurposeChangesRef.current, [imageId]: purpose };
+      existingPurposeChangesRef.current = next;
       setExistingPurposeChanges(next);
-      onExistingImagesPurposeChange?.(next);
+      onExistingImagesPurposeChangeRef.current?.(next);
     },
-    [existingPurposeChanges, onExistingImagesPurposeChange],
+    [],
   );
 
   const moveExistingImage = useCallback(

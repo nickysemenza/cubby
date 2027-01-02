@@ -134,7 +134,7 @@ package struct RecipeSummaryModel {
         }
         cost = MeasuredAmount(json: raw["totals"]?["cost"])
         calories = MeasuredAmount(json: raw["totals"]?["macros"]?["calories"])
-        headnote = (raw.recordValue("description") ?? raw["description"])?.stringValue
+        headnote = raw.recordValue("description")?.stringValue
             .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
     }
 

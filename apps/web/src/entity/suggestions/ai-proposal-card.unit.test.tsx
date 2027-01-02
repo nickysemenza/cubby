@@ -18,11 +18,6 @@ const base = {
 };
 
 describe("AiProposalCard keyboard handling", () => {
-  /**
-   * Accept holds focus so `↵` is the browser's own button activation. An
-   * earlier version put the handler on the card wrapper — an affordance a
-   * keyboard user could not reach and a screen reader could not name.
-   */
   it("lands focus on Accept so Enter activates it natively", () => {
     render(<AiProposalCard {...base} onAccept={vi.fn()} onDismiss={vi.fn()} />);
     expect(screen.getByRole("button", { name: "Accept" })).toHaveFocus();

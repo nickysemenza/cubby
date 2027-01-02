@@ -231,29 +231,26 @@ async function collectPlaybooks(root: string): Promise<PlaybookBundle> {
         if (!owner || !sources.has(target.path)) {
           return `[${text}](${sourceFileUrl(target.path)}${target.anchor})`;
         }
-        if (owner && ownerPrefix && fromRel) {
-          if (target.path.startsWith(ownerPrefix)) {
-            const rel = posix.relative(
-              posix.dirname(fromRel),
-              target.path.slice(ownerPrefix.length),
-            );
-            return `[${text}](${rel}${target.anchor})`;
-          }
-          const siblingSkill = playbookSkillEntryName(target.path);
-          if (siblingSkill) {
-            const rel = posix.relative(
-              posix.dirname(`${owner}/${fromRel}`),
-              `${siblingSkill}/SKILL.md`,
-            );
-            return `[${text}](${rel}${target.anchor})`;
-          }
+        if (target.path.startsWith(ownerPrefix!)) {
           const rel = posix.relative(
-            posix.dirname(fromRel),
-            sharedRelativePath(target.path),
+            posix.dirname(fromRel!),
+            target.path.slice(ownerPrefix!.length),
           );
           return `[${text}](${rel}${target.anchor})`;
         }
-        return `[${text}](${target.path}${target.anchor})`;
+        const siblingSkill = playbookSkillEntryName(target.path);
+        if (siblingSkill) {
+          const rel = posix.relative(
+            posix.dirname(`${owner}/${fromRel!}`),
+            `${siblingSkill}/SKILL.md`,
+          );
+          return `[${text}](${rel}${target.anchor})`;
+        }
+        const rel = posix.relative(
+          posix.dirname(fromRel!),
+          sharedRelativePath(target.path),
+        );
+        return `[${text}](${rel}${target.anchor})`;
       },
     );
   }

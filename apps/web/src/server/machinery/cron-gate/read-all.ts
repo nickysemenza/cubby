@@ -17,7 +17,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { ledgerParty, mailboxCursor } from "~/server/db/retained-tables";
 import { externalAccountStub } from "~/server/generic/external-account/client";
 
-import { getCronGateStub } from "./client";
+import { getCronGateStub, readCronGateStatus } from "./client";
 import type { CronGateProviderState } from "./rpc";
 
 type MailDiscoveryRunRow = {
@@ -28,6 +28,77 @@ type MailDiscoveryRunRow = {
   dispatchError: string | null;
   at: string | null;
 };
+
+function readRecentMailDiscoveryRuns(
+  q: ReturnType<typeof repositoryQueries>,
+  partyId?: string,
+) {
+  const partyFilter = partyId
+    ? sql`"ledgerPartyId" = ${partyId}::uuid`
+    : sql`"ledgerPartyId" IS NOT NULL`;
+  return q.execute<MailDiscoveryRunRow>(sql`
+    WITH ranked AS (
+      SELECT "ledgerPartyId"::text AS "ledgerPartyId", shortcode, status,
+        "failureCode", "dispatchError",
+        to_char(coalesce("endedAt", "updatedAt") AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS at,
+        row_number() OVER (PARTITION BY "ledgerPartyId" ORDER BY "createdAt" DESC, id DESC) AS rn
+      FROM "Run" run
+      WHERE purpose = ${runPurpose.enum.mail_discovery}
+        AND ${partyFilter}
+        AND ${notDeleted("run")}
+    )
+    SELECT "ledgerPartyId", shortcode, status, "failureCode", "dispatchError", at
+    FROM ranked
+    WHERE rn <= 20
+    ORDER BY "ledgerPartyId", rn`);
+}
+
+function indexGatesByProvider(
+  gates: readonly CronGateProviderState[] | undefined,
+): ReadonlyMap<string, CronGateProviderState> {
+  return new Map((gates ?? []).map((gate) => [gate.provider, gate] as const));
+}
+
+function readShopProviderGate(
+  partyId: string,
+  shortcode: string,
+  name: string | null,
+  accounts?: ReturnType<typeof getExternalAccountNamespace>,
+): Promise<ProviderGateState | null> | null {
+  const shop = externalAccountStub("shop", partyId, accounts);
+  if (!shop) return null;
+  return shop
+    .providerGateState({
+      provider: "shop",
+      gateKey: `shop:${shortcode}`,
+      label: name ? `Shop · ${name}` : "Shop",
+    })
+    .catch(() => null);
+}
+
+function buildGmailProviderGate(input: {
+  partyId: string;
+  userId: string | null;
+  shortcode: string;
+  name: string | null;
+  gatesByProvider: ReadonlyMap<string, CronGateProviderState>;
+  recentRuns: readonly MailDiscoveryRunRow[];
+  fallbackUpdatedAt?: string | null;
+}): ProviderGateState {
+  const gateKey = `gmail:${input.shortcode}`;
+  const cronEntry =
+    input.gatesByProvider.get(`gmail:${input.userId ?? input.partyId}`) ??
+    input.gatesByProvider.get(gateKey);
+  return applyMailDiscoveryFailureOverlay(
+    cronGateToProviderGate(cronEntry, {
+      gateKey,
+      provider: "gmail",
+      label: input.name ? `Gmail · ${input.name}` : "Gmail",
+      fallbackUpdatedAt: input.fallbackUpdatedAt,
+    }),
+    input.recentRuns,
+  );
+}
 
 function cronGateToProviderGate(
   state: CronGateProviderState | undefined,
@@ -218,31 +289,14 @@ export async function readAllProviderGates(
     q
       .select({
         ledgerPartyId: mailboxCursor.ledgerPartyId,
-        provider: mailboxCursor.provider,
         updatedAt: mailboxCursor.updatedAt,
       })
       .from(mailboxCursor),
-    q.execute<MailDiscoveryRunRow>(sql`
-      WITH ranked AS (
-        SELECT "ledgerPartyId"::text AS "ledgerPartyId", shortcode, status,
-          "failureCode", "dispatchError",
-          to_char(coalesce("endedAt", "updatedAt") AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS at,
-          row_number() OVER (PARTITION BY "ledgerPartyId" ORDER BY "createdAt" DESC, id DESC) AS rn
-        FROM "Run" run
-        WHERE purpose = ${runPurpose.enum.mail_discovery}
-          AND "ledgerPartyId" IS NOT NULL
-          AND ${notDeleted("run")}
-      )
-      SELECT "ledgerPartyId", shortcode, status, "failureCode", "dispatchError", at
-      FROM ranked
-      WHERE rn <= 20
-      ORDER BY "ledgerPartyId", rn`),
-    cronGate ? cronGate.status(now).catch(() => null) : Promise.resolve(null),
+    readRecentMailDiscoveryRuns(q),
+    readCronGateStatus(cronGate, now).catch(() => null),
   ]);
 
-  const gatesByProvider = new Map(
-    (cronStatus?.gates ?? []).map((gate) => [gate.provider, gate] as const),
-  );
+  const gatesByProvider = indexGatesByProvider(cronStatus?.gates);
   const mailRunsByMember = new Map<string, MailDiscoveryRunRow[]>();
   for (const row of mailRunsResult.rows) {
     const list = mailRunsByMember.get(row.ledgerPartyId) ?? [];
@@ -267,18 +321,13 @@ export async function readAllProviderGates(
   const tasks: Promise<ProviderGateState | null>[] = [];
 
   for (const member of members) {
-    const shop = externalAccountStub("shop", member.id, accounts);
-    if (shop) {
-      tasks.push(
-        shop
-          .providerGateState({
-            provider: "shop",
-            gateKey: `shop:${member.shortcode}`,
-            label: `Shop · ${member.name}`,
-          })
-          .catch(() => null),
-      );
-    }
+    const shopGate = readShopProviderGate(
+      member.id,
+      member.shortcode,
+      member.name,
+      accounts,
+    );
+    if (shopGate) tasks.push(shopGate);
     const parcel = externalAccountStub("parcel", member.id, accounts);
     if (parcel) {
       tasks.push(
@@ -295,23 +344,17 @@ export async function readAllProviderGates(
     }
     const mailCursor = mailByMember.get(member.id);
     if (mailCursor) {
-      const gateKey = `gmail:${member.shortcode}`;
-      const label = `Gmail · ${member.name}`;
-      const cronEntry =
-        gatesByProvider.get(`gmail:${member.userId ?? member.id}`) ??
-        gatesByProvider.get(gateKey);
-      const memberMailRuns = mailRunsByMember.get(member.id) ?? [];
       tasks.push(
         Promise.resolve(
-          applyMailDiscoveryFailureOverlay(
-            cronGateToProviderGate(cronEntry, {
-              gateKey,
-              provider: "gmail",
-              label,
-              fallbackUpdatedAt: mailCursor.updatedAt.toISOString(),
-            }),
-            memberMailRuns,
-          ),
+          buildGmailProviderGate({
+            partyId: member.id,
+            userId: member.userId,
+            shortcode: member.shortcode,
+            name: member.name,
+            gatesByProvider,
+            recentRuns: mailRunsByMember.get(member.id) ?? [],
+            fallbackUpdatedAt: mailCursor.updatedAt.toISOString(),
+          }),
         ),
       );
     }
@@ -354,53 +397,38 @@ export async function readExternalGateForRun(
   const [party] = await repositoryQueries(db)
     .select({ id: ledgerParty.id, userId: ledgerParty.userId })
     .from(ledgerParty)
-    .where(eq(ledgerParty.shortcode, parsedShortcode.data))
+    .where(
+      and(
+        eq(ledgerParty.shortcode, parsedShortcode.data),
+        notDeleted(ledgerParty),
+      ),
+    )
     .limit(1);
   if (!party) return null;
 
   if (input.purpose === "shop_sync") {
-    const shop = externalAccountStub("shop", party.id);
-    if (!shop) return null;
-    const label = input.actorLedgerPartyName
-      ? `Shop · ${input.actorLedgerPartyName}`
-      : "Shop";
-    const gateKey = `shop:${parsedShortcode.data}`;
-    return shop
-      .providerGateState({ provider: "shop", gateKey, label })
-      .catch(() => null);
+    return (
+      readShopProviderGate(
+        party.id,
+        parsedShortcode.data,
+        input.actorLedgerPartyName,
+      ) ?? null
+    );
   }
   if (input.purpose === "mail_discovery" || input.purpose === "mail_import") {
-    const label = input.actorLedgerPartyName
-      ? `Gmail · ${input.actorLedgerPartyName}`
-      : "Gmail";
-    const gateKey = `gmail:${parsedShortcode.data}`;
     const cronGate = getCronGateStub();
     const [cronStatus, recentRuns] = await Promise.all([
-      cronGate ? cronGate.status().catch(() => null) : Promise.resolve(null),
-      repositoryQueries(db).execute<MailDiscoveryRunRow>(sql`
-        SELECT "ledgerPartyId"::text AS "ledgerPartyId", shortcode, status,
-          "failureCode", "dispatchError",
-          to_char(coalesce("endedAt", "updatedAt") AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS at
-        FROM "Run" run
-        WHERE purpose = ${runPurpose.enum.mail_discovery}
-          AND "ledgerPartyId" = ${party.id}::uuid
-          AND ${notDeleted("run")}
-        ORDER BY "createdAt" DESC, id DESC
-        LIMIT 20`),
+      readCronGateStatus(cronGate).catch(() => null),
+      readRecentMailDiscoveryRuns(repositoryQueries(db), party.id),
     ]);
-    const cronEntry = cronStatus?.gates.find(
-      (g) =>
-        g.provider === `gmail:${party.userId ?? party.id}` ||
-        g.provider === gateKey,
-    );
-    return applyMailDiscoveryFailureOverlay(
-      cronGateToProviderGate(cronEntry, {
-        gateKey,
-        provider: "gmail",
-        label,
-      }),
-      recentRuns.rows,
-    );
+    return buildGmailProviderGate({
+      partyId: party.id,
+      userId: party.userId,
+      shortcode: parsedShortcode.data,
+      name: input.actorLedgerPartyName,
+      gatesByProvider: indexGatesByProvider(cronStatus?.gates),
+      recentRuns: recentRuns.rows,
+    });
   }
   return null;
 }

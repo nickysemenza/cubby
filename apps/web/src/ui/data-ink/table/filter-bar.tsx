@@ -88,7 +88,12 @@ import {
   withMode,
   withSideValues,
 } from "./filter-bar-core";
-import { FilterFacetShelf, FilterToggleShelf } from "./filter-facet-shelf";
+import {
+  clearFilterSideValues,
+  filterFieldLabel as labelOf,
+  FilterFacetShelf,
+  FilterToggleShelf,
+} from "./filter-facet-shelf";
 
 export const FILTER_POPOVER_CLASS =
   "max-h-(--available-height) w-[28rem] max-w-[calc(100vw-1rem)] p-0";
@@ -100,7 +105,6 @@ const INVALID_FILTER_OPTION: NonNullable<FilterBarField["options"]>[number] = {
   meta: true,
 };
 
-/** A declared field is "active" (shows a chip, counts toward Clear) once its filter has a real value. */
 function isFieldActive(filter: Filter | undefined): boolean {
   return filter !== undefined && hasFilterValue(filter);
 }
@@ -113,7 +117,8 @@ function visibleOptions(field: FilterBarField, filter: Filter | undefined) {
     : options;
 }
 
-const labelOf = (field: FilterBarField) => field.label ?? field.key;
+const CHIP_REMOVE_BUTTON_CLASS =
+  "flex h-auto min-w-6 shrink-0 items-center justify-center rounded-none rounded-r-(--radius-inner-chip) border-l border-hairline-soft px-1 text-muted-foreground outline-none hover:bg-fill-1 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:bg-fill-2 pointer-coarse:min-w-9";
 
 /**
  * An active filter's value text; empty while inactive, so a row or chip
@@ -464,15 +469,17 @@ function NumberBound({
         value={text}
         onChange={(event) => onChange(event.target.value)}
       />
-      <p
-        id={hintId}
-        className={cn(
-          "px-1 text-xs",
-          invalid ? "text-destructive" : "text-muted-foreground",
-        )}
-      >
-        {hint}
-      </p>
+      {hint && (
+        <p
+          id={hintId}
+          className={cn(
+            "px-1 text-xs",
+            invalid ? "text-destructive" : "text-muted-foreground",
+          )}
+        >
+          {hint}
+        </p>
+      )}
     </div>
   );
 }
@@ -1079,6 +1086,19 @@ function PanelRow({
         <p className="text-xs">{field.unsupportedReason}</p>
       </div>
     );
+  const typeLabel = filterTypeLabel(field);
+  const labelContent = (
+    <>
+      <span className={cn("min-w-0 truncate", summary && "font-medium")}>
+        {label}
+      </span>
+      {!summary && typeLabel !== "choice" && (
+        <span className="shrink-0 text-xs text-muted-foreground">
+          {typeLabel}
+        </span>
+      )}
+    </>
+  );
   return (
     <div className="flex min-h-6.5 items-center gap-2 rounded-control px-2 hover:bg-muted max-sm:min-h-11">
       <span className="flex size-4.5 shrink-0 items-center justify-center rounded-chip bg-muted text-muted-foreground [&_svg]:size-3">
@@ -1086,14 +1106,7 @@ function PanelRow({
       </span>
       {triState ? (
         <span className="flex min-h-6.5 min-w-0 flex-1 items-center gap-2 text-left text-sm max-sm:min-h-11">
-          <span className={cn("min-w-0 truncate", summary && "font-medium")}>
-            {label}
-          </span>
-          {!summary && filterTypeLabel(field) !== "choice" && (
-            <span className="shrink-0 text-xs text-muted-foreground">
-              {filterTypeLabel(field)}
-            </span>
-          )}
+          {labelContent}
         </span>
       ) : (
         <button
@@ -1103,14 +1116,7 @@ function PanelRow({
           className="flex min-h-6.5 min-w-0 flex-1 items-center gap-2 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:min-h-11"
           onClick={onToggle}
         >
-          <span className={cn("min-w-0 truncate", summary && "font-medium")}>
-            {label}
-          </span>
-          {!summary && filterTypeLabel(field) !== "choice" && (
-            <span className="shrink-0 text-xs text-muted-foreground">
-              {filterTypeLabel(field)}
-            </span>
-          )}
+          {labelContent}
           {summary && (
             <span className="ml-auto flex min-w-0 items-center gap-1 font-medium">
               <FilterMark field={field} filter={filter} />
@@ -1154,7 +1160,13 @@ export function FiltersPanel({
       onChange,
       searchKey,
     });
-  const [openKey, setOpenKey] = useState(initialKey);
+  const [openEditor, setOpenEditor] = useState<{
+    key: string;
+    side: FilterSide;
+  } | null>(() =>
+    initialKey !== null ? { key: initialKey, side: initialSide } : null,
+  );
+  const openKey = openEditor?.key ?? null;
   const findFilterInputRef = useRef<HTMLInputElement | null>(null);
   const backButtonRef = useRef<HTMLButtonElement | null>(null);
   const editorSectionRef = useRef<HTMLElement | null>(null);
@@ -1201,7 +1213,7 @@ export function FiltersPanel({
       key={field.key}
       field={field}
       filter={filtersByField.get(field.key)}
-      side={field.key === initialKey ? initialSide : "is"}
+      side={field.key === openEditor?.key ? openEditor.side : "is"}
       setValues={(values) => setValues(field, values)}
       clear={() => clear(field)}
     />
@@ -1211,7 +1223,7 @@ export function FiltersPanel({
       key={field.key}
       field={field}
       filter={filtersByField.get(field.key)}
-      onToggle={() => setOpenKey(field.key)}
+      onToggle={() => setOpenEditor({ key: field.key, side: "is" })}
     >
       {isTriState(field) && editor(field)}
     </PanelRow>
@@ -1236,7 +1248,7 @@ export function FiltersPanel({
             value={query}
             onChange={(event) => {
               setQuery(event.target.value);
-              setOpenKey(null);
+              setOpenEditor(null);
             }}
             placeholder="Find a filter"
             aria-label="Find a filter"
@@ -1268,7 +1280,7 @@ export function FiltersPanel({
               ref={backButtonRef}
               type="button"
               className="mb-2 inline-flex min-h-6 items-center gap-1 rounded-control px-1.5 text-xs text-muted-foreground outline-none hover:bg-fill-1 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring max-sm:min-h-11"
-              onClick={() => setOpenKey(null)}
+              onClick={() => setOpenEditor(null)}
             >
               <BackIcon aria-hidden className="size-3" />
               All filters
@@ -1394,9 +1406,8 @@ function FilterChip({
       ));
   const name = summary ? `${label}: ${summary}` : label;
   const clearSide = () => {
-    const rest = withSideValues(filter?.values ?? [], side, []);
-    if (field.type === "multiselect" && activeSides(rest).length)
-      setValues(rest);
+    const rest = clearFilterSideValues(filter, side);
+    if (field.type === "multiselect" && rest !== null) setValues(rest);
     else clear();
   };
   return (
@@ -1481,7 +1492,7 @@ function FilterChip({
         type="button"
         mobileSize="compact"
         aria-label={`Clear ${label} filter`}
-        className="flex h-auto min-w-6 shrink-0 items-center justify-center rounded-none rounded-r-(--radius-inner-chip) border-l border-hairline-soft px-1 text-muted-foreground outline-none hover:bg-fill-1 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:bg-fill-2 pointer-coarse:min-w-9"
+        className={CHIP_REMOVE_BUTTON_CLASS}
         onClick={clearSide}
       />
     </span>
@@ -1716,7 +1727,7 @@ function OmnibarScopeToken({
           type="button"
           mobileSize="compact"
           aria-label={`Clear ${scopeLabel} filter`}
-          className="flex h-auto min-w-6 shrink-0 items-center justify-center rounded-none rounded-r-(--radius-inner-chip) border-l border-hairline-soft px-1 text-muted-foreground outline-none hover:bg-fill-1 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:bg-fill-2 pointer-coarse:min-w-9"
+          className={CHIP_REMOVE_BUTTON_CLASS}
           onClick={onClear}
         />
       ) : null}
@@ -1937,6 +1948,11 @@ export function FilterBar({
   const [panel, setPanel] = useState<{ key?: string; revision: number } | null>(
     null,
   );
+  const panelRevisionRef = useRef(0);
+  const nextPanelRevision = () => {
+    panelRevisionRef.current += 1;
+    return panelRevisionRef.current;
+  };
   const [armedChipKey, setArmedChipKey] = useState<string | null>(null);
   const [localShelfPinned, setLocalShelfPinned] = useState(false);
 
@@ -1951,10 +1967,10 @@ export function FilterBar({
 
   useEffect(() => {
     if (editRequest)
-      setPanel((previous) => ({
+      setPanel({
         key: editRequest.key,
-        revision: (previous?.revision ?? 0) + 1,
-      }));
+        revision: nextPanelRevision(),
+      });
   }, [editRequest]);
 
   const {
@@ -2055,9 +2071,8 @@ export function FilterBar({
 
   const clearIncludedSide = useCallback(
     (field: FilterBarField) => {
-      const filter = filtersByField.get(field.key);
-      const rest = withSideValues(filter?.values ?? [], "is", []);
-      if (activeSides(rest).length > 0) setValues(field, rest);
+      const rest = clearFilterSideValues(filtersByField.get(field.key), "is");
+      if (rest !== null) setValues(field, rest);
       else clear(field);
     },
     [clear, filtersByField, setValues],
@@ -2086,8 +2101,8 @@ export function FilterBar({
         entries.push({
           key: `${field.key}:${side}`,
           clear: () => {
-            const rest = withSideValues(filter?.values ?? [], side, []);
-            if (field.type === "multiselect" && activeSides(rest).length)
+            const rest = clearFilterSideValues(filter, side);
+            if (field.type === "multiselect" && rest !== null)
               setValues(field, rest);
             else clear(field);
           },
@@ -2163,9 +2178,7 @@ export function FilterBar({
         return false;
       if (event.key === "f" && !event.shiftKey && panelFields.length > 0) {
         setPanel((previous) =>
-          previous
-            ? null
-            : { revision: (previous ?? { revision: 0 }).revision + 1 },
+          previous ? null : { revision: nextPanelRevision() },
         );
         return true;
       }
@@ -2195,7 +2208,9 @@ export function FilterBar({
     panelFields.length > 0 ? (
       <Popover
         open={panel !== null}
-        onOpenChange={(open) => setPanel(open ? { revision: 0 } : null)}
+        onOpenChange={(open) =>
+          setPanel(open ? { revision: nextPanelRevision() } : null)
+        }
       >
         <PopoverTrigger
           render={

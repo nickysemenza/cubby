@@ -20,7 +20,7 @@ import {
   MEAL_RESTAURANT_MATCH_RADIUS_METERS,
   type restaurantPlaceInput,
 } from "@cubby/schemas/values/meal-restaurant";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, notInArray, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 import { z } from "zod";
 
@@ -177,13 +177,7 @@ export async function assertValidPlaceParent(
 
   // Also check maximum descendant depth under nodeId so total depth stays bounded.
   if (nodeId !== null) {
-    const childrenByParent = new Map<PlaceId, PlaceId[]>();
-    for (const node of graph.values()) {
-      if (!node.parentPlaceId) continue;
-      const list = childrenByParent.get(node.parentPlaceId) ?? [];
-      list.push(node.id);
-      childrenByParent.set(node.parentPlaceId, list);
-    }
+    const childrenByParent = buildChildrenByParent(graph);
     const maxSubtreeDepth = (id: PlaceId, seen: Set<PlaceId>): number => {
       if (seen.has(id)) return 0;
       seen.add(id);
@@ -270,12 +264,9 @@ export function resolvePlaceInheritanceFromGraph(
   };
 }
 
-/** Return `[rootPlaceId, ...allLiveDescendantPlaceIds]` for ancestor roll-ups. */
-export async function loadPlaceSubtreeIds(
-  db: Database | DrizzleTransaction,
-  rootPlaceId: PlaceId,
-): Promise<PlaceId[]> {
-  const graph = await loadLivePlaceGraph(db);
+function buildChildrenByParent(
+  graph: Map<PlaceId, { id: PlaceId; parentPlaceId: PlaceId | null }>,
+): Map<PlaceId, PlaceId[]> {
   const childrenByParent = new Map<PlaceId, PlaceId[]>();
   for (const node of graph.values()) {
     if (!node.parentPlaceId) continue;
@@ -283,6 +274,16 @@ export async function loadPlaceSubtreeIds(
     list.push(node.id);
     childrenByParent.set(node.parentPlaceId, list);
   }
+  return childrenByParent;
+}
+
+/** Return `[rootPlaceId, ...allLiveDescendantPlaceIds]` for ancestor roll-ups. */
+export async function loadPlaceSubtreeIds(
+  db: Database | DrizzleTransaction,
+  rootPlaceId: PlaceId,
+): Promise<PlaceId[]> {
+  const graph = await loadLivePlaceGraph(db);
+  const childrenByParent = buildChildrenByParent(graph);
   const out: PlaceId[] = [];
   const seen = new Set<PlaceId>();
   const stack: PlaceId[] = [rootPlaceId];
@@ -649,24 +650,30 @@ export const placeMergeEdgeHandlers = (context: PlaceMergeEdgeContext) => {
   return {
     repointChildPlaces: async () => {
       if (loserIds.length === 0) return;
-      // Reparent children of absorbed places to keepId (never making keepId its own parent).
+      // Reparent live non-loser children of absorbed places to keepId
+      // (`mergePlaces` already forbids merging an ancestor into a descendant),
+      // detaching soon-to-be-deleted losers first so depth validation does not
+      // count them in any descendant chain.
       const children = await tx
         .select({ id: place.id })
         .from(place)
-        .where(and(inArray(place.parentPlaceId, loserIds), notDeleted(place)));
+        .where(
+          and(
+            inArray(place.parentPlaceId, loserIds),
+            notInArray(place.id, loserIds),
+            notDeleted(place),
+          ),
+        );
+      await tx
+        .update(place)
+        .set({ parentPlaceId: null, updatedAt: now })
+        .where(and(inArray(place.id, loserIds), notDeleted(place)));
       for (const child of children) {
-        if (child.id === keepId) {
-          await tx
-            .update(place)
-            .set({ parentPlaceId: null, updatedAt: now })
-            .where(eq(place.id, child.id));
-        } else {
-          await assertValidPlaceParent(tx, child.id, keepId);
-          await tx
-            .update(place)
-            .set({ parentPlaceId: keepId, updatedAt: now })
-            .where(eq(place.id, child.id));
-        }
+        await assertValidPlaceParent(tx, child.id, keepId);
+        await tx
+          .update(place)
+          .set({ parentPlaceId: keepId, updatedAt: now })
+          .where(eq(place.id, child.id));
       }
     },
     repointOutings: async () => {
@@ -775,10 +782,17 @@ export async function mergePlaces(
       );
     }
     const loserRows = rows.filter((r) => r.id !== keepId);
-    const mergedAliases = uniq([
+    const seenAliases = new Set<string>([keepRow.name.toLowerCase()]);
+    const mergedAliases: string[] = [];
+    for (const candidate of [
       ...keepRow.aliases,
       ...loserRows.flatMap((r) => [r.name, ...r.aliases]),
-    ]).filter((a) => a.toLowerCase() !== keepRow.name.toLowerCase());
+    ]) {
+      const key = candidate.toLowerCase();
+      if (seenAliases.has(key)) continue;
+      seenAliases.add(key);
+      mergedAliases.push(candidate);
+    }
 
     await tx
       .update(place)

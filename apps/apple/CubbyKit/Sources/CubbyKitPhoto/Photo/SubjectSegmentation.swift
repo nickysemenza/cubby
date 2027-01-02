@@ -137,7 +137,7 @@ enum SubjectSegmentation {
         let sharpItem = try await perform(on: input, seededFrom: seeds.item) {
             seeds.item.values[$0] > 0.8 && seeds.surroundings.values[$0] < 0.25
         }
-        let sharpSurroundings = try await perform(on: input, seededFrom: seeds.item) {
+        let sharpSurroundings = try await perform(on: input, seededFrom: seeds.surroundings) {
             seeds.surroundings.values[$0] > 0.9 && seeds.item.values[$0] < 0.1
         }
         return Masks(

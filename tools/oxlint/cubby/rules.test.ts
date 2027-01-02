@@ -592,7 +592,7 @@ test("require-chart-card recognizes shared wrapper imports only", () => {
   }
 });
 
-test("no-repeated-matrix-currency catches referenced local renderCell functions", () => {
+test("no-repeated-matrix-currency catches referenced local renderCell functions in JSX and object properties", () => {
   const root = join(repoRoot, "apps/web/src/domains/product/ui");
   const directory = mkdtempSync(join(root, ".lint-fixture-"));
   const fixture = join(directory, "fixture.tsx");
@@ -601,15 +601,42 @@ test("no-repeated-matrix-currency catches referenced local renderCell functions"
     [
       'import { formatCurrency } from "~/lib/number-format";',
       "const renderCell = (v: number) => formatCurrency(v);",
+      "const objCell = (v: number) => formatCurrency(v);",
       "const Matrix = (_p: { getCell: (v: number) => string }) => null;",
+      "export const col = { renderCell: objCell };",
       "export const Example = () => <Matrix getCell={renderCell} />;",
     ].join("\n"),
   );
   try {
     const hits = runOxlint(fixture)
       .filter(({ code }) => code === "cubby(no-repeated-matrix-currency)")
-      .map(({ labels }) => labels[0]?.span.line ?? 0);
-    assert.deepEqual(hits, [2]);
+      .map(({ labels }) => labels[0]?.span.line ?? 0)
+      .sort((a, b) => a - b);
+    assert.deepEqual(hits, [2, 3]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("sql-parameter-shape catches CallExpression interpolations inside IN (sql.join(...))", () => {
+  const root = join(repoRoot, "apps/web/src/server");
+  const directory = mkdtempSync(join(root, ".lint-fixture-"));
+  const fixture = join(directory, "fixture.ts");
+  writeFileSync(
+    fixture,
+    [
+      'import { sql } from "drizzle-orm";',
+      "export const bad = (ids: string[]) => sql`id IN (${sql.join(ids.map((id) => sql`${String(id)}`), sql`, `)})`;",
+      "export const badParam = (ids: string[]) => sql`id IN (${sql.join(ids.map((id) => sql`${sql.param(id)}`), sql`, `)})`;",
+      "export const okRaw = (cols: string[]) => sql`id IN (${sql.join(cols.map((c) => sql.raw(c)), sql`, `)})`;",
+    ].join("\n"),
+  );
+  try {
+    const hits = runOxlint(fixture)
+      .filter(({ code }) => code === "cubby(sql-parameter-shape)")
+      .map(({ labels }) => labels[0]?.span.line ?? 0)
+      .sort((a, b) => a - b);
+    assert.deepEqual(hits, [2, 3]);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

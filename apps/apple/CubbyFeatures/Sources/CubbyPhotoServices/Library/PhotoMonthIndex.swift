@@ -1,8 +1,8 @@
 import Foundation
 
 /// A minimal PHAsset shape so `PhotoMonthIndex` can be exercised with a fake in tests — PHAsset
-/// cannot be constructed outside PhotoKit. `PHAsset`'s own conformance lives beside
-/// `PhotoLibraryStore` (`PhotoLibraryStore.swift`), the only production caller.
+/// cannot be constructed outside PhotoKit. Production wrappers conform alongside
+/// `PhotoLibraryStore` and `PhotoThumbnailCache`.
 protocol PhotoMonthAsset {
     var localIdentifier: String { get }
     var creationDate: Date? { get }
@@ -32,13 +32,7 @@ struct PhotoMonthIndex<Asset: PhotoMonthAsset> {
     private(set) var months: [(id: Date, assets: [Asset])] = []
     private var calendar: Calendar
 
-    init(
-        calendar: Calendar = {
-            var calendar = Calendar(identifier: .gregorian)
-            calendar.timeZone = .current
-            return calendar
-        }()
-    ) {
+    init(calendar: Calendar = PhotoMealPlanner.calendar(in: .current)) {
         self.calendar = calendar
     }
 

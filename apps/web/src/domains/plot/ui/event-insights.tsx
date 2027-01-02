@@ -297,8 +297,6 @@ export function EventBands({
   );
 }
 
-// ── EventWellness ────────────────────────────────────────────────────────────
-
 function StatCell({
   label,
   value,
@@ -959,11 +957,6 @@ function FestivalActivityView({
   );
 }
 
-/**
- * Cross-domain wellness analyses ("Sleep after concerts" and "Festival
- * activity") backed by one authorized `plot.query` day request and the
- * member-scoped `PlotEventsOutput` provided by the parent.
- */
 function combineWellnessQueries(
   queries: readonly {
     data: PlotQueryOutput | undefined;
@@ -997,6 +990,11 @@ function collectDailyMetric(
   return result;
 }
 
+/**
+ * Cross-domain wellness analyses ("Sleep after concerts" and "Festival
+ * activity") backed by chunked authorized `plot.query` day requests and the
+ * member-scoped `PlotEventsOutput` provided by the parent.
+ */
 export function EventWellness({
   highlightedRowKeys,
   data,

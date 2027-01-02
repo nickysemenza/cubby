@@ -7,22 +7,24 @@ import {
   expenseLineBasisSchema,
   expenseLineKindSchema,
 } from "@cubby/schemas/expense-line-kind";
-import { fieldResolutionSchema } from "@cubby/schemas/field-resolution";
-import type { FieldResolutions } from "@cubby/schemas/field-resolution";
-import { fieldResolutionsSchema } from "@cubby/schemas/field-resolution";
-import { financialTransactionKind } from "@cubby/schemas/financial-transaction-fields";
-import { financialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
+import {
+  fieldResolutionSchema,
+  fieldResolutionsSchema,
+  type FieldResolutions,
+} from "@cubby/schemas/field-resolution";
+import {
+  financialTransactionKind,
+  financialTransactionStatus,
+} from "@cubby/schemas/financial-transaction-fields";
 import { mailEvent } from "@cubby/schemas/mailbox-research";
 import { primaryPurchaseDocumentKinds } from "@cubby/schemas/purchase";
-import { financialTransactionCoverage } from "@cubby/schemas/purchase-evidence-policy";
 import {
+  financialTransactionCoverage,
   itemizationExpectation,
   productExpectation,
   purchaseEvidenceCoverage,
-} from "@cubby/schemas/purchase-evidence-policy";
-import type {
-  FinancialTransactionCoverage,
-  PurchaseEvidenceCoverage,
+  type FinancialTransactionCoverage,
+  type PurchaseEvidenceCoverage,
 } from "@cubby/schemas/purchase-evidence-policy";
 import type { ImportExtractionOutcome } from "@cubby/schemas/purchase-import";
 import { vendorOrderEvidence } from "@cubby/schemas/vendor-import-fields";

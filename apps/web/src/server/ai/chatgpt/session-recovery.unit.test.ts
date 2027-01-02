@@ -1,33 +1,17 @@
 import { QUALITY_MODEL } from "@cubby/schemas/values/ai/models";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { ChatGptSession } from "./session";
 import {
-  ChatGptSession,
-  type ChatGptConnection,
-  type CredentialStore,
-  type StoredPlanValue,
-} from "./session";
+  memoryCredentialStore,
+  syntheticChatGptCredential as credential,
+} from "./session.fixtures";
 
-const credential = (): ChatGptConnection => ({
-  connected: true,
-  clientId: "oaiapp_example",
-  subject: "example-subject",
-  email: "user@example.com",
-  accessToken: "example-access",
-  refreshToken: "example-refresh",
-  expiresAt: 0,
-});
 function harness(upstream: typeof fetch, initial = credential()) {
-  const records = new Map<string, StoredPlanValue>([
+  const { records, store } = memoryCredentialStore([
     ["connection", initial],
     ["hostId", "urn:uuid:example"],
   ]);
-  const store: CredentialStore = {
-    get: async (key) => records.get(key),
-    put: async (key, value) => {
-      records.set(key, value);
-    },
-  };
   return { records, session: new ChatGptSession(store, upstream), store };
 }
 afterEach(() => vi.useRealTimers());

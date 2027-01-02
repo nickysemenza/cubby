@@ -42,7 +42,7 @@ export const valueSchemaForField = (
     field.collection && field.validation.create
       ? field.validation.create
       : (field.validation.update ?? field.validation.create);
-  if (input === null || input === undefined)
+  if (input === null)
     throw new Error(
       `${where}: a structured renderer needs a create or update input schema.`,
     );

@@ -890,10 +890,7 @@ async function knownAmazonShipmentIds(
       await getDb(db).execute(
         sql`SELECT sp."shipmentId"::text AS "shipmentId", sp."packageKey", sp."sourceKey", c.source, c."originalContent", c."extractedEvidence"
         FROM "ShipmentSourcePackage" sp
-        LEFT JOIN LATERAL (
-          SELECT c.source, c."originalContent", c."extractedEvidence" FROM "ShipmentSourceCapture" c
-          WHERE c."sourceKey" = sp."sourceKey" ORDER BY c."createdAt" DESC LIMIT 1
-        ) c ON true
+        LEFT JOIN "ShipmentSourceCapture" c ON c."sourceKey" = sp."sourceKey"
         WHERE sp."shipmentId" = ANY(${uuidArrayParam(shipmentIds)})`,
         "objects",
       ),

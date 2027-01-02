@@ -1675,14 +1675,10 @@ describe("Shipment retained evidence", () => {
         : scenario === "wrapper failure"
           ? ["url4400.sendcutsend.com"]
           : [];
-    expect(failedCalls).toEqual(
-      expect.arrayContaining(
-        expectedFailedSubstrings.map((part) => expect.stringContaining(part)),
-      ),
-    );
-    expect(failedCalls.length).toBeGreaterThanOrEqual(
-      expectedFailedSubstrings.length,
-    );
+    expect(failedCalls).toHaveLength(expectedFailedSubstrings.length);
+    for (const part of expectedFailedSubstrings) {
+      expect(failedCalls.some((call) => call.includes(part))).toBe(true);
+    }
     expect((await read()).structuredSignals?.trackingLinksChecked).not.toBe(
       true,
     );

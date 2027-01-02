@@ -290,16 +290,14 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
       ledgerPartyId: null,
       extraction: { status: "ready", candidate } as const,
     };
-    await db.insert(sourceOrderObservation).values({
-      ...observation,
-      checksum: "c".repeat(64),
-      contentFingerprint: "c".repeat(64),
-      productBindings: [],
-      factKeys: [
-        `row:SourceOrderObservation:${observationId}`,
-        ...orderObservationFactKeys(observation),
-      ],
-    });
+    await db.insert(sourceOrderObservation).values(
+      withObservationFactKeys({
+        ...observation,
+        checksum: "c".repeat(64),
+        contentFingerprint: "c".repeat(64),
+        productBindings: [],
+      }),
+    );
 
     const readGraph = async () => {
       return {
@@ -487,16 +485,14 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
         candidate,
       } as const,
     };
-    await db.insert(sourceOrderObservation).values({
-      ...observation,
-      checksum: "d".repeat(64),
-      contentFingerprint: "d".repeat(64),
-      productBindings: [],
-      factKeys: [
-        `row:SourceOrderObservation:${observationId}`,
-        ...orderObservationFactKeys(observation),
-      ],
-    });
+    await db.insert(sourceOrderObservation).values(
+      withObservationFactKeys({
+        ...observation,
+        checksum: "d".repeat(64),
+        contentFingerprint: "d".repeat(64),
+        productBindings: [],
+      }),
+    );
 
     const outcome = await reconcilePurchaseOrder(
       ctx.db,
@@ -685,16 +681,14 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
         } satisfies ExtractedOrderCandidate,
       },
     };
-    await db.insert(sourceOrderObservation).values({
-      ...estimateObs,
-      checksum: "1".repeat(64),
-      contentFingerprint: "1".repeat(64),
-      productBindings: [],
-      factKeys: [
-        `row:SourceOrderObservation:${estimateObsId}`,
-        ...orderObservationFactKeys(estimateObs),
-      ],
-    });
+    await db.insert(sourceOrderObservation).values(
+      withObservationFactKeys({
+        ...estimateObs,
+        checksum: "1".repeat(64),
+        contentFingerprint: "1".repeat(64),
+        productBindings: [],
+      }),
+    );
 
     // Before the final receipt reconciles: detector flags the grouped candidate, and attribution report explains the missing funder.
     const [beforeGroup] = await findUnsettledOrdersWithBankDuplicatesDetailed(
@@ -781,16 +775,14 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
         } satisfies ExtractedOrderCandidate,
       },
     };
-    await db.insert(sourceOrderObservation).values({
-      ...finalObs,
-      checksum: "2".repeat(64),
-      contentFingerprint: "2".repeat(64),
-      productBindings: [],
-      factKeys: [
-        `row:SourceOrderObservation:${finalObsId}`,
-        ...orderObservationFactKeys(finalObs),
-      ],
-    });
+    await db.insert(sourceOrderObservation).values(
+      withObservationFactKeys({
+        ...finalObs,
+        checksum: "2".repeat(64),
+        contentFingerprint: "2".repeat(64),
+        productBindings: [],
+      }),
+    );
 
     const outcome = await reconcilePurchaseOrder(
       ctx.db,
@@ -1069,26 +1061,18 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
         },
       };
       await db.insert(sourceOrderObservation).values([
-        {
+        withObservationFactKeys({
           ...estimateObs,
           checksum: "3".repeat(64),
           contentFingerprint: "3".repeat(64),
           productBindings: [],
-          factKeys: [
-            `row:SourceOrderObservation:${estimateObsId}`,
-            ...orderObservationFactKeys(estimateObs),
-          ],
-        },
-        {
+        }),
+        withObservationFactKeys({
           ...finalObs,
           checksum: "4".repeat(64),
           contentFingerprint: "4".repeat(64),
           productBindings: [],
-          factKeys: [
-            `row:SourceOrderObservation:${finalObsId}`,
-            ...orderObservationFactKeys(finalObs),
-          ],
-        },
+        }),
       ]);
 
       const outcome = await reconcilePurchaseOrder(
@@ -3499,16 +3483,14 @@ describe("multi-charge settlement set convergence", () => {
       };
       const [row] = await db
         .insert(sourceOrderObservation)
-        .values({
-          ...base,
-          checksum,
-          contentFingerprint: checksum,
-          productBindings: [],
-          factKeys: [
-            `row:SourceOrderObservation:${id}`,
-            ...orderObservationFactKeys(base),
-          ],
-        })
+        .values(
+          withObservationFactKeys({
+            ...base,
+            checksum,
+            contentFingerprint: checksum,
+            productBindings: [],
+          }),
+        )
         .returning();
       return row!;
     };
@@ -6940,16 +6922,14 @@ describe("multi-charge settlement set convergence", () => {
         },
       },
     };
-    await h.db.insert(sourceOrderObservation).values({
-      ...obsBase,
-      checksum,
-      contentFingerprint: checksum,
-      productBindings: [],
-      factKeys: [
-        `row:SourceOrderObservation:${obsId}`,
-        ...orderObservationFactKeys(obsBase),
-      ],
-    });
+    await h.db.insert(sourceOrderObservation).values(
+      withObservationFactKeys({
+        ...obsBase,
+        checksum,
+        contentFingerprint: checksum,
+        productBindings: [],
+      }),
+    );
 
     const auditCountBefore = (
       await h.db

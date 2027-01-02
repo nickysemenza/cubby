@@ -38,17 +38,13 @@ export interface RecipeFlowReadPorts {
   readonly listCandidates: (
     db: Database,
     recipeId: RecipeId,
+    loadRecipe?: () => Promise<RecipeOut | null>,
   ) => Promise<FlowCandidate[]>;
 }
 
 export const productionRecipeFlowReadPorts: RecipeFlowReadPorts = {
   getRecipe: readRecipeById,
-  listCandidates: async (db, recipeId) => {
-    const recipe = await readRecipeById(db, recipeId);
-    const warningsFor = (plan: RecipeFlowArtifact["plan"]) => {
-      const validation = recipe ? validateRecipeFlowPlan(recipe, plan) : null;
-      return validation?.ok ? validation.warnings : [];
-    };
+  listCandidates: async (db, recipeId, loadRecipe) => {
     const recordKey = `recipe:${recipeId}`;
     const selected = await repositoryQueries(db).execute<{
       output: unknown;
@@ -62,7 +58,13 @@ export const productionRecipeFlowReadPorts: RecipeFlowReadPorts = {
       WHERE a.feature=${RECIPE_FLOW_IDENTITY.feature} AND a."promptVersion"=${RECIPE_FLOW_IDENTITY.promptVersion}
         AND a."recordKey"=${recordKey}
       ORDER BY a."createdAt" DESC LIMIT 50`);
-    return selected.rows.flatMap((raw) => {
+    let cachedRecipe: Promise<RecipeOut | null> | undefined;
+    const resolveRecipe = () => {
+      cachedRecipe ??= loadRecipe ? loadRecipe() : readRecipeById(db, recipeId);
+      return cachedRecipe;
+    };
+    const results: FlowCandidate[] = [];
+    for (const raw of selected.rows) {
       const row = z
         .object({
           output: z.object({ value: z.unknown() }),
@@ -75,24 +77,28 @@ export const productionRecipeFlowReadPorts: RecipeFlowReadPorts = {
           }),
         })
         .safeParse(raw);
-      if (!row.success) return [];
+      if (!row.success) continue;
       const retained = recipeFlowArtifactSchema.safeParse(
         row.data.output.value,
       );
-      if (retained.success)
-        return [
-          {
-            inputFingerprint: row.data.revision.contentFingerprint,
-            model: row.data.model,
-            promptVersion: row.data.promptVersion,
-            result: retained.data,
-            updatedAt: row.data.createdAt,
-          },
-        ];
+      if (retained.success) {
+        results.push({
+          inputFingerprint: row.data.revision.contentFingerprint,
+          model: row.data.model,
+          promptVersion: row.data.promptVersion,
+          result: retained.data,
+          updatedAt: row.data.createdAt,
+        });
+        continue;
+      }
       const candidate = recipeFlowAiPlanSchema.safeParse(row.data.output.value);
-      if (!candidate.success) return [];
+      if (!candidate.success) continue;
       const plan = safeNormalizeRecipeFlowAiPlan(candidate.data);
-      if (!plan.success) return [];
+      if (!plan.success) continue;
+      const recipe = await resolveRecipe();
+      const validation = recipe
+        ? validateRecipeFlowPlan(recipe, plan.data)
+        : null;
       const artifact = recipeFlowArtifactSchema.parse({
         plan: plan.data,
         guidance: row.data.revision.guidance,
@@ -100,18 +106,17 @@ export const productionRecipeFlowReadPorts: RecipeFlowReadPorts = {
         model: row.data.model,
         promptVersion: row.data.promptVersion,
         generatedAt: row.data.createdAt,
-        warnings: recipe ? warningsFor(plan.data) : [],
+        warnings: validation?.ok ? validation.warnings : [],
       });
-      return [
-        {
-          inputFingerprint: artifact.contentFingerprint,
-          model: artifact.model,
-          promptVersion: artifact.promptVersion,
-          result: artifact,
-          updatedAt: row.data.createdAt,
-        },
-      ];
-    });
+      results.push({
+        inputFingerprint: artifact.contentFingerprint,
+        model: artifact.model,
+        promptVersion: artifact.promptVersion,
+        result: artifact,
+        updatedAt: row.data.createdAt,
+      });
+    }
+    return results;
   },
 };
 
@@ -181,8 +186,9 @@ export async function listConsistentFlowCandidates(
   db: Database,
   recipeId: RecipeId,
   ports: RecipeFlowReadPorts,
+  loadRecipe?: () => Promise<RecipeOut | null>,
 ): Promise<FlowCandidate[]> {
-  return (await ports.listCandidates(db, recipeId)).filter(
+  return (await ports.listCandidates(db, recipeId, loadRecipe)).filter(
     (candidate) =>
       candidate.result.model === candidate.model &&
       candidate.result.promptVersion === candidate.promptVersion,
@@ -204,9 +210,13 @@ export async function getRecipeFlowState(
   recipeId: RecipeId,
   ports: RecipeFlowReadPorts = productionRecipeFlowReadPorts,
 ): Promise<RecipeFlowState> {
+  const recipePromise = ports.getRecipe(db, recipeId);
   const [recipe, candidates] = await Promise.all([
-    recipeFlowOrThrow(db, recipeId, ports),
-    listConsistentFlowCandidates(db, recipeId, ports),
+    recipePromise.then((found) => {
+      if (!found) throw createAppError("RECIPE_NOT_FOUND", "Recipe not found");
+      return found;
+    }),
+    listConsistentFlowCandidates(db, recipeId, ports, () => recipePromise),
   ]);
   const latest = candidates[0];
   const guidance = latest?.result.guidance ?? null;

@@ -3,8 +3,8 @@ import SwiftUI
 
 /// Orchard button roles. Primary is the Orchard green call to action with `onAccent` ink; secondary
 /// is a sheet-filled outline; quiet is a well-filled inline action. iOS draws a native capsule
-/// inside the 44pt touch target; Mac draws web's desktop control, a 6pt rounded rectangle at least
-/// `CubbyTokens.controlHeight` (30pt) tall.
+/// inside the 44pt touch target; Mac draws web's desktop control, an 8pt rounded rectangle at least
+/// `CubbyTokens.controlHeight` (28pt) tall.
 package struct CubbyButtonStyle: ButtonStyle {
     package enum Role { case primary, secondary, quiet, destructive }
 

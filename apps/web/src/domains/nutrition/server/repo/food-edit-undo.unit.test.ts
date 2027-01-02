@@ -1,8 +1,17 @@
-import { testEntityId } from "@cubby/schemas/testing";
+import type { ActorContext } from "@cubby/schemas/context";
+import { testEntityId, testUserId } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
+import type { DrizzleTransaction } from "~/server/db";
+import { writeReceipt, writeReceiptEntry } from "~/server/db/schema";
+
+import { recordProductFoodEditReceipt } from "./food-edit-undo-record";
 import {
   findStrandedPreparationDecisionLines,
+  FOOD_EDIT_UNDO_SECTION,
+  FOOD_EDIT_UNDO_TABLE,
+  FOOD_EDIT_UNDO_VERSION,
+  foodEditUndoReceiptMetaSchema,
   formatIngredientEditSummary,
   formatProductEditSummary,
   formatRecipeEditSummary,
@@ -219,5 +228,103 @@ describe("food edit undo summaries and decision checks", () => {
         subBefore,
       ),
     ).toEqual([]);
+  });
+});
+
+describe("food edit undo receipt recording characterization", () => {
+  it("records product food edit receipts with parseable metadata in after and snapshot in before", async () => {
+    const inserted: Array<{ table: unknown; values: Record<string, unknown> }> =
+      [];
+    const tx = {
+      rollback() {
+        throw new Error("rollback");
+      },
+      insert: (table: unknown) => ({
+        values: async (values: Record<string, unknown>) => {
+          inserted.push({ table, values });
+        },
+      }),
+    } as unknown as DrizzleTransaction;
+    const actor: ActorContext = {
+      channel: "web",
+      userId: testUserId("synthetic-1"),
+      deviceInstallId: null,
+      oauthClientId: null,
+      deviceId: null,
+      runId: null,
+    };
+    const productId = testEntityId("product", "synthetic-oats");
+
+    const receiptId = await recordProductFoodEditReceipt(tx, actor, {
+      productId,
+      beforeRow: {
+        labelNutrition: {
+          servingGrams: 100,
+          nutrients: { kcal: 380 },
+          source: null,
+        },
+        fdc_id: 1111,
+        ingredientId: null,
+      },
+      afterRow: {
+        labelNutrition: {
+          servingGrams: 100,
+          nutrients: { kcal: 370 },
+          source: null,
+        },
+        fdc_id: 1111,
+        ingredientId: null,
+      },
+      auditLogId: "00000000-0000-4000-8000-000000000888",
+    });
+
+    expect(receiptId).toBeTruthy();
+    expect(inserted).toHaveLength(2);
+    expect(inserted[0]!.table).toBe(writeReceipt);
+    expect(inserted[0]!.values).toMatchObject({
+      id: receiptId,
+      recorderVersion: FOOD_EDIT_UNDO_VERSION,
+      section: FOOD_EDIT_UNDO_SECTION,
+      entityKind: "product",
+      survivorId: productId,
+      entryCount: 1,
+    });
+
+    expect(inserted[1]!.table).toBe(writeReceiptEntry);
+    expect(inserted[1]!.values).toMatchObject({
+      receiptId,
+      tableName: FOOD_EDIT_UNDO_TABLE,
+      op: "UPDATE",
+    });
+
+    const before = inserted[1]!.values.before as Record<string, unknown>;
+    const after = inserted[1]!.values.after as Record<string, unknown>;
+
+    const parsedMeta = foodEditUndoReceiptMetaSchema.safeParse(after);
+    expect(parsedMeta.success).toBe(true);
+    expect(parsedMeta.data).toEqual({
+      version: FOOD_EDIT_UNDO_VERSION,
+      entityKind: "product",
+      entityId: productId,
+      changedFields: ["labelNutrition"],
+      summary: "Nutrition label (380 → 370 kcal / 100 g)",
+      auditLogId: "00000000-0000-4000-8000-000000000888",
+    });
+    expect(before).toEqual({
+      snapshot: {
+        labelNutrition: {
+          servingGrams: 100,
+          nutrients: { kcal: 380 },
+          source: null,
+        },
+      },
+    });
+    expect(after.snapshot).toEqual({
+      labelNutrition: {
+        servingGrams: 100,
+        nutrients: { kcal: 370 },
+        source: null,
+      },
+    });
   });
 });

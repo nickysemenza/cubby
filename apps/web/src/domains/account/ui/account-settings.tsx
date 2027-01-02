@@ -60,26 +60,30 @@ export function useAccountSettingsGroups(section: "account" | "access") {
     ...authApiKeysQuery,
     enabled: section === "access",
   });
-  const groups = [
-    {
-      id: "detail-group-identity",
-      title: "Your account",
-      sections: [
-        {
-          id: "profile",
-          title: "Profile",
-          icon: PersonIcon,
-          content: <ProfileSettings />,
-        },
-        {
-          id: "sign-in",
-          title: "Sign-in",
-          icon: SecurityIcon,
-          description: "How you prove it's you.",
-          content: <SignInSettings />,
-        },
-      ],
-    },
+  if (section === "account") {
+    return [
+      {
+        id: "detail-group-identity",
+        title: "Your account",
+        sections: [
+          {
+            id: "profile",
+            title: "Profile",
+            icon: PersonIcon,
+            content: <ProfileSettings />,
+          },
+          {
+            id: "sign-in",
+            title: "Sign-in",
+            icon: SecurityIcon,
+            description: "How you prove it's you.",
+            content: <SignInSettings />,
+          },
+        ],
+      },
+    ];
+  }
+  return [
     {
       id: "detail-group-access",
       title: "Access",
@@ -126,7 +130,6 @@ export function useAccountSettingsGroups(section: "account" | "access") {
       ],
     },
   ];
-  return section === "account" ? [groups[0]!] : [groups[1]!];
 }
 
 export function ProfileSettings({
@@ -140,12 +143,88 @@ export function ProfileSettings({
   return <SelfProfileSettings />;
 }
 
+function ProfileForm({
+  ledgerPartyId,
+  userId,
+  email,
+  initialName,
+  image,
+  nameId,
+  emailId,
+  emailDescription,
+  autoComplete,
+  gap,
+  draft,
+  onDraftChange,
+  isPending,
+  onSave,
+}: {
+  ledgerPartyId?: string;
+  userId: string;
+  email: string;
+  initialName: string;
+  image?: string | null;
+  nameId: string;
+  emailId: string;
+  emailDescription?: string;
+  autoComplete?: string;
+  gap: "md" | "lg";
+  draft: string | null;
+  onDraftChange: (value: string) => void;
+  isPending: boolean;
+  onSave: (name: string) => void;
+}) {
+  const name = draft ?? initialName;
+  const dirty = draft !== null && draft.trim() !== initialName;
+
+  return (
+    <Row align="start" gap={gap} className="max-md:flex-col">
+      <MemberAvatar
+        ledgerPartyId={ledgerPartyId}
+        userId={userId}
+        email={email}
+        name={initialName || email}
+        image={image}
+        size="lg"
+      />
+      <form
+        className="grid w-full max-w-md gap-3"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (dirty && name.trim() && !isPending) onSave(name);
+        }}
+      >
+        <FormFieldGroup label="Name" htmlFor={nameId}>
+          <Row gap="sm">
+            <Input
+              id={nameId}
+              value={name}
+              autoComplete={autoComplete}
+              onChange={(event) => onDraftChange(event.target.value)}
+            />
+            {dirty ? (
+              <Button type="submit" disabled={isPending || !name.trim()}>
+                {isPending ? "Saving…" : "Save"}
+              </Button>
+            ) : null}
+          </Row>
+        </FormFieldGroup>
+        <FormFieldGroup
+          label="Email"
+          htmlFor={emailId}
+          description={emailDescription}
+        >
+          <Input id={emailId} value={email} readOnly disabled />
+        </FormFieldGroup>
+      </form>
+    </Row>
+  );
+}
+
 function SelfProfileSettings() {
   const session = authClient.useSession();
   const user = session.data?.user;
   const [draft, setDraft] = useState<string | null>(null);
-  const name = draft ?? user?.name ?? "";
-  const dirty = draft !== null && draft.trim() !== (user?.name ?? "");
 
   const save = useMutation({
     mutationFn: (next: string) =>
@@ -159,45 +238,21 @@ function SelfProfileSettings() {
 
   if (!user) return null;
   return (
-    <Row align="start" gap="lg" className="max-md:flex-col">
-      <MemberAvatar
-        userId={user.id}
-        email={user.email}
-        name={user.name ?? user.email}
-        image={user.image}
-        size="lg"
-      />
-      <form
-        className="grid w-full max-w-md gap-3"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (dirty && name.trim() && !save.isPending) save.mutate(name);
-        }}
-      >
-        <FormFieldGroup label="Name" htmlFor="account-name">
-          <Row gap="sm">
-            <Input
-              id="account-name"
-              value={name}
-              autoComplete="name"
-              onChange={(event) => setDraft(event.target.value)}
-            />
-            {dirty ? (
-              <Button type="submit" disabled={save.isPending || !name.trim()}>
-                {save.isPending ? "Saving…" : "Save"}
-              </Button>
-            ) : null}
-          </Row>
-        </FormFieldGroup>
-        <FormFieldGroup
-          label="Email"
-          htmlFor="account-email"
-          description="Your avatar comes from your Google account."
-        >
-          <Input id="account-email" value={user.email} readOnly disabled />
-        </FormFieldGroup>
-      </form>
-    </Row>
+    <ProfileForm
+      userId={user.id}
+      email={user.email}
+      initialName={user.name ?? ""}
+      image={user.image}
+      nameId="account-name"
+      emailId="account-email"
+      emailDescription="Your avatar comes from your Google account."
+      autoComplete="name"
+      gap="lg"
+      draft={draft}
+      onDraftChange={setDraft}
+      isPending={save.isPending}
+      onSave={(next) => save.mutate(next)}
+    />
   );
 }
 
@@ -231,49 +286,24 @@ function OtherMemberProfileSettings({ target }: { target: MemberTarget }) {
     return <StatusText>Loading {target.name}'s profile…</StatusText>;
   }
   const profile = details.data.profile;
-  const name = draft ?? profile.name;
-  const dirty = draft !== null && draft.trim() !== profile.name;
-  const nameId = `account-name-${target.shortcode}`;
-  const emailId = `account-email-${target.shortcode}`;
 
   return (
-    <Row align="start" gap="md" className="max-md:flex-col">
-      <MemberAvatar
-        ledgerPartyId={target.shortcode}
-        userId={profile.userId}
-        email={profile.email}
-        name={profile.name}
-        image={profile.image}
-        size="lg"
-      />
-      <form
-        className="grid w-full max-w-md gap-3"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (dirty && name.trim() && !save.isPending) {
-            save.mutate({ member: target.shortcode, name: name.trim() });
-          }
-        }}
-      >
-        <FormFieldGroup label="Name" htmlFor={nameId}>
-          <Row gap="sm">
-            <Input
-              id={nameId}
-              value={name}
-              onChange={(event) => setDraft(event.target.value)}
-            />
-            {dirty ? (
-              <Button type="submit" disabled={save.isPending || !name.trim()}>
-                {save.isPending ? "Saving…" : "Save"}
-              </Button>
-            ) : null}
-          </Row>
-        </FormFieldGroup>
-        <FormFieldGroup label="Email" htmlFor={emailId}>
-          <Input id={emailId} value={profile.email} readOnly disabled />
-        </FormFieldGroup>
-      </form>
-    </Row>
+    <ProfileForm
+      ledgerPartyId={target.shortcode}
+      userId={profile.userId}
+      email={profile.email}
+      initialName={profile.name}
+      image={profile.image}
+      nameId={`account-name-${target.shortcode}`}
+      emailId={`account-email-${target.shortcode}`}
+      gap="md"
+      draft={draft}
+      onDraftChange={setDraft}
+      isPending={save.isPending}
+      onSave={(next) =>
+        save.mutate({ member: target.shortcode, name: next.trim() })
+      }
+    />
   );
 }
 

@@ -248,7 +248,8 @@ type GoogleCalendarClientOptions = {
   signal?: AbortSignal;
 };
 
-const CUBBY_FEED_MARKERS = ["/api/calendar/feed", "cubby.nickysemenza.com"];
+const CUBBY_FEED_HOST_MARKER = "cubby.nickysemenza.com";
+const CUBBY_FEED_PATH_PATTERN = /\/api\/calendar\/[^/\s]+\/[^/\s]+\.ics\b/i;
 
 /** Cubby's outbound ICS feed, subscribed back into Google as a calendar. */
 const looksLikeCubbySubscription = (entry: {
@@ -260,7 +261,8 @@ const looksLikeCubbySubscription = (entry: {
     .join("\n")
     .toLowerCase();
   return (
-    CUBBY_FEED_MARKERS.some((marker) => haystack.includes(marker)) ||
+    haystack.includes(CUBBY_FEED_HOST_MARKER) ||
+    CUBBY_FEED_PATH_PATTERN.test(haystack) ||
     /^cubby\b/i.test(entry.summary ?? "")
   );
 };

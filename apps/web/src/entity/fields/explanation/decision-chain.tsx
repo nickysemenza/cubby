@@ -320,7 +320,7 @@ export function FieldDecisionSummary({
               <DecidingOwnerLine
                 envelope={envelope}
                 by={by}
-                labels={resolutionPolicyFor(queryClient, entity, field)?.labels}
+                labels={labels}
                 outcome={data?.resolutionEvidence?.outcome}
                 allocation={allocation}
               />
@@ -481,12 +481,7 @@ function OwnLevel({
   const labels = resolutionPolicyFor(queryClient, entity, field)?.labels;
   if (assignment === null && controls.kind !== "editable") return null;
   const origin = data?.origin ?? null;
-  const resetPreview =
-    controls.kind === "editable" &&
-    controls.reset.kind === "available" &&
-    controls.reset.preview.kind === "ready"
-      ? controls.reset.preview.result
-      : null;
+  const resetPreview = readyResetPreview(envelope)?.result ?? null;
   return (
     <div className="grid gap-1">
       {assignment?.kind === "value" ? (

@@ -115,9 +115,10 @@ function childLanes(
     from: string,
     to: string | null,
     active: boolean,
-  ): Lane => {
+  ): Lane | null => {
     const start = Date.parse(from);
     const end = to ? Date.parse(to) : active ? Math.max(now, start) : start;
+    if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
     const durationMs = to || active ? Math.max(0, end - start) : null;
     return {
       phase: key,
@@ -130,22 +131,20 @@ function childLanes(
     };
   };
   const live = health.verdict !== "ended";
-  const steps = (overview?.steps ?? []).flatMap((step) =>
-    step.startedAt
-      ? [
-          laneFor(
-            `step:${step.key}`,
-            step.label,
-            "step",
-            step.startedAt,
-            step.endedAt,
-            live &&
-              !step.endedAt &&
-              (step.phase === "running" || step.phase === "waiting"),
-          ),
-        ]
-      : [],
-  );
+  const steps = (overview?.steps ?? []).flatMap((step) => {
+    if (!step.startedAt) return [];
+    const lane = laneFor(
+      `step:${step.key}`,
+      step.label,
+      "step",
+      step.startedAt,
+      step.endedAt,
+      live &&
+        !step.endedAt &&
+        (step.phase === "running" || step.phase === "waiting"),
+    );
+    return lane ? [lane] : [];
+  });
   const byKind = new Map<string, Lane>();
   for (const op of operations) {
     const lane = laneFor(
@@ -156,6 +155,7 @@ function childLanes(
       op.completedAt,
       live && !op.completedAt && op.state === "started",
     );
+    if (!lane) continue;
     const existing = byKind.get(op.kind);
     if (existing) existing.spans.push(...lane.spans);
     else byKind.set(op.kind, { ...lane, phase: `operation:${op.kind}` });

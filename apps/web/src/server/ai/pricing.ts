@@ -79,7 +79,7 @@ function createServerAiModelPricingSnapshotStore(
     options.snapshotMaxAgeMs ?? DEFAULT_AI_MODEL_PRICING_SNAPSHOT_MAX_AGE_MS;
   const edgeCacheTtlSeconds =
     options.edgeCacheTtlSeconds ?? EDGE_CACHE_TTL_SECONDS;
-  const now = options.now ?? Date.now;
+  const now = options.now ?? (() => Date.now());
   const scheduleBackground = options.scheduleBackground ?? afterResponse;
 
   async function putEdgeCache(

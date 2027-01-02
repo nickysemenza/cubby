@@ -10,6 +10,7 @@ import { countLabel } from "@cubby/schemas/values/pluralize";
 import { sumBy } from "es-toolkit";
 
 import { projectPortfolioAnalytics } from "~/domains/project/server/repo/portfolio-analytics";
+import { formatOptionalMoney } from "~/domains/project/server/repo/report-project";
 import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
 import { parseInput } from "~/server/errors/parse-input";
@@ -50,8 +51,6 @@ export async function projectPortfolioReport(
   // Scope roots are disjoint, but one unpriced line can be shared by two.
   const withUnpriced = roots.filter((row) => row.unpricedExpenseCount > 0);
   const rateEstimatedSpend = total("rateEstimatedSpend");
-  const optionalMoney = (value: number | null) =>
-    value === null ? "—" : formatCurrency(value, 2, { fixedCents: true });
   const blocks: ReportBlock[] = [
     {
       kind: "stats",
@@ -145,9 +144,9 @@ export async function projectPortfolioReport(
           row.projectName,
           formatCurrency(row.actual, 2, { fixedCents: true }),
           formatCurrency(row.committed, 2, { fixedCents: true }),
-          optionalMoney(row.estimate),
-          optionalMoney(row.estimateUpper),
-          optionalMoney(row.budgetBalance),
+          formatOptionalMoney(row.estimate),
+          formatOptionalMoney(row.estimateUpper),
+          formatOptionalMoney(row.budgetBalance),
           row.unpricedExpenseCount === 0 ? "—" : `${row.unpricedExpenseCount}`,
         ],
         ref: { entity: "project", id: row.projectId },

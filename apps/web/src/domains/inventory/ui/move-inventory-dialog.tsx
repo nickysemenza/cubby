@@ -6,7 +6,7 @@
 import type { LocationShortcode } from "@cubby/schemas/identifiers";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { uniq } from "es-toolkit";
 import pluralize from "pluralize";
 import { useState } from "react";
@@ -17,11 +17,12 @@ import {
   LocationDestinationPicker,
   refuseSourceLocations,
 } from "~/domains/location/ui/location-move-dialog";
+import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { inventory } from "~/integrations/tanstack-query/generated/domains/inventory.gen";
+import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
+import { tryFormatAmount } from "~/lib/quantity-presentation-core";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
 import { BulkActionDialog } from "~/ui/surfaces/bulk-action-dialog";
-
-import { useInventoryInvalidation } from "./hooks/use-inventory-mutation";
 
 interface MoveInventoryDialogProps {
   open: boolean;
@@ -36,7 +37,10 @@ export function MoveInventoryDialog({
   items,
   onSuccess,
 }: MoveInventoryDialogProps) {
-  const invalidateInventory = useInventoryInvalidation();
+  const queryClient = useQueryClient();
+  const invalidateInventory = () => {
+    void invalidateOperationTags(queryClient, ripple.inventory);
+  };
   const [targetLocation, setTargetLocation] =
     useState<ComboboxItem<LocationShortcode> | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -63,12 +67,6 @@ export function MoveInventoryDialog({
 
     setError(null);
 
-    // One atomic request, whatever the selection spans. This used to group the
-    // selection by source location and fire a `bulkMove` per group, because
-    // that call pinned a single source — so a failure partway through left the
-    // earlier groups moved and reported "moved items from 2 of 3 source
-    // locations". `moveEntries` carries the target per item, so there is no
-    // partial-completion state left to describe.
     try {
       await moveMutation.mutateAsync({
         items: items.map((item) => ({
@@ -108,7 +106,7 @@ export function MoveInventoryDialog({
       pendingLabel="Moving..."
       description={`Select a destination location for the selected inventory ${pluralize("item", items.length)}.`}
       renderItem={(item) =>
-        `${item.product.name} - ${item.amount.value} ${item.amount.unit}`
+        `${item.product.name} - ${tryFormatAmount(item.amount)}`
       }
       // No blocked/unchanged arm: `LocationDestinationPicker` disables every
       // source location in the picker, so a row cannot be asked to move

@@ -63,9 +63,6 @@ async function resolveSightingOwnerParty(
  * party. Either missing or unresolvable means no sighting is recorded for
  * that commit — a best-effort enhancement, never a reason to fail the
  * import — so this returns `null` instead of throwing.
- *
- * Lives here (not in `services/photo-import-commit.service.ts`) because
- * services cannot import `~/server/db/schema` directly.
  */
 export async function resolveImportSightingContext(
   db: Database | DrizzleTransaction,
@@ -138,8 +135,6 @@ export async function recordImportSightings(
  * `provenanceEvidence: { basis: "sighting" }`. Guarded so a prior manual
  * confirmation is never overwritten (mirrors `deriveImageCapture`'s
  * "confirmed is sticky" rule).
- *
- * Lives here for the same reason as {@link resolveImportSightingContext}.
  */
 export async function setImageOwnDeviceSource(
   db: Database | DrizzleTransaction,

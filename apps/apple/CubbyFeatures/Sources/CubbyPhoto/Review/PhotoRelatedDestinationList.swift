@@ -253,15 +253,14 @@ struct PhotoRelatedDestinationList: View {
     /// "#2 · 0.74 · date" — every row here is already date/relation-scoped by `findRelated`, so the
     /// lane is "search" only while the local filter narrows it, else "date".
     private func rankDiagnosticCaption(for row: EntityRow, rank: Int) -> String {
-        let combined = rankScores[row.id].map { String(format: "%.2f", $0.combined) } ?? "—"
-        return "#\(rank + 1) · \(combined) · \(lane)"
+        PhotoChooserRowDiagnostic.caption(rank: rank, combined: rankScores[row.id]?.combined, lane: lane)
     }
 
     private var rankingDiagnostics: [PhotoChooserRowDiagnostic] {
-        filteredRows.enumerated().map { index, row in
-            PhotoChooserRowDiagnostic(
-                id: row.id, rank: index, combined: rankScores[row.id]?.combined,
-                lane: lane)
-        }
+        PhotoChooserRowDiagnostic.rows(
+            filteredRows,
+            rank: { index, _ in index },
+            combined: { rankScores[$0.id]?.combined },
+            lane: { _ in lane })
     }
 }

@@ -1817,8 +1817,7 @@ describe("expense repository — charge resolution on update", () => {
     });
 
     const queue = captureBackgroundQueue();
-    const fills = () =>
-      queue.messages.filter((m) => m.version === 4 && m.kind === "field_fill");
+    const fills = () => queue.messages.filter((m) => m.kind === "field_fill");
     try {
       await expect(
         withTransactionDatabase(ctx.db, async (tx) => {

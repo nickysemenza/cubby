@@ -48,8 +48,6 @@ import {
 } from "./explore-state";
 import { series } from "./plot-readout.fixtures";
 
-const EXPLORE_LINK_RECOMMENDED_MAX_LENGTH = PLOT_FORMULA_URL_MAX_LENGTH;
-
 function buildExploreLink(
   state: ExploreDeskState,
   presets: readonly PlotPreset[] = PLOT_PRESETS,
@@ -63,7 +61,7 @@ function buildExploreLink(
     search,
     queryString,
     length,
-    exceedsRecommendedLength: length > EXPLORE_LINK_RECOMMENDED_MAX_LENGTH,
+    exceedsRecommendedLength: length > PLOT_FORMULA_URL_MAX_LENGTH,
   };
 }
 
@@ -1109,7 +1107,7 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
     };
 
     const built = buildExploreLink(longState, PLOT_PRESETS);
-    expect(built.length).toBeGreaterThan(EXPLORE_LINK_RECOMMENDED_MAX_LENGTH);
+    expect(built.length).toBeGreaterThan(PLOT_FORMULA_URL_MAX_LENGTH);
     expect(built.exceedsRecommendedLength).toBe(true);
 
     const reparsed = parseExploreQueryString(
@@ -2298,7 +2296,7 @@ describe("metricDateBasis catalog-driven resolution", () => {
     };
     expect(metricDateBasis(customDesc)).toBe("entity_record");
 
-    // Legacy descriptor without timeBasis derives from source metadata rather than ID prefix.
+    // Without timeBasis, metricDateBasis falls back to the catalog entry for metric.id.
     const legacyDesc: PlotMetricDescriptor = {
       ...METRIC_BY_ID.get("expense.spending_net")!,
       timeBasis: undefined,

@@ -149,7 +149,7 @@ type ResolvedFacetPlan = FacetPlan | FacetIneligiblePlan;
 type PathSegment = NonNullable<PlotSeriesOut["path"]>[number];
 
 export function facetDimensionLabel(dimension: PlotGroupBy): string {
-  return EXPLORE_GROUP_BY_LABELS[dimension] ?? dimension;
+  return EXPLORE_GROUP_BY_LABELS[dimension];
 }
 
 function normalizeRemainderLabel(raw: string | undefined): string {

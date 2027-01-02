@@ -11,10 +11,7 @@ export const historicalDateRangePresets = [
 ] as const;
 
 /** Inclusive calendar dates; null bounds are unknown, never infinite timestamps. */
-const calendarDate = plainDate.refine(
-  (value) => z.iso.date().safeParse(value).success,
-  "Expected a valid calendar date.",
-);
+const calendarDate = plainDate;
 
 export const storedDateRangeSchema = z.strictObject({
   start: calendarDate.nullable(),

@@ -67,7 +67,7 @@ package actor PhotoLibraryIO {
     package static let shared = PhotoLibraryIO()
     private let manager = PHCachingImageManager()
     /// The perceptual-hash source size. Every stored fingerprint was computed from a 256px
-    /// `.aspectFit` frame, so `hashImage(for:)` must keep requesting exactly this or saved hashes
+    /// `.aspectFit` frame, so `thumbnail(for:)` must keep requesting exactly this or saved hashes
     /// stop comparing equal. Never use it for display.
     private static let hashTargetSize = CGSize(width: 256, height: 256)
 
@@ -175,12 +175,6 @@ package actor PhotoLibraryIO {
     }
 
     // MARK: - Hash source
-
-    /// The fixed 256px `.aspectFit`, final-quality frame used only for perceptual hashing. Kept
-    /// byte-for-byte compatible with every hash already stored; never shown in the grid.
-    package func hashImage(for asset: PHAsset, network: Bool = false) async throws -> CGImage {
-        try await thumbnail(for: asset, network: network)
-    }
 
     /// The 256px hash-source frame, optionally fetched from iCloud with progress. Explicit
     /// selection and import call this because their `PhotoSelectionItem.preview` doubles as the

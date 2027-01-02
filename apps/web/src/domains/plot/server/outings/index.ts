@@ -39,7 +39,6 @@ import type { PgTable, SelectedFields } from "drizzle-orm/pg-core";
 import { groupBy, pick } from "es-toolkit";
 
 import { effectiveExpenseOutingSql } from "~/domains/expense/server/repo/expense-inheritance";
-import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
 import {
   loadExplicitBeneficiaries,
   loadOutingTicketCosts,
@@ -707,11 +706,7 @@ export async function executePlotOutings(
   const needsCurrentMember =
     (PERSONAL_OUTING_REPORTS.has(report) && !input.member) ||
     (report === "our_taste" && !input.compareMemberA);
-  const currentParty = needsCurrentMember
-    ? typeof context.currentParty === "function"
-      ? await context.currentParty()
-      : await currentMemberLedgerParty(context.db, context.actorContext)
-    : null;
+  const currentParty = needsCurrentMember ? await context.currentParty() : null;
   const currentMemberShortcode = currentParty?.shortcode ?? null;
 
   const { selectedMember: effectiveMember } = resolveEffectiveOutingsMember(
@@ -891,24 +886,14 @@ export async function executePlotOutings(
           ...(partyId ? [eq(rankingComparison.ledgerPartyId, partyId)] : []),
         ),
       );
-    return rows
-      .filter(
-        (
-          c,
-        ): c is typeof c & {
-          outingSetAId: OutingSetId;
-          outingSetBId: OutingSetId;
-        } => c.outingSetAId !== null && c.outingSetBId !== null,
-      )
-      .map((c) => ({
-        id: c.id,
-        ledgerPartyId: c.ledgerPartyId,
-        outingSetAId: c.outingSetAId,
-        outingSetBId: c.outingSetBId,
-        outcome: c.outcome,
-        createdAt: c.createdAt,
-        voidedAt: c.voidedAt,
-      }));
+    return rows.filter(
+      (
+        c,
+      ): c is typeof c & {
+        outingSetAId: OutingSetId;
+        outingSetBId: OutingSetId;
+      } => c.outingSetAId !== null && c.outingSetBId !== null,
+    );
   };
 
   const loadCatalogAndAttendances = async (partyId?: LedgerPartyId) => {

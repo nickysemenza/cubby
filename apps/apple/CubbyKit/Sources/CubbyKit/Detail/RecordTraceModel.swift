@@ -357,6 +357,7 @@ public final class RecordTraceModel {
 
     public let subject: EntityRef
     private let fetcher: @Sendable (TraceInput) async throws -> RecordTrace
+    private var loadGeneration = 0
 
     public private(set) var steps: [RecordTraceStep] = []
     public private(set) var compactRows: [RecordTraceDisplayRow] = []
@@ -397,13 +398,20 @@ public final class RecordTraceModel {
 
     public func reload(replacing: Bool = true) async {
         guard Self.isTraced(subject.entity) else { return }
+        loadGeneration += 1
+        let generation = loadGeneration
         if replacing {
             errorMessage = nil
         }
         isLoading = true
-        defer { isLoading = false }
+        defer {
+            if generation == loadGeneration {
+                isLoading = false
+            }
+        }
         do {
             let trace = try await fetcher(TraceInput(id: subject.id))
+            guard generation == loadGeneration else { return }
             let parsedSteps = RecordTracePresentation.steps(from: trace, rootEntity: subject.entity)
             steps = parsedSteps
             if let presentation = trace.presentation {
@@ -420,6 +428,7 @@ public final class RecordTraceModel {
             errorMessage = nil
         } catch  where error.isCancellation {
         } catch {
+            guard generation == loadGeneration else { return }
             errorMessage = error.userMessage
         }
     }

@@ -140,7 +140,16 @@ final class HouseholdPulseCoordinator {
     /// because ActivityKit does not re-emit the install's push-to-start token on re-login in the
     /// same process.
     func stop(client: CubbyClient) async {
-        registrationFlushTask?.cancel()
+        resetRegistrationState()
+        preSignOutCleared = true
+        await endAndDiscardRunningActivities()
+        _ = try? await client.clearDeliveryLiveActivity()
+    }
+
+    @discardableResult
+    private func resetRegistrationState() -> Task<Void, Never>? {
+        let flush = registrationFlushTask
+        flush?.cancel()
         registrationFlushTask = nil
         registrationRetryTask?.cancel()
         registrationRetryTask = nil
@@ -149,12 +158,14 @@ final class HouseholdPulseCoordinator {
         registry.signedOut()
         lastActiveSemanticState = nil
         dismissedSemanticState = nil
-        preSignOutCleared = true
+        return flush
+    }
+
+    private func endAndDiscardRunningActivities() async {
         for active in await Self.runningActivities() {
             registry.discard(active.id)
             await DeliveryActivityAttributes.end(active.id)
         }
-        _ = try? await client.clearDeliveryLiveActivity()
     }
 
     /// Activation and Today's refreshes. Unforced reads wait five minutes; forced reads ten seconds.
@@ -432,24 +443,15 @@ final class HouseholdPulseCoordinator {
         let read = refreshing
         let apply = applying
         let reconcile = reconciling
-        let flush = registrationFlushTask
         read?.cancel()
         apply?.cancel()
         reconcile?.cancel()
-        flush?.cancel()
         refreshing = nil
         applying = nil
         reconciling = nil
-        registrationFlushTask = nil
-        registrationRetryTask?.cancel()
-        registrationRetryTask = nil
-        registrationRetryAttempt = 0
+        let flush = resetRegistrationState()
         pendingDeliverySnapshot = nil
         queuedSnapshot = nil
-        lastRegisteredPushToStartToken = nil
-        registry.signedOut()
-        lastActiveSemanticState = nil
-        dismissedSemanticState = nil
         startBackoff.succeeded()
         lastRead = .distantPast
         latestAppliedRead = nil
@@ -465,10 +467,7 @@ final class HouseholdPulseCoordinator {
             await Self.saveSnapshot(nil, to: store)
             await Self.saveThumbnails([:], to: thumbnailStore)
             await Self.reloadWidget()
-            for active in await Self.runningActivities() {
-                registry.discard(active.id)
-                await DeliveryActivityAttributes.end(active.id)
-            }
+            await endAndDiscardRunningActivities()
             if let clearClient {
                 _ = try? await clearClient.clearDeliveryLiveActivity()
             }
@@ -600,6 +599,7 @@ final class HouseholdPulseCoordinator {
             // Re-check in case an APNs push-to-start Activity arrived while thumbnails downloaded.
             if let existing = await settlePrimaryActivity(session: session) {
                 guard isCurrent(session) else { return }
+                pendingDeliverySnapshot = nil
                 lastActiveSemanticState = state.semanticCopy
                 if existing.state != state {
                     await DeliveryActivityAttributes.update(
@@ -779,11 +779,11 @@ final class HouseholdPulseCoordinator {
         onToken: @Sendable @escaping (String) -> Void
     ) async {
         if let existing = Activity<DeliveryActivityAttributes>.pushToStartToken {
-            onToken(existing.map { String(format: "%02x", $0) }.joined())
+            onToken(existing.hexString)
         }
         for await token in Activity<DeliveryActivityAttributes>.pushToStartTokenUpdates {
             guard !Task.isCancelled else { break }
-            onToken(token.map { String(format: "%02x", $0) }.joined())
+            onToken(token.hexString)
         }
     }
 
@@ -825,14 +825,14 @@ final class HouseholdPulseCoordinator {
         if (activity.activityState == .active || activity.activityState == .stale),
             let existingToken = activity.pushToken
         {
-            onToken(existingToken.map { String(format: "%02x", $0) }.joined())
+            onToken(existingToken.hexString)
         }
         for await token in activity.pushTokenUpdates {
             guard !Task.isCancelled else { break }
             guard activity.activityState == .active || activity.activityState == .stale else {
                 break
             }
-            onToken(token.map { String(format: "%02x", $0) }.joined())
+            onToken(token.hexString)
         }
     }
 
@@ -1377,5 +1377,11 @@ nonisolated extension DeliveryActivityAttributes.Item {
             thumbnailKey: thumbnailKey,
             isLogoThumbnail: isLogo,
             destination: CubbyLink.entity(.shipment, id: item.shipmentShortcode).url.absoluteString)
+    }
+}
+
+private extension Data {
+    nonisolated var hexString: String {
+        map { String(format: "%02x", $0) }.joined()
     }
 }

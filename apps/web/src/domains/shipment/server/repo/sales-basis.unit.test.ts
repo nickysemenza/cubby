@@ -122,4 +122,24 @@ describe("sold-unit basis", () => {
       [newSale.expense.id, { paidMinor: 400, lines: [restocked.expense] }],
     ]);
   });
+
+  it("keeps stock basis across repeated same-unit-cost restocks without float drift", () => {
+    const first = movement("BUYAA", "2026-01-01", 5, 7);
+    const partial = movement("SAKEA", "2026-01-02", -4);
+    const restockOne = movement("BUYAB", "2026-01-03", 5, 7);
+    const restockTwo = movement("BUYAC", "2026-01-04", 5, 7);
+    const clear = movement("SAKEB", "2026-01-05", -11);
+    const basis = saleMovementBasis([
+      first,
+      partial,
+      restockOne,
+      restockTwo,
+      clear,
+    ]);
+    expect(basis.get(partial.expense.id)?.paidMinor).toBe(6);
+    expect(basis.get(clear.expense.id)).toEqual({
+      paidMinor: 15,
+      lines: [first.expense, restockOne.expense, restockTwo.expense],
+    });
+  });
 });

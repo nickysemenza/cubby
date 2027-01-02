@@ -74,6 +74,25 @@ describe("Claude credit refusal", () => {
       try {
         const response = await instance.fetch(creditRequest());
         expect(response.status).toBe(401);
+        const jevResponse = await instance.fetch(
+          new Request("https://gateway.internal/egress", {
+            method: "POST",
+            body: JSON.stringify({
+              provider: "workers-ai",
+              endpoint: `run/${TYPESAFE_DECISION_MODEL}`,
+              query: { messages: [] },
+              headers: {},
+              controls: {
+                metadata: {
+                  environment: "production",
+                  feature: "synthetic",
+                  operation: "synthetic",
+                },
+              },
+            }),
+          }),
+        );
+        expect(jevResponse.status).toBe(401);
         expect(upstream).not.toHaveBeenCalled();
       } finally {
         upstream.mockRestore();

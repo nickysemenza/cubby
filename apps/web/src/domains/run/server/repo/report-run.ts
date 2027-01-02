@@ -1457,7 +1457,6 @@ const changeText = (value: AuditJsonValue | undefined): string => {
   return text.length > 80 ? `${text.slice(0, 79)}…` : text;
 };
 
-/** Every audit entry the run wrote. */
 export function changesBlocks(list: AuditLogListOut): ReportBlock[] {
   return [
     records(
@@ -1496,7 +1495,6 @@ export function changesBlocks(list: AuditLogListOut): ReportBlock[] {
   ];
 }
 
-/** The run report slots (`run.*` in `reportSlots`). */
 export const RUN_REPORT_SLOTS = [
   "run.import-stats",
   "run.import-progress-live",

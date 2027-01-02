@@ -972,6 +972,39 @@ describe("computePlotOutings", () => {
     );
     expect(memberRow?.products[0]?.isCompilation).toBe(true);
     expect(memberRow?.products[0]?.linkedArtistCount).toBe(2);
+
+    // A product linked to one live artist and one soft-deleted/missing artist
+    // must not be flagged as a compilation on the row when summary excludes it.
+    const withDeletedArtist = {
+      ...dataset,
+      ownedArtistProducts: [
+        {
+          productId: PROD_SOLO_LP,
+          productShortcode: testShortcode("product", "PRD-DELC"),
+          productName: "Single Live Artist Split",
+          categoryName: "Vinyl",
+          artistIds: [ARTIST_SOLO, "art-deleted-missing" as ArtistId],
+          ownedQuantity: 1,
+        },
+      ],
+    };
+    const deletedOverlap = computePlotOutings(
+      withDeletedArtist,
+      plotOutingsInputSchema.parse({
+        dateFrom: "2025-01-01",
+        dateTo: "2025-12-31",
+        report: "collection_overlap",
+        creditConvention: "billed",
+      }),
+    ).collectionOverlap!;
+    expect(deletedOverlap.summary.compilationProductCount).toBe(0);
+    const soloRow = deletedOverlap.rows.find(
+      (r) => r.artist.id === testShortcode("artist", "ART-SOLO"),
+    );
+    expect(soloRow?.products[0]).toMatchObject({
+      isCompilation: false,
+      linkedArtistCount: 1,
+    });
   });
 
   it("separates retrospective rating distributions from voting activity in Taste Over Time", () => {

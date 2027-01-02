@@ -139,6 +139,7 @@ import {
   MailDiscoveryBackpressureError,
   mailDiscoveryCheckpointSnapshot,
   parkHistoricalMailDiscovery,
+  progressAttempt as progressAttemptSchema,
   recheckRunningMailDiscoveryAdmission,
   releaseRoutineMailDiscovery,
   resumeClaimedWorkflowRun,
@@ -258,10 +259,6 @@ export const freesImportSlot = (outcome: ExecuteRunStepJobResult): boolean =>
   outcome.status === "terminal" ||
   (outcome.status === "paused" && outcome.stoppedRunning === true);
 
-const progressAttemptSchema = z.object({
-  attempt: z.number().int().nonnegative(),
-});
-
 const coordinatorFailuresSchema = z.object({
   coordinatorFailures: z.number().int().nonnegative(),
 });
@@ -376,7 +373,6 @@ async function requeueRunStep(
     delaySeconds?: number;
     reason?: string;
     routine?: boolean;
-    requireDelivery?: boolean;
     deferQuietHours?: boolean;
   },
 ): Promise<number> {
@@ -572,7 +568,6 @@ async function handleProviderDelayError(
     delaySeconds: waitSeconds,
     reason,
     deferQuietHours: true,
-    requireDelivery: true,
   });
   log.info("run step deferred", {
     runId: row.id,
@@ -2354,7 +2349,6 @@ async function commitShopSyncPage(
 
 async function scheduleShopBackfillPace(
   ctx: ShopStepContext,
-  _nextCursor: ShopSyncCursor,
 ): Promise<ExecuteRunStepJobResult> {
   const rawReadyAt = Date.now() + SHOP_BACKFILL_PACE_MS;
   const quietEnd = quietHoursEndAt(rawReadyAt);
@@ -2690,7 +2684,7 @@ async function executeShopSyncStep(
     return { status: "terminal", runStatus: "completed" };
   }
   if (ctx.parsedInput.mode === "backfill") {
-    return scheduleShopBackfillPace(ctx, transition.nextCursor);
+    return scheduleShopBackfillPace(ctx);
   }
   await requeueRunStep(row.id, "shop_sync", { reason: "next_page" });
   return { status: "continued", detail: "next_page" };
@@ -2805,7 +2799,6 @@ export async function executeRunStepJob(
         delaySeconds: secondsUntil(quietEnd, 60),
         reason: fundingReleased ? "funding_ready" : "quiet_hours",
         routine,
-        requireDelivery: replayTerminalEffects,
       });
       return { status: "waiting", delaySeconds, detail: "quiet_hours" };
     }

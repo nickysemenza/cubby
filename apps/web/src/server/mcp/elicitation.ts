@@ -26,12 +26,6 @@ const elicitationStateSchema = z.discriminatedUnion("kind", [
     operation: z.string().min(1),
     target: z.string().min(1),
   }),
-  z.strictObject({
-    v: z.literal(1),
-    kind: z.literal("url_action"),
-    operation: z.string().min(1),
-    target: z.string().min(1),
-  }),
 ]);
 
 type CubbyRequestState = z.infer<typeof elicitationStateSchema>;

@@ -12,20 +12,26 @@ public struct CliAuthRequest: Sendable, Hashable, Equatable {
         self.nonce = nonce
     }
 
-    /// 32 random bytes as base64url — the same shape as the ChatGPT attempt's `random()`.
+    /// 32 random bytes as base64url.
     public static func makeNonce() -> String {
         var generator = SystemRandomNumberGenerator()
         return Data((0..<32).map { _ in UInt8.random(in: .min ... .max, using: &generator) })
-            .base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
+            .base64URLEncodedString
     }
 
     /// Base64url, bounded so a link cannot smuggle an unbounded string into the handoff.
     public static func isValidNonce(_ raw: String) -> Bool {
         guard (20...128).contains(raw.count) else { return false }
         return raw.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
+    }
+}
+
+extension Data {
+    var base64URLEncodedString: String {
+        base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
     }
 }
 

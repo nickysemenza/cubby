@@ -8,8 +8,7 @@ import {
   type ProductCategoryFeature,
 } from "@cubby/schemas/product-category-fields";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
-import { uniq } from "es-toolkit";
+import { and, asc, eq, sql } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
@@ -73,15 +72,12 @@ export async function getCategoryFeaturesByShortcode(
   return resolved;
 }
 
-/** Refuses assigning any ProductCategory marked `groupOnly`. */
-export async function assertAssignableProductCategories(
+/** Refuses assigning a single ProductCategory marked `groupOnly`. */
+export async function assertAssignableProductCategory(
   db: Database | DrizzleTransaction,
-  ids: readonly (ProductCategoryId | null | undefined)[],
+  id: ProductCategoryId | null | undefined,
 ): Promise<void> {
-  const uniqueIds = uniq(
-    ids.filter((id): id is ProductCategoryId => id != null),
-  );
-  if (uniqueIds.length === 0) return;
+  if (id == null) return;
   const [blocked] = await unwrapDb(db)
     .select({
       name: productCategory.name,
@@ -90,7 +86,7 @@ export async function assertAssignableProductCategories(
     .from(productCategory)
     .where(
       and(
-        inArray(productCategory.id, uniqueIds),
+        eq(productCategory.id, id),
         eq(productCategory.groupOnly, true),
         notDeleted(productCategory),
       ),
@@ -102,14 +98,6 @@ export async function assertAssignableProductCategories(
       `Item category ${blocked.name} (${blocked.shortcode}) is group-only and cannot be assigned directly. Choose a child category instead.`,
     );
   }
-}
-
-/** Refuses assigning a single ProductCategory marked `groupOnly`. */
-export async function assertAssignableProductCategory(
-  db: Database | DrizzleTransaction,
-  id: ProductCategoryId | null | undefined,
-): Promise<void> {
-  await assertAssignableProductCategories(db, [id]);
 }
 
 /**

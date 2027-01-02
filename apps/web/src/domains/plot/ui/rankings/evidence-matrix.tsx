@@ -309,7 +309,7 @@ export function HeadToHeadEvidenceMatrix({
           renderColumnHeader={(col) => (
             <button
               type="button"
-              aria-label={`Highlight #${col.data.rank} ${col.exportLabel ?? col.data.label}`}
+              aria-label={`Highlight ${col.exportLabel ?? `#${col.data.rank} ${col.data.label}`}`}
               aria-pressed={highlightedId === col.data.id}
               onClick={() =>
                 onHighlight(highlightedId === col.data.id ? null : col.data.id)
@@ -400,73 +400,70 @@ export function HeadToHeadEvidenceMatrix({
           }}
         />
 
-        {selectedCell && selectedRowItem && selectedColItem ? (
-          <output className="block rounded-well border border-border bg-well/50 px-3 py-2 text-xs">
-            <Row justify="between" align="center" className="flex-wrap gap-2">
-              <span className="inline-flex flex-wrap items-center gap-1 font-medium text-foreground">
-                <span className="font-mono text-2xs text-muted-foreground">
-                  #{selectedRowItem.rank}
-                </span>
-                {selectedRowItem.entityRef ? (
-                  <EntityRefLink
-                    entity={selectedRowItem.entityKind}
-                    id={selectedRowItem.entityRef}
-                    name={selectedRowItem.label}
-                  />
-                ) : (
-                  <span>{selectedRowItem.label}</span>
-                )}
-                {disambiguatorById.get(selectedRowItem.id) && (
-                  <span className="text-2xs font-normal text-muted-foreground">
-                    ({disambiguatorById.get(selectedRowItem.id)})
+        {selectedCell && selectedRowItem && selectedColItem
+          ? (() => {
+              const renderMatrixTarget = (item: typeof selectedRowItem) => (
+                <>
+                  <span className="font-mono text-2xs text-muted-foreground">
+                    #{item.rank}
                   </span>
-                )}
-                <span className="text-muted-foreground">vs</span>
-                <span className="font-mono text-2xs text-muted-foreground">
-                  #{selectedColItem.rank}
-                </span>
-                {selectedColItem.entityRef ? (
-                  <EntityRefLink
-                    entity={selectedColItem.entityKind}
-                    id={selectedColItem.entityRef}
-                    name={selectedColItem.label}
-                  />
-                ) : (
-                  <span>{selectedColItem.label}</span>
-                )}
-                {disambiguatorById.get(selectedColItem.id) && (
-                  <span className="text-2xs font-normal text-muted-foreground">
-                    ({disambiguatorById.get(selectedColItem.id)})
-                  </span>
-                )}
-              </span>
-              <Row align="center" gap="xs" className="flex-wrap">
-                <span className="font-mono text-muted-foreground tabular-nums">
-                  {selectedCell.state === "unplayed"
-                    ? "Unplayed"
-                    : `${formatCount(selectedCell.wins)}W – ${formatCount(selectedCell.losses)}L – ${formatCount(selectedCell.draws)}D`}
-                  {selectedCell.skips > 0
-                    ? ` · ${formatCount(selectedCell.skips)} skipped`
-                    : ""}
-                  {selectedCell.voids > 0
-                    ? ` · ${formatCount(selectedCell.voids)} voided`
-                    : ""}
-                  {selectedCell.latestAt
-                    ? ` · latest ${formatCalendarDay(selectedCell.latestAt.slice(0, 10), "dateShort")}`
-                    : ""}
-                </span>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  onClick={() => setSelection(null)}
-                >
-                  Close
-                </Button>
-              </Row>
-            </Row>
-          </output>
-        ) : null}
+                  {item.entityRef ? (
+                    <EntityRefLink
+                      entity={item.entityKind}
+                      id={item.entityRef}
+                      name={item.label}
+                    />
+                  ) : (
+                    <span>{item.label}</span>
+                  )}
+                  {disambiguatorById.get(item.id) && (
+                    <span className="text-2xs font-normal text-muted-foreground">
+                      ({disambiguatorById.get(item.id)})
+                    </span>
+                  )}
+                </>
+              );
+              return (
+                <output className="block rounded-well border border-border bg-well/50 px-3 py-2 text-xs">
+                  <Row
+                    justify="between"
+                    align="center"
+                    className="flex-wrap gap-2"
+                  >
+                    <span className="inline-flex flex-wrap items-center gap-1 font-medium text-foreground">
+                      {renderMatrixTarget(selectedRowItem)}
+                      <span className="text-muted-foreground">vs</span>
+                      {renderMatrixTarget(selectedColItem)}
+                    </span>
+                    <Row align="center" gap="xs" className="flex-wrap">
+                      <span className="font-mono text-muted-foreground tabular-nums">
+                        {selectedCell.state === "unplayed"
+                          ? "Unplayed"
+                          : `${formatCount(selectedCell.wins)}W – ${formatCount(selectedCell.losses)}L – ${formatCount(selectedCell.draws)}D`}
+                        {selectedCell.skips > 0
+                          ? ` · ${formatCount(selectedCell.skips)} skipped`
+                          : ""}
+                        {selectedCell.voids > 0
+                          ? ` · ${formatCount(selectedCell.voids)} voided`
+                          : ""}
+                        {selectedCell.latestAt
+                          ? ` · latest ${formatCalendarDay(selectedCell.latestAt.slice(0, 10), "dateShort")}`
+                          : ""}
+                      </span>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => setSelection(null)}
+                      >
+                        Close
+                      </Button>
+                    </Row>
+                  </Row>
+                </output>
+              );
+            })()
+          : null}
       </Stack>
     </Panel>
   );

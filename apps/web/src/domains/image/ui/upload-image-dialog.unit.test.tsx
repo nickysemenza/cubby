@@ -185,4 +185,64 @@ describe("UploadImageDialog", () => {
     expect(screen.getByRole("button", { name: "Import" })).toBeEnabled();
     expect(urlInput).toBeEnabled();
   });
+
+  it("removes a duplicate in-flight File draft instead of leaving the dialog busy", async () => {
+    const file = new File(["data"], "dup.jpg", { type: "image/jpeg" });
+    let resolveUpload!: () => void;
+    const uploadStarted = new Promise<void>((resolve) => {
+      resolveUpload = resolve;
+    });
+    let releaseUpload!: () => void;
+    const uploadGate = new Promise<void>((resolve) => {
+      releaseUpload = resolve;
+    });
+
+    const dupImageId = testShortcode("image", "IMG-DUP1");
+    const uploadImage = imageUpload.uploadImage.withTransport(async () => {
+      resolveUpload();
+      await uploadGate;
+      return {
+        imageId: dupImageId,
+        uploadUrl: "https://storage.example.test/dup",
+        key: "dup.jpg",
+        url: "https://images.example.test/dup.jpg",
+      };
+    });
+    const markUploaded = imageUpload.markUploaded.withTransport(async () =>
+      uploadedImageRow(dupImageId, file),
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(null, { status: 200 })),
+    );
+
+    render(
+      <UploadImageDialog
+        operations={{
+          uploadImage,
+          markUploaded,
+          importFromUrl: imageUpload.importFromUrl,
+        }}
+      />,
+      { wrapper: harness.wrapper },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Upload" }));
+    const input = await screen.findByLabelText("Choose images");
+    expect(
+      screen.getByText("JPEG, PNG, GIF, WebP, AVIF, HEIC, or HEIF"),
+    ).toBeInTheDocument();
+
+    // First selection starts uploading `file`.
+    fireEvent.change(input, { target: { files: [file] } });
+    await uploadStarted;
+
+    // Picking the same File instance again while in flight should not leave a stuck draft.
+    fireEvent.change(input, { target: { files: [file] } });
+
+    releaseUpload();
+    await waitFor(() =>
+      expect(screen.queryByText("Uploading…")).not.toBeInTheDocument(),
+    );
+    expect(input).toBeEnabled();
+  });
 });

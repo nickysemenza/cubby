@@ -347,10 +347,17 @@ enum SubjectMatte {
             let patch =
                 region.reduce(into: SIMD3<Float>.zero) { $0 += linearColor(pixels, Int($1)) }
                 / Float(region.count)
-            let tint = (patch / patch.sum()) / (surface.mean / surface.mean.sum())
-            // Hue means nothing in near-black.
-            let otherHue =
-                patch.sum() > surface.mean.sum() * 0.1 && (tint.max() > 2.5 || tint.min() < 0.4)
+            let patchSum = patch.sum()
+            let surfaceSum = surface.mean.sum()
+            // Hue means nothing in near-black or on a zero-energy surface.
+            let otherHue: Bool
+            if surfaceSum > 0, patchSum > surfaceSum * 0.1 {
+                let floor = SIMD3<Float>(repeating: 0.02)
+                let tint = (patch / patchSum + floor) / (surface.mean / surfaceSum + floor)
+                otherHue = tint.max() > 2.5 || tint.min() < 0.4
+            } else {
+                otherHue = false
+            }
             guard
                 otherHue
                     || outshines(

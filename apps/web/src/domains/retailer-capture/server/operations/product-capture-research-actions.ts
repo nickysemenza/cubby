@@ -604,7 +604,7 @@ async function updateHandoff(
         if (
           change.kind === "resume" &&
           (!handoff.claimedAt ||
-            Date.parse(handoff.claimedAt) >= now.getTime() ||
+            Date.parse(handoff.claimedAt) > now.getTime() ||
             !handoff.allowedProofUrls.includes(change.url))
         )
           return null;

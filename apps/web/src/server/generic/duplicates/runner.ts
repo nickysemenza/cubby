@@ -288,23 +288,18 @@ async function reconcileDetectedDuplicates(
     const existingMeta = parseLikelyDuplicateMetadata(existing.metadata);
 
     if (existing.status === needsYouQuestionStatus.enum.open) {
-      if (existingMeta) {
-        if (likelyDuplicateMetadataEqual(existingMeta, nextMeta)) {
-          unchanged += 1;
-          continue;
-        }
-        updateWrites.push({
-          kind: "update",
-          rowId: existing.id,
-          meta: nextMeta,
-        });
-      } else {
-        updateWrites.push({
-          kind: "update",
-          rowId: existing.id,
-          meta: nextMeta,
-        });
+      if (
+        existingMeta &&
+        likelyDuplicateMetadataEqual(existingMeta, nextMeta)
+      ) {
+        unchanged += 1;
+        continue;
       }
+      updateWrites.push({
+        kind: "update",
+        rowId: existing.id,
+        meta: nextMeta,
+      });
       continue;
     }
 

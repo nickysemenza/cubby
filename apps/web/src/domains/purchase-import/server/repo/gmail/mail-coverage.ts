@@ -96,6 +96,7 @@ import {
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 
 import { mailSearchDaysFromCoverage } from "./search-progress";
+import { unpromotedMailboxMessageSql } from "./sender-history";
 import {
   chargeSearchKey,
   listGmailSyncTargets,
@@ -341,6 +342,18 @@ async function loadCoverageEvidenceAndCounts(
   ];
   const keepSenderSql = sql`(${sql.join(keepSenderTerms, sql` OR `)})`;
 
+  const sellerUnresolvedPredicate = (
+    classificationCol: SQL,
+    omIdCol: SQL,
+    contentClearedAtCol: SQL,
+    vendorIdCol: SQL,
+  ) =>
+    sql`${classificationCol} = ${mailboxClassification.enum.related}
+      AND ${omIdCol} IS NOT NULL
+      AND ${contentClearedAtCol} IS NULL
+      AND ${vendorIdCol} IS NULL
+      AND ev."emailId" IS NULL`;
+
   const observedEvidenceJoin = options.includeSenderCoverage
     ? sql`LEFT JOIN evidence_by_email ev ON ev."emailId" = em.id`
     : sql``;
@@ -348,11 +361,12 @@ async function loadCoverageEvidenceAndCounts(
     ? sql`count(*) FILTER (WHERE ev."emailId" IS NOT NULL)::int AS "linkedEmails",
         count(*) FILTER (WHERE coalesce(ev."isAccepted", false))::int AS imported,
         count(*) FILTER (
-          WHERE em.classification = ${mailboxClassification.enum.related}
-            AND em."omId" IS NOT NULL
-            AND em."contentClearedAt" IS NULL
-            AND em."omVendorId" IS NULL
-            AND ev."emailId" IS NULL
+          WHERE ${sellerUnresolvedPredicate(
+            sql`em.classification`,
+            sql`em."omId"`,
+            sql`em."contentClearedAt"`,
+            sql`em."omVendorId"`,
+          )}
         )::int AS "sellerUnresolved",`
     : sql`0::int AS "linkedEmails",
         0::int AS imported,
@@ -733,13 +747,12 @@ async function loadCoverageEvidenceAndCounts(
           e.status,
           e.classification,
           coalesce(ev."isAccepted", false) AS "isAccepted",
-          (
-            e.classification = ${mailboxClassification.enum.related}
-            AND om.id IS NOT NULL
-            AND e."contentClearedAt" IS NULL
-            AND om."vendorId" IS NULL
-            AND ev."emailId" IS NULL
-          ) AS "isSellerUnresolved",
+          (${sellerUnresolvedPredicate(
+            sql`e.classification`,
+            sql`om.id`,
+            sql`e."contentClearedAt"`,
+            sql`om."vendorId"`,
+          )}) AS "isSellerUnresolved",
           (om.id IS NOT NULL AND e."contentClearedAt" IS NULL) AS "isRetained"
         FROM "Email" e
         LEFT JOIN "OrderMail" om
@@ -760,14 +773,7 @@ async function loadCoverageEvidenceAndCounts(
         FROM "MailboxMessage" mm
         WHERE mm."emailId" IS NULL
           ${mmMailboxFilter}
-          AND NOT EXISTS (
-            SELECT 1 FROM "Email" live_e
-            WHERE live_e."ledgerPartyId" = mm."ledgerPartyId"
-              AND live_e.provider = mm.provider
-              AND live_e."mailboxId" = mm."mailboxId"
-              AND live_e."messageId" = mm."messageId"
-              AND ${notDeleted("live_e")}
-          )
+          AND ${unpromotedMailboxMessageSql("mm")}
       ) m
       GROUP BY m."mailboxId", m."ledgerPartyId"
     ),
@@ -829,14 +835,7 @@ async function loadCoverageEvidenceAndCounts(
         LEFT JOIN parsed_senders parsed ON parsed.raw = mm."senderAddress"
         WHERE mm."emailId" IS NULL
           ${mmMailboxFilter}
-          AND NOT EXISTS (
-            SELECT 1 FROM "Email" live_e
-            WHERE live_e."ledgerPartyId" = mm."ledgerPartyId"
-              AND live_e.provider = mm.provider
-              AND live_e."mailboxId" = mm."mailboxId"
-              AND live_e."messageId" = mm."messageId"
-              AND ${notDeleted("live_e")}
-          )
+          AND ${unpromotedMailboxMessageSql("mm")}
         OFFSET 0
       ) em
       ${sql.join(domainJoinsSql, sql`\n      `)}

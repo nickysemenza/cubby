@@ -112,7 +112,7 @@ struct PlotCatalogCacheAndBatchTests {
         #expect(fetchCount.withLock { $0 } == 3)
     }
 
-    @Test func fetchTodayBatchSendsOneRequestSettlesIndependentlyAndSeedsPlotCatalog() async throws {
+    @Test func loadTodayBatchSendsOneRequestSettlesIndependentlyAndSeedsPlotCatalog() async throws {
         defer { BatchAndCacheStub.handler.withLock { $0 = nil } }
         let requestPaths = Mutex<[String]>([])
         BatchAndCacheStub.handler.withLock {
@@ -139,36 +139,51 @@ struct PlotCatalogCacheAndBatchTests {
 
         let client = try Self.makeClient()
         let day = try #require(CalendarDays.epochDay(PlainDate(rawValue: "2026-12-17")))
-        let batch = try await client.fetchTodayBatch(
+        let tasks = Mutex<Result<EntityReportOut, any Error>?>(nil)
+        let events = Mutex<Result<[CalendarEntry], any Error>?>(nil)
+        let nutrition = Mutex<Result<MealNutritionOut, any Error>?>(nil)
+        let needsYou = Mutex<Result<NeedsYouListResponse, any Error>?>(nil)
+        let counts = Mutex<Result<EntityCounts, any Error>?>(nil)
+
+        try await client.loadTodayBatch(
             day: "2026-12-17",
             calendarDay: day,
             includeCounts: true,
-            includePlotCatalog: true)
+            includePlotCatalog: true
+        ) { update in
+            switch update {
+            case .tasks(let result): tasks.withLock { $0 = result }
+            case .events(let result): events.withLock { $0 = result }
+            case .nutrition(let result): nutrition.withLock { $0 = result }
+            case .needsYou(let result): needsYou.withLock { $0 = result }
+            case .counts(let result): counts.withLock { $0 = result }
+            }
+        }
 
         #expect(requestPaths.withLock { $0.count } == 1)
-        if case .success(let report) = batch.tasks {
+        if case .success(let report)? = tasks.withLock({ $0 }) {
             #expect(report.blocks.isEmpty)
         } else {
             Issue.record("Expected tasks to succeed")
         }
-        if case .success(let events) = batch.events {
-            #expect(events.isEmpty)
+        if case .success(let entries)? = events.withLock({ $0 }) {
+            #expect(entries.isEmpty)
         } else {
             Issue.record("Expected events to succeed")
         }
-        if case .failure(let error) = batch.nutrition {
+        if case .failure(let error)? = nutrition.withLock({ $0 }) {
             #expect((error as? CubbyAPIError)?.status == 503)
         } else {
             Issue.record("Expected nutrition failure to remain isolated from siblings")
         }
-        if case .success(let digest) = batch.needsYou {
+        if case .success(let digest)? = needsYou.withLock({ $0 }) {
             #expect(digest.alertCount == 1)
         } else {
             Issue.record("Expected needsYou to succeed")
         }
-        if case .success(let counts)? = batch.counts {
-            #expect(counts.count(for: .product) == 15)
-            #expect(counts.count(for: .task) == 4)
+        if case .success(let resolvedCounts)? = counts.withLock({ $0 }) {
+            #expect(resolvedCounts.count(for: .product) == 15)
+            #expect(resolvedCounts.count(for: .task) == 4)
         } else {
             Issue.record("Expected counts to succeed")
         }

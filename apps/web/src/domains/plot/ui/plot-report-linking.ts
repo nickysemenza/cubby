@@ -142,6 +142,36 @@ export function evaluateReportFilters(
     let hadConflict = false;
     const incompatibleReasons: string[] = [];
 
+    const applyShortcodeFilter = <T extends string>(
+      schema: {
+        safeParse: (
+          value: unknown,
+        ) => { success: true; data: T } | { success: false };
+      },
+      current: T | undefined,
+      invalidNoun: string,
+      conflictLabel: string,
+    ): { applied: true; value: T } | { applied: false } => {
+      const parsed = schema.safeParse(filter.value);
+      if (!parsed.success) {
+        hadConflict = true;
+        conflicts.push({
+          filter,
+          reason: `Filter "${filter.label}" does not identify a ${invalidNoun} for ${title}.`,
+        });
+        return { applied: false };
+      }
+      if (current !== undefined && current !== parsed.data) {
+        hadConflict = true;
+        conflicts.push({
+          filter,
+          reason: `Cannot apply "${filter.label}" because ${title} is already ${conflictLabel}.`,
+        });
+        return { applied: false };
+      }
+      return { applied: true, value: parsed.data };
+    };
+
     if (filter.filterKey && filter.value !== undefined) {
       if (
         filter.filterKey === "member" ||
@@ -152,47 +182,27 @@ export function evaluateReportFilters(
             `${title} compares two members; a single-member filter does not narrow the pair.`,
           );
         } else {
-          const parsed = ledgerPartyShortcode.safeParse(filter.value);
-          if (!parsed.success) {
-            hadConflict = true;
-            conflicts.push({
-              filter,
-              reason: `Filter "${filter.label}" does not identify a single member for ${title}.`,
-            });
-          } else if (
-            effectiveMember !== undefined &&
-            effectiveMember !== parsed.data
-          ) {
-            hadConflict = true;
-            conflicts.push({
-              filter,
-              reason: `Cannot apply "${filter.label}" because ${title} is already scoped to another member.`,
-            });
-          } else {
-            effectiveMember = parsed.data;
+          const result = applyShortcodeFilter(
+            ledgerPartyShortcode,
+            effectiveMember,
+            "single member",
+            "scoped to another member",
+          );
+          if (result.applied) {
+            effectiveMember = result.value;
             appliedValue = true;
           }
         }
       } else if (filter.filterKey === "project") {
         if (state.id === "entertainment_spending") {
-          const parsed = projectShortcode.safeParse(filter.value);
-          if (!parsed.success) {
-            hadConflict = true;
-            conflicts.push({
-              filter,
-              reason: `Filter "${filter.label}" does not identify a valid project for ${title}.`,
-            });
-          } else if (
-            effectiveProjectId !== undefined &&
-            effectiveProjectId !== parsed.data
-          ) {
-            hadConflict = true;
-            conflicts.push({
-              filter,
-              reason: `Cannot apply "${filter.label}" because ${title} is already filtered to another project.`,
-            });
-          } else {
-            effectiveProjectId = parsed.data;
+          const result = applyShortcodeFilter(
+            projectShortcode,
+            effectiveProjectId,
+            "valid project",
+            "filtered to another project",
+          );
+          if (result.applied) {
+            effectiveProjectId = result.value;
             appliedValue = true;
           }
         } else {
@@ -200,24 +210,14 @@ export function evaluateReportFilters(
         }
       } else if (filter.filterKey === "spendingCategory") {
         if (state.id === "entertainment_spending") {
-          const parsed = spendingCategoryShortcode.safeParse(filter.value);
-          if (!parsed.success) {
-            hadConflict = true;
-            conflicts.push({
-              filter,
-              reason: `Filter "${filter.label}" does not identify a valid category for ${title}.`,
-            });
-          } else if (
-            effectiveSpendingCategoryId !== undefined &&
-            effectiveSpendingCategoryId !== parsed.data
-          ) {
-            hadConflict = true;
-            conflicts.push({
-              filter,
-              reason: `Cannot apply "${filter.label}" because ${title} is already filtered to another spending category.`,
-            });
-          } else {
-            effectiveSpendingCategoryId = parsed.data;
+          const result = applyShortcodeFilter(
+            spendingCategoryShortcode,
+            effectiveSpendingCategoryId,
+            "valid category",
+            "filtered to another spending category",
+          );
+          if (result.applied) {
+            effectiveSpendingCategoryId = result.value;
             appliedValue = true;
           }
         } else {
@@ -336,19 +336,28 @@ export function filterEntertainmentSpendingReport(
     }
   >();
 
+  const totals = {
+    ticketsCents: 0,
+    travelCents: 0,
+    lodgingCents: 0,
+    otherTripCents: 0,
+  };
   let totalCents = 0;
-  let ticketsCents = 0;
-  let travelCents = 0;
-  let lodgingCents = 0;
-  let otherTripCents = 0;
   let deduplicatedOverlapCount = 0;
+
+  const addToBucket = (
+    target: typeof totals,
+    row: EntertainmentSpendingReport["rows"][number],
+  ) => {
+    if (row.bucket === "tickets") target.ticketsCents += row.costCents;
+    else if (row.bucket === "travel") target.travelCents += row.costCents;
+    else if (row.bucket === "lodging") target.lodgingCents += row.costCents;
+    else target.otherTripCents += row.costCents;
+  };
 
   for (const row of rows) {
     totalCents += row.costCents;
-    if (row.bucket === "tickets") ticketsCents += row.costCents;
-    else if (row.bucket === "travel") travelCents += row.costCents;
-    else if (row.bucket === "lodging") lodgingCents += row.costCents;
-    else otherTripCents += row.costCents;
+    addToBucket(totals, row);
 
     if (row.linkSource === "both_outing_and_project") {
       deduplicatedOverlapCount += 1;
@@ -365,10 +374,7 @@ export function filterEntertainmentSpendingReport(
         totalCents: 0,
       };
       entry.totalCents += row.costCents;
-      if (row.bucket === "tickets") entry.ticketsCents += row.costCents;
-      else if (row.bucket === "travel") entry.travelCents += row.costCents;
-      else if (row.bucket === "lodging") entry.lodgingCents += row.costCents;
-      else entry.otherTripCents += row.costCents;
+      addToBucket(entry, row);
       byMonth.set(month, entry);
     }
   }
@@ -382,10 +388,7 @@ export function filterEntertainmentSpendingReport(
     summary: {
       ...report.summary,
       totalCents,
-      ticketsCents,
-      travelCents,
-      lodgingCents,
-      otherTripCents,
+      ...totals,
       expenseCount: rows.length,
       deduplicatedOverlapCount,
     },
@@ -460,7 +463,7 @@ function checkHighlightCompatibility(
   if (highlight.dimension !== undefined && highlight.key !== undefined) {
     const dim = highlight.dimension;
     const key = highlight.key;
-    const dimLabel = EXPLORE_GROUP_BY_LABELS[dim] ?? dim;
+    const dimLabel = EXPLORE_GROUP_BY_LABELS[dim];
     if (key === OTHER_KEY || key === NONE_KEY) {
       reasons.push(
         `Highlight "${highlight.label}" is a rolled-up or unresolved ${dimLabel.toLowerCase()} group and cannot match records in ${title}.`,

@@ -18,8 +18,6 @@ import {
 } from "~/entity/entities";
 import { entityIntegrity } from "~/integrations/tanstack-query/generated/domains/entityIntegrity.gen";
 import { integrityProblems } from "~/integrations/tanstack-query/generated/domains/integrityProblems.gen";
-import { maintenance } from "~/integrations/tanstack-query/generated/domains/maintenance.gen";
-import { problems } from "~/integrations/tanstack-query/generated/domains/problems.gen";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
@@ -64,16 +62,6 @@ const LENS_OPTIONS: readonly (PickerOption & { value: IntegrityLens })[] = [
 
 const EMPTY_REFERENTIAL_LIVENESS_VIOLATIONS: ReferentialLivenessViolation[] =
   [];
-
-interface EntityIntegrityOperations {
-  problemsReport: typeof problems.report;
-  repairReferentialLiveness: typeof maintenance.repairReferentialLiveness;
-}
-
-const productionOperations: EntityIntegrityOperations = {
-  problemsReport: problems.report,
-  repairReferentialLiveness: maintenance.repairReferentialLiveness,
-};
 
 /** Raw `effect` slug → the badge tone that reads correctly for it. */
 const EFFECT_VARIANT = {
@@ -140,7 +128,6 @@ export function EntityIntegrityTab() {
   return (
     <Stack gap="lg">
       <IntegrityScorecard
-        operations={productionOperations}
         onInspectReferentialLiveness={handleInspectReferentialLiveness}
         onRepaired={handleRepaired}
       />

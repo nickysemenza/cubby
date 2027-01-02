@@ -138,6 +138,13 @@ describe("error-utils uncertain-ack classification", () => {
     expect(isAbortError(directAbort)).toBe(true);
     expect(isAbortError(wrappedAbortViaCause)).toBe(true);
     expect(isAbortError(wrappedAbortViaDiagnostics)).toBe(true);
+    const wrappedAbortPlainObject = {
+      name: "Error",
+      message: "Aborted",
+      cause: directAbort,
+    };
+    expect(isAbortError(wrappedAbortPlainObject)).toBe(true);
+    expect(isUncertainOperationError(wrappedAbortPlainObject)).toBe(false);
     expect(isUncertainOperationError(directAbort)).toBe(false);
     expect(isUncertainOperationError(wrappedAbortViaCause)).toBe(false);
     expect(isUncertainOperationError(wrappedAbortViaDiagnostics)).toBe(false);
@@ -173,6 +180,25 @@ describe("error-utils uncertain-ack classification", () => {
       cause: Object.assign(new Error("Invalid argument"), { code: "EINVAL" }),
     });
     expect(isFetchNetworkTypeError(unrelatedCause)).toBe(false);
+
+    // Cycle-safe traversal via findErrorCause covers originalError and AggregateError.
+    const cyclic: { cause?: unknown } = {};
+    cyclic.cause = cyclic;
+    expect(isAbortError(cyclic)).toBe(false);
+    expect(
+      isAbortError(
+        new AggregateError([new Error("other"), directAbort], "batch failed"),
+      ),
+    ).toBe(true);
+    expect(
+      isFetchNetworkTypeError(
+        Object.assign(new TypeError("wrapped"), {
+          originalError: Object.assign(new Error("reset"), {
+            code: "ECONNRESET",
+          }),
+        }),
+      ),
+    ).toBe(true);
 
     const replayConflict = new OperationError({
       code: "CONFLICT",

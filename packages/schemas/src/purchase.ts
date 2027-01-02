@@ -72,12 +72,6 @@ import { purchaseFilterFields as purchaseBaseFilterFields } from "./generated/en
 import { purchaseFieldEnvelopeSchemas } from "./generated/entity-field-envelopes.purchase.gen";
 const purchaseOut = purchaseFieldEnvelopeSchemas.output;
 
-/**
- * The purchase read shape is exactly the declaration's read projection —
- * every computed field (vendor join, order URL, expense rollups,
- * reconciliation, documents) is declared there with its constraints.
- */
-
 export const splitExpenseOut = z.array(expenseOut);
 
 /** One allocation row as typed: the Purchase code (blank until chosen) and a dollar amount. */
@@ -382,15 +376,7 @@ export type ReclassifyPurchaseDocumentInput = z.infer<
 >;
 
 /**
- * `sum(expenses)` vs `statedTotal`, as a **soft** flag. Nothing rejects a write
- * and nothing back-computes a cost from it — mismatch is often correct.
- * `"unknown"` when no `statedTotal` has been recorded.
- */
-/**
  * Dollars of slack tolerated before `statedTotal` reads as a mismatch.
- *
- * Its reconciliation twin on the ledger side is `HOUSE_TAX_RATE` in ./project,
- * which lives there rather than here because this module imports from that one.
  */
 export const RECONCILIATION_TOLERANCE = 0.01;
 
@@ -475,6 +461,11 @@ export type PurchasePaperwork = NonNullable<
   ReturnType<typeof purchasePaperwork>
 >;
 
+/**
+ * `sum(expenses)` vs `statedTotal`, as a **soft** flag. Nothing rejects a write
+ * and nothing back-computes a cost from it — mismatch is often correct.
+ * `"unknown"` when no `statedTotal` has been recorded.
+ */
 export const reconcilePurchase = (
   p: PurchasePaperworkInput,
 ): PurchaseReconciliation => {

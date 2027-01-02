@@ -7,6 +7,10 @@ import { useMemo } from "react";
 
 import { SyncDayStrip } from "~/domains/account/ui/source-sync-card";
 import {
+  useHouseholdReceiptLookupMutation,
+  useMailHistoryMutation,
+} from "~/domains/email/ui/mail-import-card";
+import {
   HouseholdTag,
   type MemberTarget,
 } from "~/domains/ledger-party/ui/member-scope";
@@ -191,7 +195,6 @@ function MailboxReceiptLookupRow({
 }: {
   mailbox: MailCoverageMailbox;
 }) {
-  const queryClient = useQueryClient();
   const isOther = !mailbox.isSelf;
   const memberParam = isOther ? { member: mailbox.memberId } : {};
   const statusOptions = purchaseImport.mailImport.queryOptions(memberParam);
@@ -200,16 +203,9 @@ function MailboxReceiptLookupRow({
     enabled: mailbox.canControl,
     retry: false,
   });
-  const toggle = useActionMutation({
-    mutationFn: () =>
-      purchaseImport.setHouseholdReceiptLookup.mutationOptions(),
-    success: isOther
-      ? `Updated ${mailbox.memberName}’s household receipt lookup`
-      : "Household receipt lookup updated",
-    error: "Couldn't update household receipt lookup",
-    onSuccess: (data) => {
-      queryClient.setQueryData(statusOptions.queryKey, data);
-    },
+  const toggle = useHouseholdReceiptLookupMutation(statusOptions.queryKey, {
+    isOther,
+    targetName: mailbox.memberName,
   });
 
   const importMailbox = status.data?.mailboxes.find(
@@ -361,8 +357,8 @@ function MailboxHealthCard({
                   {formatCount(waitingShopOrders)}
                 </span>{" "}
                 of {mailbox.isSelf ? "your" : `${ownerFirstName}’s`} Shop{" "}
-                {waitingShopOrders === 1 ? "order is" : "orders are"} waiting on
-                this mailbox.
+                {waitingShopOrders === 1 ? "orders is" : "orders are"} waiting
+                on this mailbox.
               </>
             ) : null}
           </p>
@@ -514,19 +510,14 @@ export function HouseholdMailControls({
   onRefresh: () => void;
 }) {
   const hydrated = useHydrated();
-  const queryClient = useQueryClient();
   const statusOptions = purchaseImport.mailImport.queryOptions({});
   const status = useQuery({
     ...statusOptions,
     retry: false,
   });
-  const historicalToggle = useActionMutation({
-    mutationFn: () => purchaseImport.setMailHistory.mutationOptions(),
+  const historicalToggle = useMailHistoryMutation(statusOptions.queryKey, {
     success: "Historical search updated",
     error: "Couldn't update historical search",
-    onSuccess: (data) => {
-      queryClient.setQueryData(statusOptions.queryKey, data);
-    },
   });
 
   return (

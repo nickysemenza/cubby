@@ -401,6 +401,7 @@ export async function appendOrderPayments(
   db: Database,
   observations: readonly (typeof sourceOrderObservation.$inferSelect)[],
 ): Promise<void> {
+  if (observations.length === 0) return;
   const identities = requestedRows(
     observations.map((row) => ({
       ledgerPartyId: row.ledgerPartyId,
@@ -420,41 +421,39 @@ export async function appendOrderPayments(
     },
     "wanted",
   );
-  const originalPayments = observations.length
-    ? await repositoryQueries(db)
-        .select({
-          payment: purchasePaymentEvidence,
-          original: sourceOrderObservation,
-        })
-        .from(sourceOrderObservation)
-        .innerJoin(
-          purchasePaymentEvidence,
-          or(
-            eq(
-              purchasePaymentEvidence.orderObservationId,
-              sourceOrderObservation.id,
-            ),
-            and(
-              isNull(purchasePaymentEvidence.orderObservationId),
-              eq(
-                purchasePaymentEvidence.sourceClaimId,
-                sourceOrderObservation.sourceClaimId,
-              ),
-              sourceObservationIdentitySql(
-                "purchase",
-                sourceOrderObservation.purchaseId,
-                purchasePaymentEvidence.purchaseId,
-              ),
-            ),
+  const originalPayments = await repositoryQueries(db)
+    .select({
+      payment: purchasePaymentEvidence,
+      original: sourceOrderObservation,
+    })
+    .from(sourceOrderObservation)
+    .innerJoin(
+      purchasePaymentEvidence,
+      or(
+        eq(
+          purchasePaymentEvidence.orderObservationId,
+          sourceOrderObservation.id,
+        ),
+        and(
+          isNull(purchasePaymentEvidence.orderObservationId),
+          eq(
+            purchasePaymentEvidence.sourceClaimId,
+            sourceOrderObservation.sourceClaimId,
           ),
-        ).where(sql`EXISTS (SELECT 1 FROM ${identities.from}
+          sourceObservationIdentitySql(
+            "purchase",
+            sourceOrderObservation.purchaseId,
+            purchasePaymentEvidence.purchaseId,
+          ),
+        ),
+      ),
+    ).where(sql`EXISTS (SELECT 1 FROM ${identities.from}
           WHERE ${sourceOrderObservation.ledgerPartyId} = ${identities.col("ledgerPartyId")}
             AND ${sourceOrderObservation.vendorId} = ${identities.col("vendorId")}
             AND ${sourceOrderObservation.sourceKind} = ${identities.col("sourceKind")}
             AND ${sourceOrderObservation.sourceExternalKey} = ${identities.col("sourceExternalKey")}
             AND ${sourceOrderObservation.orderKey} = ${identities.col("orderKey")}
-            AND ${sourceOrderObservation.checksum} = ${identities.col("checksum")})`)
-    : [];
+            AND ${sourceOrderObservation.checksum} = ${identities.col("checksum")})`);
   const plannedPayments: {
     original: (typeof observations)[number];
     evidenceIndex: number;

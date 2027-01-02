@@ -206,8 +206,8 @@ private struct CalendarContent: View {
         }
         .refreshesCalendarDay(model)
         .task { await model.refreshStaleGoogleCalendars() }
-        .onChange(of: appModel.entityMutationRevision) { _, _ in
-            Task { await model.handleMutation(of: appModel.entityMutationKeys) }
+        .reloadsForEntityChanges(of: model.refreshKeys) {
+            await model.refresh()
         }
         .onChange(of: appModel.navigator.pendingCalendar, initial: true) { _, _ in
             guard case .section = host, let request = appModel.navigator.takeCalendarRequest() else { return }
@@ -518,7 +518,7 @@ private struct CalendarHeader: View {
                 HStack(spacing: CubbyTokens.Space.md) {
                     titleBlock
                     Spacer(minLength: CubbyTokens.Space.sm)
-                    stepper
+                    CalendarStepper(model: model)
                     periodPicker.fixedSize()
                     tools
                 }
@@ -530,7 +530,7 @@ private struct CalendarHeader: View {
                     }
                     HStack(spacing: CubbyTokens.Space.sm) {
                         periodPicker
-                        stepper
+                        CalendarStepper(model: model)
                     }
                 }
             }
@@ -582,8 +582,6 @@ private struct CalendarHeader: View {
         }
         .accessibilityElement(children: .combine)
     }
-
-    private var stepper: some View { CalendarStepper(model: model) }
 
     private var periodPicker: some View {
         Picker(

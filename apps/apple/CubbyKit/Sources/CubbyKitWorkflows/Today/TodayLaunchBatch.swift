@@ -4,17 +4,6 @@ import CubbyKitCore
 import Foundation
 import Synchronization
 
-/// The settled outcomes of Today's batched launch/refresh read (`batch~`).
-/// Each section settles independently so one failing query never blocks or blanks its siblings.
-public struct TodayBatchResult: Sendable {
-    public let tasks: Result<EntityReportOut, any Error>
-    public let events: Result<[CalendarEntry], any Error>
-    public let nutrition: Result<MealNutritionOut, any Error>
-    public let needsYou: Result<NeedsYouListResponse, any Error>
-    public let counts: Result<EntityCounts, any Error>?
-    public let plotCatalog: Result<PlotCatalogOutput, any Error>?
-}
-
 /// One visible section as it settles during the Today launch read.
 public enum TodayBatchUpdate: Sendable {
     case tasks(Result<EntityReportOut, any Error>)
@@ -72,39 +61,6 @@ private enum TodayBatchQuery: String {
 }
 
 extension CubbyClient {
-    /// Fetches Today's independent launch queries in a single `batch~` HTTP POST instead of
-    /// 4–6 separate authenticated requests. When `includePlotCatalog` is true and succeeds, the
-    /// result is also seeded into `plotCatalogCache` so `TodayTrendsModel` proceeds straight to
-    /// `plot.query`. `observability.householdPulse` posts on its own dedicated route so quiet-hours
-    /// auth keeps the database asleep.
-    public func fetchTodayBatch(
-        day: String,
-        calendarDay: EpochDay,
-        includeCounts: Bool,
-        includePlotCatalog: Bool
-    ) async throws -> TodayBatchResult {
-        let queries = TodayBatchQuery.queries(
-            includeCounts: includeCounts, includePlotCatalog: includePlotCatalog)
-        let items = try queries.map { try $0.item(day: day, calendarDay: calendarDay) }
-        let outcomes = try await sendBatch(items)
-        try Task.checkCancellation()
-
-        let byQuery = Dictionary(uniqueKeysWithValues: zip(queries, outcomes))
-        let plotCatalog: Result<PlotCatalogOutput, any Error>? = byQuery[.plotCatalog].map {
-            Self.decodeBatchOutcome($0)
-        }
-        if case .success(let catalog)? = plotCatalog {
-            await seedPlotCatalog(catalog)
-        }
-        return TodayBatchResult(
-            tasks: Self.decodeBatchOutcome(byQuery[.tasks]!),
-            events: Self.todayEvents(byQuery[.events]!, day: calendarDay),
-            nutrition: Self.decodeBatchOutcome(byQuery[.nutrition]!),
-            needsYou: Self.decodeBatchOutcome(byQuery[.needsYou]!),
-            counts: byQuery[.counts].map(Self.todayCounts),
-            plotCatalog: plotCatalog)
-    }
-
     /// Publishes each visible outcome as its NDJSON line completes. On a dropped response, only
     /// the unfinished sections receive the transport error. The catalog still seeds the shared
     /// cache before the caller starts trend queries.

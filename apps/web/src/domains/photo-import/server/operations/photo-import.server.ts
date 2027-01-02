@@ -74,6 +74,18 @@ import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolv
 import { buildCrudServices } from "~/server/http/request-context";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
+function sliceByCounts<T>(
+  flat: readonly T[],
+  counts: readonly number[],
+): T[][] {
+  let offset = 0;
+  return counts.map((count) => {
+    const group = flat.slice(offset, offset + count);
+    offset += count;
+    return group;
+  });
+}
+
 /** Serialize every selected own-photo Image once per operation response. */
 async function publicOwnPhotos<
   T extends { ownPhotos?: readonly RawPhotoProductOwnPhoto[] },
@@ -84,13 +96,14 @@ async function publicOwnPhotos<
     schema: photoProductOwnPhoto,
     rows: rows.flatMap((row) => row.ownPhotos ?? []),
   });
-  let offset = 0;
-  return rows.map(({ ownPhotos, ...row }) => {
-    const count = ownPhotos?.length ?? 0;
-    const group = photos.slice(offset, offset + count);
-    offset += count;
-    return { ...row, ownPhotos: ownPhotos === undefined ? undefined : group };
-  });
+  const groups = sliceByCounts(
+    photos,
+    rows.map((row) => row.ownPhotos?.length ?? 0),
+  );
+  return rows.map(({ ownPhotos, ...row }, index) => ({
+    ...row,
+    ownPhotos: ownPhotos === undefined ? undefined : groups[index]!,
+  }));
 }
 
 export const photoImportHandlers = implementOperationDomain(
@@ -179,16 +192,15 @@ export const photoImportHandlers = implementOperationDomain(
         context.db,
         result.groups.flatMap((group) => group.candidates),
       );
-      let offset = 0;
+      const grouped = sliceByCounts(
+        candidates,
+        result.groups.map((group) => group.candidates.length),
+      );
       return photoRunCandidatesResponse.parse({
-        groups: result.groups.map((group) => {
-          const rows = candidates.slice(
-            offset,
-            offset + group.candidates.length,
-          );
-          offset += group.candidates.length;
-          return { ...group, candidates: rows };
-        }),
+        groups: result.groups.map((group, index) => ({
+          ...group,
+          candidates: grouped[index]!,
+        })),
       });
     },
     productEvidence: async (context, input) => {

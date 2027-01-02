@@ -35,7 +35,7 @@ function Fixture({
   }>;
   header?: string;
   active?: boolean;
-  /** Under the toolbar's 30px toggle. */
+  /** Under the toolbar's 28px dense toggle. */
   dense?: boolean;
 }) {
   return (

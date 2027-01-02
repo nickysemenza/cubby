@@ -135,15 +135,18 @@ export function ExperienceLogDialog({
     // Failing to read a photo never blocks typing the name.
     onError: () => undefined,
   });
-  // Only the photo on screen may fill the form.
+  // Only the photo on screen may fill the form, and never after a Product is chosen.
   const readingId = useRef<string | null>(null);
+  const chosenIdRef = useRef(target.chosenId);
+  chosenIdRef.current = target.chosenId;
   const readPhoto = ({ id, url }: ExperiencePhoto) => {
     readingId.current = id;
     identify.mutate(
       { imageUrls: [url], categoryId: scope.categoryId },
       {
         onSuccess: (read) => {
-          if (readingId.current === id) target.applyPhoto(read);
+          if (readingId.current === id && !chosenIdRef.current)
+            target.applyPhoto(read);
         },
       },
     );
@@ -151,7 +154,7 @@ export function ExperienceLogDialog({
   const photo = useExperiencePhoto(null, {
     // A Product already chosen needs nothing from its photo.
     onUploaded: (uploaded) => {
-      if (!target.chosenId) readPhoto(uploaded);
+      if (!chosenIdRef.current) readPhoto(uploaded);
     },
     onDiscarded: () => {
       readingId.current = null;

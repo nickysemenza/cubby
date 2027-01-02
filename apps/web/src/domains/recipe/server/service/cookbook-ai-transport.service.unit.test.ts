@@ -41,7 +41,6 @@ import {
 import type { Database } from "~/server/db";
 
 import {
-  COOKBOOK_IMAGE_PRIMARY_MODEL,
   type CookbookAiTransportPorts,
   runCookbookDecision,
   runCookbookStructuredExtraction,
@@ -112,9 +111,7 @@ function createPorts(
 
 describe("cookbook-ai-transport.service", () => {
   it("keeps cookbook-spans-v2 JSON Schema provider-safe", () => {
-    expect(COOKBOOK_IMAGE_TRIAGE_FEATURE.model).toBe(
-      COOKBOOK_IMAGE_PRIMARY_MODEL,
-    );
+    expect(COOKBOOK_IMAGE_TRIAGE_FEATURE.model).toBe(VISION_DECISION_MODEL);
 
     const jsonSchema = z.toJSONSchema(cookbookSpansPayloadSchema);
     expect(JSON.stringify(jsonSchema)).not.toContain("prefixItems");
@@ -269,7 +266,6 @@ describe("cookbook-ai-transport.service", () => {
       expect(out).toEqual({ kind: "image", class: "finished_dish" });
       expect(calls).toHaveLength(1);
       expect(calls[0]?.decisionModel).toBe(VISION_DECISION_MODEL);
-      expect(COOKBOOK_IMAGE_PRIMARY_MODEL).toBe(VISION_DECISION_MODEL);
       expect(calls[0]?.images).toEqual([
         { content_type: "image/jpeg", base64: baseImage.imageBase64 },
       ]);
@@ -308,7 +304,7 @@ describe("cookbook-ai-transport.service", () => {
 
       expect(out).toEqual({ kind: "image", class: "decorative_or_logo" });
       expect(calls).toHaveLength(1);
-      expect(calls[0]?.decisionModel).toBe(COOKBOOK_IMAGE_PRIMARY_MODEL);
+      expect(calls[0]?.decisionModel).toBe(VISION_DECISION_MODEL);
       expect(calls[0]?.images).toBeUndefined();
     });
 
@@ -337,7 +333,7 @@ describe("cookbook-ai-transport.service", () => {
 
       expect(out).toEqual({ kind: "image", class: "finished_dish" });
       expect(calls).toHaveLength(1);
-      expect(calls[0]?.decisionModel).toBe(COOKBOOK_IMAGE_PRIMARY_MODEL);
+      expect(calls[0]?.decisionModel).toBe(VISION_DECISION_MODEL);
       expect(calls[0]?.images).toBeUndefined();
     });
   });

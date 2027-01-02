@@ -484,10 +484,8 @@ function memberNext(
       return more ? { o: at.o + shown } : null;
     }
     case "offset": {
-      // Linked rows (graph nodes) come from per-branch pages, so only the
-      // branches' own nextOffset says whether more exists.
-      if (linked) {
-        const more = Object.values(output).some(
+      const hasBranchNextOffset = () =>
+        Object.values(output).some(
           (value) =>
             Array.isArray(value) &&
             value.some(
@@ -496,7 +494,10 @@ function memberNext(
                 "number",
             ),
         );
-        return more && limit ? { o: at.o + limit } : null;
+      // Linked rows (graph nodes) come from per-branch pages, so only the
+      // branches' own nextOffset says whether more exists.
+      if (linked) {
+        return hasBranchNextOffset() && limit ? { o: at.o + limit } : null;
       }
       const next =
         output.nextOffset === undefined ? output.nextCursor : output.nextOffset;
@@ -506,16 +507,7 @@ function memberNext(
       if (total !== undefined)
         return at.o + fetched < total ? { o: at.o + fetched } : null;
       // One offset shared by several branches, each reporting its own next.
-      const branched = Object.values(output).some(
-        (value) =>
-          Array.isArray(value) &&
-          value.some(
-            (branch) =>
-              typeof outputObject.safeParse(branch).data?.nextOffset ===
-              "number",
-          ),
-      );
-      if (branched && limit) return { o: at.o + limit };
+      if (hasBranchNextOffset() && limit) return { o: at.o + limit };
       return limit !== undefined && fetched >= limit
         ? { o: at.o + fetched }
         : null;
@@ -759,6 +751,49 @@ export function pagedRead(
     return base;
   };
 
+  /**
+   * Append projected rows into `target` until adding another row would exceed
+   * `MCP_PAGE_MAX_BYTES` (keeping at least 1 row).
+   */
+  const appendWithinByteBudget = (
+    target: unknown[],
+    rows: readonly unknown[],
+    selection: ReadSelection | null,
+    emptyEnvelopeBytes: number,
+    accBytes: number,
+  ): { added: number; accBytes: number; byteCapped: boolean } => {
+    let added = 0;
+    let totalBytes = accBytes;
+    for (const item of rows) {
+      const projected = selectOne(item, selection);
+      const rowBytes =
+        utf8Bytes(JSON.stringify(projected)) + (target.length > 0 ? 1 : 0);
+      if (
+        target.length > 0 &&
+        emptyEnvelopeBytes + totalBytes + rowBytes > MCP_PAGE_MAX_BYTES
+      ) {
+        return { added, accBytes: totalBytes, byteCapped: true };
+      }
+      target.push(projected);
+      totalBytes += rowBytes;
+      added += 1;
+    }
+    return { added, accBytes: totalBytes, byteCapped: false };
+  };
+
+  /** Shrink `rows` from the tail until the rendered truncated envelope fits. */
+  const fitWithinByteBudget = <T>(
+    rows: unknown[],
+    renderTruncated: (count: number) => T,
+  ): T => {
+    let rendered = renderTruncated(rows.length);
+    while (rows.length > 1 && bytes(rendered) > MCP_PAGE_MAX_BYTES) {
+      rows.pop();
+      rendered = renderTruncated(rows.length);
+    }
+    return rendered;
+  };
+
   /** One page of a member result: rows, continuation, and whether it fits. */
   const pageOf = (
     result: MemberResult,
@@ -842,22 +877,13 @@ export function pagedRead(
       render([], next === "capped" ? null : next, incomplete),
     );
     const selected: unknown[] = [];
-    let accBytes = 0;
-    let byteCapped = false;
-    for (let index = 0; index < available.length; index++) {
-      const projected = selectOne(available[index], selection);
-      const rowBytes =
-        utf8Bytes(JSON.stringify(projected)) + (index > 0 ? 1 : 0);
-      if (
-        index > 0 &&
-        emptyCompleteBytes + accBytes + rowBytes > MCP_PAGE_MAX_BYTES
-      ) {
-        byteCapped = true;
-        break;
-      }
-      selected.push(projected);
-      accBytes += rowBytes;
-    }
+    const { byteCapped } = appendWithinByteBudget(
+      selected,
+      available,
+      selection,
+      emptyCompleteBytes,
+      0,
+    );
 
     if (!byteCapped) {
       const complete = render(
@@ -876,16 +902,12 @@ export function pagedRead(
 
     // Confirm exact byte fit for the truncated envelope (cursor length can vary
     // by a few bytes from the placeholder estimate above); keep at least 1 row.
-    while (
-      selected.length > 1 &&
-      bytes(render(selected, after(selected.length), true)) > MCP_PAGE_MAX_BYTES
-    ) {
-      selected.pop();
-    }
     return {
       fits: true,
       incomplete: true,
-      value: render(selected, after(selected.length), true),
+      value: fitWithinByteBudget(selected, (count) =>
+        render(selected, after(count), true),
+      ),
     };
   };
 
@@ -949,22 +971,16 @@ export function pagedRead(
         call.skip,
         call.skip + Math.min(remaining, windowSize),
       );
-      let added = 0;
-      for (let index = 0; index < available.length; index++) {
-        const projected = selectOne(available[index], selection);
-        const rowBytes =
-          utf8Bytes(JSON.stringify(projected)) + (collected.length > 0 ? 1 : 0);
-        if (
-          collected.length > 0 &&
-          emptyFinalBytes + accBytes + rowBytes > MCP_PAGE_MAX_BYTES
-        ) {
-          byteCapped = true;
-          break;
-        }
-        collected.push(projected);
-        accBytes += rowBytes;
-        added += 1;
-      }
+      const chunkBudget = appendWithinByteBudget(
+        collected,
+        available,
+        selection,
+        emptyFinalBytes,
+        accBytes,
+      );
+      const added = chunkBudget.added;
+      accBytes = chunkBudget.accBytes;
+      byteCapped = chunkBudget.byteCapped;
       offset += added;
       remaining -= added;
       const next = memberNext(
@@ -1015,21 +1031,12 @@ export function pagedRead(
     if (bytes(candidate) <= MCP_PAGE_MAX_BYTES || collected.length <= 1) {
       return candidate;
     }
-    while (
-      collected.length > 1 &&
-      bytes(
-        renderCollected(true, {
-          o: at.o + collected.length,
-          w: cursorWidth(collected.length),
-        }),
-      ) > MCP_PAGE_MAX_BYTES
-    ) {
-      collected.pop();
-    }
-    return renderCollected(true, {
-      o: at.o + collected.length,
-      w: cursorWidth(collected.length),
-    });
+    return fitWithinByteBudget(collected, (count) =>
+      renderCollected(true, {
+        o: at.o + count,
+        w: cursorWidth(count),
+      }),
+    );
   };
 
   return {

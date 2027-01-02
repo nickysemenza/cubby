@@ -357,12 +357,19 @@ struct RecipeWorkflowView: View {
 
 /// Why a recipe's totals are incomplete, from the server's `recipe.costing-coverage` report. It
 /// stays open in the continuous detail and hands the unscaled weight to the scale control.
-private struct RecipeCoverageSection: View {
+struct RecipeCoverageSection: View {
     let recipeID: String
     @Binding var baseWeight: Double?
     @Binding var loaded: Bool
     @Environment(AppModel.self) private var appModel
     @State private var model: ReportSlotModel?
+
+    static func resolveModel(
+        current: ReportSlotModel?, recipeID: String, service: any ReportServing
+    ) -> ReportSlotModel {
+        if let current, current.id == recipeID { return current }
+        return ReportSlotModel(slot: .recipeCostingCoverage, id: recipeID, service: service)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
@@ -378,11 +385,14 @@ private struct RecipeCoverageSection: View {
         }
         .accessibilityIdentifier("recipe.costingCoverage")
         .task(id: recipeID) {
-            let next =
-                model
-                ?? ReportSlotModel(slot: .recipeCostingCoverage, id: recipeID, service: appModel.client)
-            model = next
+            let next = Self.resolveModel(current: model, recipeID: recipeID, service: appModel.client)
+            if model !== next {
+                model = next
+                baseWeight = nil
+                loaded = false
+            }
             await next.refresh()
+            guard !Task.isCancelled, next.id == recipeID else { return }
             baseWeight = next.presentation?.figureValue("weightGrams")
             loaded = true
         }

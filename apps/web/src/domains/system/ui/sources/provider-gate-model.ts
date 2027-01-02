@@ -16,18 +16,14 @@ export const GATE_STATUS_LABEL = {
  */
 export function canClearProviderBlock({
   status,
-  failureClass,
   blockedUntil,
   nowMs,
 }: {
   status?: ProviderGateStatus;
-  failureClass?: string | null;
   blockedUntil?: string | null;
   nowMs: number;
 }): boolean {
-  if ((status ?? failureClass) !== "rate_limited" || !blockedUntil)
-    return false;
-  if (failureClass === "funding_wait") return false;
+  if (status !== "rate_limited" || !blockedUntil) return false;
   const expiresAt = Date.parse(blockedUntil);
   return Number.isFinite(expiresAt) && expiresAt <= nowMs;
 }

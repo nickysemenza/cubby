@@ -110,15 +110,19 @@ struct AuthFlowTests {
         }
     #endif
 
+    static func base64URL(_ data: Data) -> String {
+        data.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
     private func googleCallback(identifier: String, state: String, scheme: String = "cubby") throws -> URL {
         let payload = try JSONSerialization.data(withJSONObject: [
             "identifier": identifier,
             "state": state,
         ])
-        let token = payload.base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
+        let token = Self.base64URL(payload)
         return try #require(URL(string: "\(scheme)://auth/callback#token=\(token)"))
     }
 
@@ -196,11 +200,7 @@ struct AuthFlowTests {
                 #expect(body?["state"] == query?["state"])
                 let verifier = body?["code_verifier"] ?? ""
                 #expect(!verifier.isEmpty)
-                let challenge = Data(SHA256.hash(data: Data(verifier.utf8)))
-                    .base64EncodedString()
-                    .replacingOccurrences(of: "+", with: "-")
-                    .replacingOccurrences(of: "/", with: "_")
-                    .replacingOccurrences(of: "=", with: "")
+                let challenge = Self.base64URL(Data(SHA256.hash(data: Data(verifier.utf8))))
                 #expect(challenge == query?["code_challenge"])
                 return (
                     200,

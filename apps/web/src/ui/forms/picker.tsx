@@ -114,11 +114,6 @@ interface PickerCommonProps<TId extends string> {
   enterPicks?: TId;
 }
 
-/**
- * What a record picker picks: the noun its strings use, the shortcode type and
- * prefix a typed code is checked against, and the hook that resolves selected
- * codes to their rows. Fixed for a picker's lifetime.
- */
 /** A record-valued picker: the value is the whole selected row. */
 interface PickerRecordProps<TId extends string> {
   multiple?: false;
@@ -503,10 +498,6 @@ function selectedLabelOf(value: ComboboxItem | undefined) {
   return value.name;
 }
 
-// ---------------------------------------------------------------------------
-// Shared rendering
-// ---------------------------------------------------------------------------
-
 const fieldFrameClass = (compact: boolean | undefined) =>
   cn(
     inputFrameClassName,
@@ -854,10 +845,6 @@ function sortByGroup<TId extends string>(items: ComboboxItem<TId>[]) {
     })
     .map(({ item }) => item);
 }
-
-// ---------------------------------------------------------------------------
-// Search mode (single or multiple)
-// ---------------------------------------------------------------------------
 
 /** The Create row's value: a real list item, so arrows and Enter reach it. */
 const CREATE_ROW_ID = "__picker-create__";
@@ -1693,10 +1680,6 @@ function SearchPicker<TId extends string>({
   );
 }
 
-// ---------------------------------------------------------------------------
-// Inline presentation
-// ---------------------------------------------------------------------------
-
 /** A roster this short reads at a glance; longer ones get a search input. */
 const INLINE_SEARCH_THRESHOLD = 8;
 
@@ -1869,10 +1852,6 @@ function InlinePicker<TId extends string>({
     </div>
   );
 }
-
-// ---------------------------------------------------------------------------
-// Choose mode
-// ---------------------------------------------------------------------------
 
 /**
  * Base UI `Select`, not a read-only Combobox: Combobox's root `readOnly`
@@ -2049,10 +2028,6 @@ function ChoosePicker<TId extends string>({
     </div>
   );
 }
-
-// ---------------------------------------------------------------------------
-// Segmented mode
-// ---------------------------------------------------------------------------
 
 /**
  * Every option inline as one bordered button group — for a handful of view

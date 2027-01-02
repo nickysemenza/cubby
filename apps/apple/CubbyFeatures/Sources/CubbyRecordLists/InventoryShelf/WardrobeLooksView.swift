@@ -7,6 +7,12 @@
     import UIKit
 
     struct WardrobeLooksView: View {
+        static func validLookName(_ raw: String) -> String? {
+            let title = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !title.isEmpty, title.utf16.count <= 120 else { return nil }
+            return title
+        }
+
         @Environment(AppModel.self) private var app
         @State private var looks: [WardrobeLook]?
         @State private var failure: String?
@@ -259,28 +265,24 @@
         }
 
         private func undoEdit(_ token: String) async {
-            guard !isWorking else { return }
-            isWorking = true
-            failure = nil
-            defer { isWorking = false }
-            do {
-                try await WardrobeClient(app: app).undo(token, entity: .inventorySet)
-                editUndo = nil
-                await reload()
-            } catch {
-                failure = error.userMessage
-            }
+            await undo(token) { editUndo = nil }
         }
 
         private func undoRemoval(_ token: String) async {
+            await undo(token) {
+                removalUndo = nil
+                isDeleted = false
+            }
+        }
+
+        private func undo(_ token: String, onSuccess: () -> Void) async {
             guard !isWorking else { return }
             isWorking = true
             failure = nil
             defer { isWorking = false }
             do {
                 try await WardrobeClient(app: app).undo(token, entity: .inventorySet)
-                removalUndo = nil
-                isDeleted = false
+                onSuccess()
                 await reload()
             } catch {
                 failure = error.userMessage
@@ -395,8 +397,7 @@
         }
 
         private var canSave: Bool {
-            let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            return !title.isEmpty && title.count <= 120 && !selected.isEmpty
+            WardrobeLooksView.validLookName(name) != nil && !selected.isEmpty
         }
 
         private var matches: [InventoryShelfItem] {
@@ -453,13 +454,15 @@
         }
 
         private func save() async {
-            guard !saving, canSave else { return }
+            guard !saving, let title = WardrobeLooksView.validLookName(name), !selected.isEmpty else {
+                return
+            }
             saving = true
             failure = nil
             defer { saving = false }
             do {
                 let draft = WardrobeLookDraft(
-                    name: name, productIDs: selected.map(\.rawValue),
+                    name: title, productIDs: selected.map(\.rawValue),
                     inspirationPhoto: sharePhoto ? photoData : nil
                 )
                 let result = try await lookSave.save(

@@ -39,7 +39,6 @@ import {
   extractEmailCandidatePreview,
   type EmailCandidateChoice,
 } from "./candidate-extraction";
-import { ingestGmailMessages } from "./ingest";
 import { isRetainedMoneyMail } from "./mail-relevance-rules";
 import {
   interpretMailRelevance,
@@ -54,16 +53,11 @@ import {
 } from "./triage";
 import { productionMailTriage, productionMailRelevance } from "./triage-model";
 
-type IngestPorts = Pick<
-  Parameters<typeof ingestGmailMessages>[2],
-  "triage" | "relevance" | "candidateChoice" | "storage"
->;
 /** Freeze member-requested work; Gmail and model IO belong to its Job. */
 export async function reclassifyEmails(
   db: Database,
   rawInput: ReclassifyEmailsInput,
   actor: ActorContext,
-  _ports: IngestPorts = {},
 ): Promise<ReclassifyEmailsOut> {
   const input = reclassifyEmailsInput.parse(rawInput);
   const emails = await ownedEmails(db, [...new Set(input.ids)], actor);

@@ -85,18 +85,24 @@ struct DiaryEntryReviewSheet: View {
         .interactiveDismissDisabled(isWorking)
     }
 
+    private func selectedEntrySection(_ entry: DiaryEntrySelection, food: MealNutritionFoodManual)
+        -> some View
+    {
+        Section("Selected entry") {
+            entryLabel(entry)
+            DiaryEntryReviewEvidence(evidence: food.evidence.valueIfPresent ?? nil)
+            if let usda = food.usda {
+                LabeledContent("Nutrition source", value: usda.food.description)
+            }
+        }
+    }
+
     @ViewBuilder private var editorSections: some View {
         switch mode {
         case .edit:
             if let entry = entries.first, case .manual(let original) = entry.food {
                 let food = refreshedManualFood ?? original
-                Section("Selected entry") {
-                    entryLabel(entry)
-                    DiaryEntryReviewEvidence(evidence: food.evidence.valueIfPresent ?? nil)
-                    if let usda = food.usda {
-                        LabeledContent("Nutrition source", value: usda.food.description)
-                    }
-                }
+                selectedEntrySection(entry, food: food)
                 DiaryEntryReviewManualFields(draft: $manualDraft)
                     .disabled(isWorking || manualNeedsRefresh)
                 Section {
@@ -118,13 +124,7 @@ struct DiaryEntryReviewSheet: View {
             if entries.count == 1, let entry = entries.first,
                 case .manual(let food) = entry.food
             {
-                Section("Selected entry") {
-                    entryLabel(entry)
-                    DiaryEntryReviewEvidence(evidence: food.evidence.valueIfPresent ?? nil)
-                    if let usda = food.usda {
-                        LabeledContent("Nutrition source", value: usda.food.description)
-                    }
-                }
+                selectedEntrySection(entry, food: food)
                 DiaryEntryReviewRelinkFields(model: model, entry: entry, food: food, draft: $relinkDraft)
                     .disabled(isWorking)
                 Section {

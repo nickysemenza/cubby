@@ -384,10 +384,6 @@ export type SourceRevisionFence = {
   readonly mode: SourceRevisionFenceMode;
   /** Contributing `table:<TableName>` compute keys read by the declaration. */
   readonly tableComputes: readonly string[];
-  /** Highest monotonic `DerivedDirtyTarget.version` observed across contributing tables at capture (`"0"` if empty). */
-  readonly sourceVersion: string;
-  /** Highest monotonic `DerivedDirtyTarget.version` among explicitly captured rows for this obligation (`null` for sweeps/rebuilds). */
-  readonly capturedVersion: string | null;
   /** Per-table max monotonic `DerivedDirtyTarget.version` observed before compute (`"0"` if absent). */
   readonly tableSourceVersions: Readonly<Record<string, string>>;
   /** Per-table deterministic `(entityId, version)` digest & row count observed before compute. */
@@ -536,15 +532,6 @@ async function readSourceRevisions(
   };
 }
 
-function maxNumericVersion(versions: Iterable<string>): string {
-  let max = 0n;
-  for (const raw of versions) {
-    const value = BigInt(raw);
-    if (value > max) max = value;
-  }
-  return max.toString();
-}
-
 /**
  * Capture the source-revision snapshot across all contributing source tables
  * (and any explicitly observed captured rows) before running `compute()` or
@@ -562,8 +549,6 @@ export async function captureSourceRevisionFence(
     return {
       mode,
       tableComputes: [],
-      sourceVersion: "0",
-      capturedVersion: null,
       tableSourceVersions: {},
       tableDigests: {},
       broadSentinelVersions: {},
@@ -576,8 +561,6 @@ export async function captureSourceRevisionFence(
     return {
       mode,
       tableComputes: [],
-      sourceVersion: "0",
-      capturedVersion: null,
       tableSourceVersions: {},
       tableDigests: {},
       broadSentinelVersions: {},
@@ -591,16 +574,11 @@ export async function captureSourceRevisionFence(
   const relevantCapturedRows = capturedRows.filter((row) =>
     tableComputeSet.has(row.compute),
   );
-  const capturedVersion = relevantCapturedRows.length
-    ? maxNumericVersion(relevantCapturedRows.map((row) => row.version))
-    : null;
   const computes = [...tableComputeSet].sort();
   if (!computes.length) {
     return {
       mode,
       tableComputes: [],
-      sourceVersion: "0",
-      capturedVersion,
       tableSourceVersions: {},
       tableDigests: {},
       broadSentinelVersions: {},
@@ -636,12 +614,9 @@ export async function captureSourceRevisionFence(
       if (advanced) staleAtCapture = true;
     }
   }
-  const sourceVersion = maxNumericVersion(Object.values(tableSourceVersions));
   return {
     mode,
     tableComputes: computes,
-    sourceVersion,
-    capturedVersion,
     tableSourceVersions,
     tableDigests,
     broadSentinelVersions,

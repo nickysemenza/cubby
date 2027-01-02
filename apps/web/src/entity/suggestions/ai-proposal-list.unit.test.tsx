@@ -103,6 +103,24 @@ describe("AiProposalList accept all", () => {
     expect(screen.getByRole("button", { name: /Accept all/ })).toBeDisabled();
     expect(screen.getByRole("button", { name: /Reject all/ })).toBeEnabled();
   });
+
+  it("never double-invokes row callbacks when Accept all is triggered while an earlier row is pending", async () => {
+    const first = Promise.withResolvers<void>();
+    const onAccept = vi.fn(async (id: string) => {
+      if (id === "a") await first.promise;
+    });
+    setup({ onAccept });
+
+    const acceptAllButton = screen.getByRole("button", { name: /Accept all/ });
+    fireEvent.click(acceptAllButton);
+    // All rows optimistically disappear immediately so later rows cannot be clicked again.
+    expect(screen.queryByText("Spool of cable")).toBeNull();
+    expect(screen.queryByText("Box of screws")).toBeNull();
+
+    first.resolve();
+    await waitFor(() => expect(onAccept).toHaveBeenCalledTimes(3));
+    expect(onAccept.mock.calls.map(([id]) => id)).toEqual(["a", "b", "c"]);
+  });
 });
 
 describe("AiProposalList evidence", () => {

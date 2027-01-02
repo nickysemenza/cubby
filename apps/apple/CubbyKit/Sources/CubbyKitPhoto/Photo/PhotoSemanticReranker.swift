@@ -263,11 +263,7 @@ public struct FoundationModelsPhotoSemanticModel: PhotoSemanticModel {
                 candidate is supported by the evidence.
                 """)
         let prompt = renderPrompt(evidence: evidence, candidates: candidates)
-        #if compiler(>=6.4)
-            let options = GenerationOptions(samplingMode: .greedy)
-        #else
-            let options = GenerationOptions(sampling: .greedy)
-        #endif
+        let options = GenerationOptions(samplingMode: .greedy)
         do {
             let response = try await session.respond(
                 to: prompt, generating: GeneratedPhotoReranking.self,

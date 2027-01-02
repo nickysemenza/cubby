@@ -35,6 +35,10 @@ import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
+import {
+  containsWordSequence,
+  ingredientWordTokens,
+} from "./recipe-instructions";
 import type { RecipeTreeNode, RecipeTreeRow } from "./recipe-tree";
 import type { RecipeWorkflowModel, SummaryLine } from "./recipe-workflow-model";
 import { summaryLineFor } from "./recipe-workflow-model";
@@ -290,14 +294,20 @@ export function cookIngredientPath(
   local: readonly CookIngredientOccurrence[],
   all: readonly CookIngredientOccurrence[],
 ): string | undefined {
-  const key = name.toLowerCase();
+  const key = name.trim().toLowerCase();
+  const keyTokens = ingredientWordTokens(key);
   const exact = (row: CookIngredientOccurrence) =>
     row.resolved.name.toLowerCase() === key ||
     row.authoredName?.toLowerCase() === key;
   const loose = (row: CookIngredientOccurrence) =>
+    keyTokens.length > 0 &&
     [row.resolved.name, row.authoredName].some((value) => {
-      const candidate = value?.toLowerCase();
-      return candidate && (candidate.includes(key) || key.includes(candidate));
+      if (!value) return false;
+      const candidateTokens = ingredientWordTokens(value.toLowerCase());
+      return (
+        containsWordSequence(candidateTokens, keyTokens) ||
+        containsWordSequence(keyTokens, candidateTokens)
+      );
     });
   for (const [rows, matches] of [
     [local, exact],

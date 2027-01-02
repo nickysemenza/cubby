@@ -1,6 +1,6 @@
 import type { RecipeCreateInput } from "@cubby/schemas/entity-contracts/recipe";
 import { buildNutrition } from "@cubby/schemas/nutrition";
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { raceUniqueInsert, withTestDb } from "tooling/test/test-setup";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
@@ -99,6 +99,73 @@ describe("upsertRecipe", () => {
       .where(eq(recipe.cookbookId, book.id))
       .orderBy(asc(recipe.name));
     expect(rows).toEqual([{ name: "Stored Soup" }, { name: "Stored Stew" }]);
+  });
+
+  it("serializes concurrent cookbook upserts carrying sourceRecipeId against title-only locks", async () => {
+    const book = await insertFieldsFixture(ctx.db, "cookbook", {
+      name: "Synthetic Lock Cookbook",
+      rawJson: makeCookbookExtraction(),
+      sourceLabel: "synthetic-lock.epub",
+    });
+    const title = "Synthetic Shared Lock Tart";
+    const legacy = await insertFieldsFixture(ctx.db, "recipe", {
+      name: title,
+      cookbookId: book.id,
+      cookbookSourceRecipeId: null,
+    });
+
+    // Hold the title advisory lock inside a concurrent title-only transaction
+    // while a sourceRecipeId + legacyRecipeId upsert starts; both must acquire
+    // the shared title lock so the second caller waits and updates the same row.
+    const { winner, loser } = await raceUniqueInsert(ctx, {
+      winner: ({ releaseSignal, markWinnerReady }) =>
+        getDb(ctx.db).transaction(async (tx) => {
+          const titleLock = `cookbook-recipe:${book.id}:title:synthetic shared lock tart`;
+          await tx.execute(
+            sql`SELECT pg_advisory_xact_lock(hashtextextended(${titleLock}::text, 0))`,
+          );
+          markWinnerReady();
+          await releaseSignal;
+          return legacy.id;
+        }),
+      loser: () =>
+        upsertCookbookRecipe(
+          makeRecipeInput({
+            name: title,
+            sections: [
+              {
+                name: "Base",
+                ingredients: [
+                  ingredientRef(testIngredients[0]!.id, {
+                    amounts: [{ value: 1, unit: "cup" }],
+                  }),
+                ],
+                instructions: [{ instruction: "Bake until golden" }],
+              },
+            ],
+          }),
+          {
+            id: book.id,
+            name: "Synthetic Lock Cookbook",
+            sourceRecipeId: "src-lock-1",
+            legacyRecipeId: legacy.id,
+          },
+          ctx.db,
+          ctx.actor,
+        ),
+    });
+
+    expect(loser.id).toBe(winner);
+    const rows = await getDb(ctx.db)
+      .select({
+        id: recipe.id,
+        cookbookSourceRecipeId: recipe.cookbookSourceRecipeId,
+      })
+      .from(recipe)
+      .where(eq(recipe.cookbookId, book.id));
+    expect(rows).toEqual([
+      { id: legacy.id, cookbookSourceRecipeId: "src-lock-1" },
+    ]);
   });
 
   it("can be called multiple times without conflicts", async () => {

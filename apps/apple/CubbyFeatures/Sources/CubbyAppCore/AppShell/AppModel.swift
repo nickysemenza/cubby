@@ -116,8 +116,7 @@ package final class AppModel {
     /// available immediately so opening persistent state cannot block the Photos tab.
     package let photoLibrary = PhotoLibraryStore()
     /// The single register of device-local and companion work in progress, read by the iOS bottom
-    /// accessory, the macOS sidebar, and Activity's "This device" section (replaces the old
-    /// `localExecutionLabel`).
+    /// accessory, the macOS sidebar, and Activity's "This device" section.
     package let backgroundActivity = BackgroundActivityCenter()
     package var photoImportFlows: [PhotoImportRunFlow] = []
     var photoImportRecoveryTasks: [URL: Task<Void, Never>] = [:]
@@ -244,7 +243,7 @@ package final class AppModel {
     private func makePhotoClassificationSweep() -> PhotoClassificationSweep {
         let sweep = PhotoClassificationSweep(
             analysisStore: photoAnalysisStore!, library: photoLibrary,
-            window: Self.persistedAnalysisWindow, paused: Self.persistedAnalysisPaused,
+            window: persistedAnalysisWindow, paused: persistedAnalysisPaused,
             isParticipating: participation.automaticWork)
         let matches = photoMatches
         sweep.onClassified = { id, snapshot in matches.markAnalysis([id: snapshot]) }
@@ -330,7 +329,7 @@ package final class AppModel {
             let catalogCleanup = stopLocalCatalogSync(clearStore: false)
             sessionGeneration += 1
             let photoImports = detachPhotoImports()
-            PhotoImportNotificationCoordinator.shared.suspendRegistration()
+            let detachedNotifications = PhotoImportNotificationCoordinator.shared.detachForServerSwitch()
             credential = nil
             accountID = nil
             phase = .restoring
@@ -348,7 +347,8 @@ package final class AppModel {
                 async let spotlightCleanup: Void = spotlight.wipe(before: generation)
                 await catalogCleanup?.value
                 await AppHooks.stopHealth()
-                await PhotoImportNotificationCoordinator.shared.stop(client: previousClient)
+                await PhotoImportNotificationCoordinator.shared.endDetachedSession(
+                    detachedNotifications, client: previousClient)
                 for queue in commits { await queue.waitUntilStopped() }
                 await photoImports.value
                 await spotlightCleanup
@@ -441,14 +441,14 @@ package final class AppModel {
         }
     }
 
-    private static var persistedAnalysisWindow: PhotoAnalysisWindow {
-        UserDefaults.standard.string(forKey: "photoAnalysisWindow").flatMap(
+    var persistedAnalysisWindow: PhotoAnalysisWindow {
+        defaults.string(forKey: "photoAnalysisWindow").flatMap(
             PhotoAnalysisWindow.init(rawValue:))
             ?? .thisYear
     }
 
-    private static var persistedAnalysisPaused: Bool {
-        UserDefaults.standard.bool(forKey: "photoAnalysisPaused")
+    var persistedAnalysisPaused: Bool {
+        defaults.bool(forKey: "photoAnalysisPaused")
     }
 
     /// Synchronous offline model for unit tests; never touches Keychain or the network.
@@ -541,7 +541,7 @@ package final class AppModel {
     }
 
     /// Waits for the last session's cleanup, including any that starts meanwhile.
-    private func finishCleanup() async {
+    func finishCleanup() async {
         while let running = cleanup {
             await running.value
             if cleanup == running { cleanup = nil }

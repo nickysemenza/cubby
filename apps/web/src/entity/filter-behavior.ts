@@ -4,29 +4,28 @@ import { taskStatusSchema } from "@cubby/schemas/task-fields";
 import { resolveDueRange } from "~/entity/presentation/task-options";
 import { resolveDateRange } from "~/lib/date-range-presets";
 
-interface ProductPurchaseDateRangeFilters {
-  purchaseDateFrom?: string;
-  purchaseDateTo?: string;
+function dateWindow(
+  from: string,
+  to: string,
+  presence?: string,
+): (preset: string | undefined) => FilterPatch {
+  return (preset) => {
+    if (presence && (preset === "has" || preset === "none")) {
+      return { [presence]: preset };
+    }
+    const { dateFrom, dateTo } = resolveDateRange(preset);
+    const filters: FilterPatch = {};
+    if (dateFrom) filters[from] = dateFrom;
+    if (dateTo) filters[to] = dateTo;
+    return filters;
+  };
 }
 
-type ProductPurchaseDateFilters = FilterPatch &
-  (
-    | { purchaseDatePresenceFilter: "has" | "none" }
-    | ProductPurchaseDateRangeFilters
-  );
-
-export const resolveProductPurchaseDateFilter = (
-  preset: string | undefined,
-): ProductPurchaseDateFilters => {
-  if (preset === "has" || preset === "none") {
-    return { purchaseDatePresenceFilter: preset };
-  }
-  const { dateFrom, dateTo } = resolveDateRange(preset);
-  const filters: FilterPatch & ProductPurchaseDateRangeFilters = {};
-  if (dateFrom) filters.purchaseDateFrom = dateFrom;
-  if (dateTo) filters.purchaseDateTo = dateTo;
-  return filters;
-};
+export const resolveProductPurchaseDateFilter = dateWindow(
+  "purchaseDateFrom",
+  "purchaseDateTo",
+  "purchaseDatePresenceFilter",
+);
 
 export const resolveExpenseCount = (value: string | undefined) =>
   value === "has" || value === "none"
@@ -43,16 +42,6 @@ export const resolveVendorPurchases = (value: string | undefined) =>
       : value
         ? { purchaseCountMin: Number(value) }
         : {};
-
-function dateWindow(from: string, to: string, presence?: string) {
-  return (preset: string | undefined) => {
-    if (presence && (preset === "has" || preset === "none")) {
-      return { [presence]: preset };
-    }
-    const { dateFrom, dateTo } = resolveDateRange(preset);
-    return { [from]: dateFrom, [to]: dateTo };
-  };
-}
 
 export const resolveLatestPurchaseDate = dateWindow(
   "latestPurchaseDateFrom",

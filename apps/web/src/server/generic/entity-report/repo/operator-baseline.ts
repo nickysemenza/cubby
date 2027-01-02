@@ -2,10 +2,6 @@ import { auditLogActionSchema } from "@cubby/schemas/audit";
 import { scoredEntities, type ScoredEntity } from "@cubby/schemas/data-quality";
 import { evidenceRouteLabel } from "@cubby/schemas/data-sources";
 import { entitySchema, type Entity } from "@cubby/schemas/entity";
-import {
-  shortcodeEntities,
-  type ShortcodeEntity,
-} from "@cubby/schemas/entity-manifest";
 import type {
   EntityReportOut,
   OperatorHealth,
@@ -43,6 +39,7 @@ import {
   openQuestionForMember,
 } from "~/server/db/tables/needs-you";
 import { readRecordOriginHops } from "~/server/entity-kernel/plugins";
+import { isShortcodeEntity } from "~/server/entity-kernel/repo/entity-identity";
 import { automaticAuditRowSql } from "~/server/generic/audit-log/repo/audit-log";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 import { readPendingDerived } from "~/server/generic/derived/repo/read";
@@ -474,9 +471,11 @@ type OperatorBaseline = {
   operator: OperatorSummary;
 };
 
-const SHORTCODE_ENTITIES = new Set<string>(shortcodeEntities);
-const isShortcodeEntity = (value: string): value is ShortcodeEntity =>
-  SHORTCODE_ENTITIES.has(value);
+const formatFieldList = (fields: readonly string[]): string => {
+  const shown = fields.slice(0, 6).join(", ");
+  const more = fields.length > 6 ? ` +${fields.length - 6}` : "";
+  return `${shown}${more}`;
+};
 
 function originHopRow(hop: RecordTrace["hops"][number]): ReportRecordRow {
   const target = hop.record ?? hop.run ?? null;
@@ -494,9 +493,7 @@ function originHopRow(hop: RecordTrace["hops"][number]): ReportRecordRow {
   const lines: NonNullable<ReportRecordRow["lines"]> = [];
   if (hop.reason) lines.push({ text: hop.reason, tone: "muted" });
   if (hop.fields.length) {
-    const shown = hop.fields.slice(0, 6).join(", ");
-    const more = hop.fields.length > 6 ? ` +${hop.fields.length - 6}` : "";
-    lines.push({ text: `${shown}${more}`, tone: "muted" });
+    lines.push({ text: formatFieldList(hop.fields), tone: "muted" });
   }
   return {
     entity: targetEntity,
@@ -799,7 +796,7 @@ export async function buildOperatorBaseline(
       entity: row.run ? "run" : null,
       id: row.run,
       key: `audit:${row.id}`,
-      title: `${auditLogActionSchema.safeParse(row.action).success ? row.action[0]!.toUpperCase() + row.action.slice(1) : row.action}${row.fields?.length ? ` · ${row.fields.slice(0, 6).join(", ")}${row.fields.length > 6 ? ` +${row.fields.length - 6}` : ""}` : ""}`,
+      title: `${auditLogActionSchema.safeParse(row.action).success ? row.action[0]!.toUpperCase() + row.action.slice(1) : row.action}${row.fields?.length ? ` · ${formatFieldList(row.fields)}` : ""}`,
       trailing: null,
       at: row.at,
       badges: [{ label: row.automatic ? "Cubby" : row.channel, tone: "muted" }],

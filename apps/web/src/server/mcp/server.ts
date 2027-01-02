@@ -381,7 +381,7 @@ export function handleMcpRequest(
 ): Promise<Response> {
   // `?surface=apps` serves only MCP App UI tools + resources on the same
   // OAuth-protected `/api/mcp` resource so clients can pair it with a
-  // Code-Mode portal without duplicating 46 operational tools in context.
+  // Code-Mode portal without duplicating all operational tools in context.
   if (scope === "purchase_repair")
     return Promise.resolve(new Response(null, { status: 401 }));
   const handler =

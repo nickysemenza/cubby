@@ -89,7 +89,10 @@ import type {
   EntityRepository,
   EntitySortContract,
 } from "~/server/entity-kernel/adapter";
-import { deletedWithImages } from "~/server/entity-kernel/adapter";
+import {
+  bindEntityKernelContext,
+  deletedWithImages,
+} from "~/server/entity-kernel/adapter";
 import { loadImageWriteHooks } from "~/server/entity-kernel/plugins";
 import { createAppError } from "~/server/errors/app-error";
 import type {
@@ -636,56 +639,54 @@ export function createEntityCrud<
             )
           : before;
       await config.rules?.check?.(tx, id, values, before);
-      if (entityManifest[config.entity].auditable) {
-        // Audit values retain the same dollar-number shape as entity reads.
-        const moneyFields = new Set<string>(
-          entityFieldModels[config.entity].storage
-            .filter((field) => field.specialized === "minor-unit-money")
-            .map((field) => field.key),
-        );
-        const snapshot = (
-          row: InferSelectModel<TTable> & RelationSnapshot<TRelKey>,
-        ) => ({
-          ...row,
-          ...storedDateRanges(config.entity, row),
-          ...Object.fromEntries(
-            Object.entries(row)
-              .filter(([key]) => moneyFields.has(key))
-              .map(([key, value]) => [
-                key,
-                value === null ? null : minorToMoney(z.bigint().parse(value)),
-              ]),
-          ),
+      // Audit values retain the same dollar-number shape as entity reads.
+      const moneyFields = new Set<string>(
+        entityFieldModels[config.entity].storage
+          .filter((field) => field.specialized === "minor-unit-money")
+          .map((field) => field.key),
+      );
+      const snapshot = (
+        row: InferSelectModel<TTable> & RelationSnapshot<TRelKey>,
+      ) => ({
+        ...row,
+        ...storedDateRanges(config.entity, row),
+        ...Object.fromEntries(
+          Object.entries(row)
+            .filter(([key]) => moneyFields.has(key))
+            .map(([key, value]) => [
+              key,
+              value === null ? null : minorToMoney(z.bigint().parse(value)),
+            ]),
+        ),
+      });
+      const from = snapshot({ ...before, ...relationsBefore });
+      const to = snapshot({ ...before, ...updated, ...relationsAfter });
+      const changes = computeChanges<Record<string, unknown>>(from, to, [
+        ...new Set<string>([
+          ...(config.auditUpdateFields ??
+            entityFieldModels[config.entity].audit),
+          ...Object.keys(relationsAfter),
+        ]),
+      ]);
+      if (changes)
+        await logAuditEntry(tx, actor, {
+          entityKind: config.entity,
+          entityId: id,
+          action: "update",
+          changes,
         });
-        const from = snapshot({ ...before, ...relationsBefore });
-        const to = snapshot({ ...before, ...updated, ...relationsAfter });
-        const changes = computeChanges<Record<string, unknown>>(from, to, [
-          ...new Set<string>([
-            ...(config.auditUpdateFields ??
-              entityFieldModels[config.entity].audit),
-            ...Object.keys(relationsAfter),
-          ]),
-        ]);
-        if (changes)
-          await logAuditEntry(tx, actor, {
-            entityKind: config.entity,
-            entityId: id,
-            action: "update",
-            changes,
-          });
-        await settleFieldEdits(
-          databaseForTransaction(tx),
-          actor,
-          fieldsPlan,
-          id,
-          // Suggestions also follow fields that history leaves out.
-          computeChanges<Record<string, unknown>>(
-            from,
-            to,
-            fieldsPlan ? [...fieldsPlan.reads] : [],
-          ),
-        );
-      }
+      await settleFieldEdits(
+        databaseForTransaction(tx),
+        actor,
+        fieldsPlan,
+        id,
+        // Suggestions also follow fields that history leaves out.
+        computeChanges<Record<string, unknown>>(
+          from,
+          to,
+          fieldsPlan ? [...fieldsPlan.reads] : [],
+        ),
+      );
       // Re-read on `tx`: the new state is uncommitted, so another pool
       // connection would neither see it nor be free to.
       return readOutput
@@ -1035,14 +1036,7 @@ export function defineRepository<
         lifecycle.delete,
         async (transactionDb) => {
           const result = await deleteInTransaction(
-            {
-              ...ctx,
-              db: transactionDb,
-              services: {
-                ...ctx.services,
-                recipeCosting: ctx.services.recipeCosting.bindTo(transactionDb),
-              },
-            },
+            bindEntityKernelContext(ctx, transactionDb),
             ids,
           );
           // Keep change intent inside the snapshot owner so isolation and

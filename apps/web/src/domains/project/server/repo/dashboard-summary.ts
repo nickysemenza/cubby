@@ -1,6 +1,6 @@
 /**
  * `project.dashboardSummary` — everything `/projects?view=overview` renders
- * in one bounded round trip (replaces the old fetch-all `project.dashboard`):
+ * in one bounded round trip:
  * summary counts, the active-project list (with rollups), per-project task
  * status breakdown, upcoming tasks, Needs Attention items, filter option
  * sets (including the year chips), the completed-project count, and the
@@ -36,6 +36,7 @@ import {
 import { sumBy, uniq } from "es-toolkit";
 
 import { expenseDerivedCostRead } from "~/domains/expense/server/repo/expense-derived-read";
+import { effectiveExpenseProjectSql } from "~/domains/expense/server/repo/expense-inheritance";
 import { projectScaffold } from "~/domains/project/server/repo/lookup";
 import { effectiveTaskDueDateSql } from "~/domains/task/server/repo/helpers";
 import { taskScaffold } from "~/domains/task/server/repo/lookup";
@@ -162,10 +163,7 @@ export async function projectDashboardSummary(
       .from(project)
       .where(notDeleted(project)),
     // Year chips come from the DATA, deliberately unscoped by the current
-    // filters — the Date row must offer the same years on every tab. They
-    // used to be reduced client-side from the Data view's fetch-alls, which
-    // are `enabled: view === "data"`, so a fresh Overview/Analytics load
-    // showed only the relative presets.
+    // filters — the Date row must offer the same years on every tab.
     getDb(db)
       .selectDistinct({ year: sql<string>`to_char(${expense.date}, 'YYYY')` })
       .from(expense)
@@ -307,9 +305,17 @@ export async function projectDashboardSummary(
           ),
         )
       : Promise.resolve(0),
-    // Expense.date is required; only Projects and Tasks can be hidden solely
-    // because their date is missing.
-    Promise.resolve(0),
+    dateFilterActive
+      ? countWhere(
+          db,
+          expense,
+          and(
+            notDeleted(expense),
+            scopedOrInbox(effectiveExpenseProjectSql()),
+            isNull(expense.date),
+          ),
+        )
+      : Promise.resolve(0),
     computeAttentionItems(db, { projectIds: ids }),
     expandedProjectIds.length > 0
       ? committedRead
@@ -340,9 +346,7 @@ export async function projectDashboardSummary(
   // descendants, so summing it across a flat set counts a matched child twice:
   // once inside its parent's rollup and again as its own row. That was measured
   // at +$120,000 on estimate and +$107,600 on committed for one parent/child
-  // pair. An earlier comment here called this a "per-top-level-id sum" and
-  // accepted the double count as a judgment call; `ids` was never top-level, so
-  // there was no trade-off to accept.
+  // pair.
   //
   // Deliberate consequence: a root's subtree pulls in descendants OUTSIDE the
   // current filter — filter to `in_progress` with an in-progress parent and a
@@ -351,18 +355,8 @@ export async function projectDashboardSummary(
   // worth keeping.
   // `allRows` already carries every live project's parentProjectId — the single
   // query the subtree load makes — so this costs no extra round trip.
-  const parentById = new Map(
-    allRows.map((row) => [row.id, row.parentProjectId]),
-  );
-  const inScope = new Set(ids);
-  const scopeRoots = ids.filter((id) => {
-    let parent = parentById.get(id);
-    while (parent != null) {
-      if (inScope.has(parent)) return false;
-      parent = parentById.get(parent);
-    }
-    return true;
-  });
+  const scopeRootSet = findScopeRootIds(ids, allRows);
+  const scopeRoots = ids.filter((id) => scopeRootSet.has(id));
   const totalMoney = (value: (id: ProjectId) => number) =>
     dollars(sumBy(scopeRoots, (id) => cents(value(id))));
   const actualSpend = totalMoney((id) => subtreeOf(id).actualSpent);
@@ -475,4 +469,35 @@ export async function projectDashboardSummary(
     },
     completedCount,
   };
+}
+
+/**
+ * Projects in `ids` whose ancestor chain contains no other project in `ids`.
+ * Cycle-guarded so corrupt parent loops never spin.
+ */
+export function findScopeRootIds(
+  ids: readonly ProjectId[],
+  allRows: ReadonlyArray<{ id: ProjectId; parentProjectId: ProjectId | null }>,
+): Set<ProjectId> {
+  const parentById = new Map(
+    allRows.map((row) => [row.id, row.parentProjectId]),
+  );
+  const inScope = new Set(ids);
+  const roots = new Set<ProjectId>();
+  for (const id of ids) {
+    const seen = new Set<ProjectId>([id]);
+    let parent = parentById.get(id);
+    let isRoot = true;
+    while (parent != null) {
+      if (seen.has(parent)) break;
+      if (inScope.has(parent)) {
+        isRoot = false;
+        break;
+      }
+      seen.add(parent);
+      parent = parentById.get(parent);
+    }
+    if (isRoot) roots.add(id);
+  }
+  return roots;
 }

@@ -86,4 +86,43 @@ describe("withContextCapture", () => {
       parseSpy.mockRestore();
     }
   });
+
+  it("extracts usage from SSE streams that start with event: lines", async () => {
+    const recorder = createContextRecorder();
+    const response = new Response(
+      [
+        "event: message_start",
+        `data: ${JSON.stringify({
+          type: "message_start",
+          message: {
+            usage: {
+              input_tokens: 45,
+              cache_read_input_tokens: 15,
+              cache_creation_input_tokens: 5,
+            },
+          },
+        })}`,
+        "",
+        "event: message_stop",
+        'data: {"type":"message_stop"}',
+        "",
+      ].join("\n"),
+      { headers: { "content-type": "text/event-stream" } },
+    );
+    const wrapped = withContextCapture(async () => response, recorder);
+    await wrapped("https://example.invalid/messages", {
+      method: "POST",
+      body: JSON.stringify({
+        model: "synthetic-anthropic",
+        messages: [{ role: "user", content: "Synthetic prompt" }],
+      }),
+    });
+    await recorder.settled();
+    expect(recorder.take()?.calls[0]).toMatchObject({
+      model: "synthetic-anthropic",
+      inputTokens: 65,
+      cachedTokens: 15,
+      estimated: false,
+    });
+  });
 });

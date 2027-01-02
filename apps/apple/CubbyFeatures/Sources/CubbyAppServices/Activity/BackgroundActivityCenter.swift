@@ -52,8 +52,6 @@ package final class BackgroundActivityCenter {
     private var transientActivities: [String: BackgroundActivity] = [:]
     @ObservationIgnored private var cancelHandlers: [String: () -> Void] = [:]
 
-    /// PR 2 will bind this to the real device-participation setting; until then every device
-    /// participates and sees every activity.
     package var participationEnabled = true
 
     /// The producer retains its source, including closure adapters, for its reporting lifetime.

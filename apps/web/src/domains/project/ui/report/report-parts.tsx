@@ -1,3 +1,4 @@
+import { COST_TYPE_LABELS } from "@cubby/schemas/expense-fields";
 import type { WorkedBy } from "@cubby/schemas/project-report";
 import { WORKED_BY_LABELS } from "@cubby/schemas/project-report";
 import { cn } from "cn";
@@ -9,16 +10,12 @@ import { ChartSwatch, patternFill } from "~/ui/data-ink/chart-card";
 import { HEAT_CLASSES, heatBucket } from "~/ui/data-ink/heat-scale";
 
 export const REPORT_COST_COLUMNS = [
-  ["materials", "Materials"],
-  ["services", "Services"],
-  ["tools", "Tools"],
+  ["materials", COST_TYPE_LABELS.materials],
+  ["services", COST_TYPE_LABELS.services],
+  ["tools", COST_TYPE_LABELS.tools],
 ] as const;
 
-export const REPORT_COST_LABELS = {
-  materials: "Materials",
-  services: "Services",
-  tools: "Tools",
-} as const;
+export const REPORT_COST_LABELS = COST_TYPE_LABELS;
 
 const formatRange = (
   range: { low: number; high: number },

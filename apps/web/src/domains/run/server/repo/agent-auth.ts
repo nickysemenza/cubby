@@ -20,12 +20,7 @@ import {
 import { ledgerParty } from "~/server/db/schema";
 import { PURCHASE_AGENT_OAUTH_CLIENT_ID } from "~/server/lib/agent-delegation-token";
 
-export {
-  PURCHASE_AGENT_OAUTH_CLIENT_ID,
-  issuePurchaseAgentDelegation,
-  verifyPurchaseAgentDelegation,
-  type PurchaseAgentDelegationClaims,
-} from "~/server/lib/agent-delegation-token";
+export { PURCHASE_AGENT_OAUTH_CLIENT_ID } from "~/server/lib/agent-delegation-token";
 
 const PURCHASE_AGENT_OAUTH_SOFTWARE_ID = "cubby-purchase-agent-v1";
 export const PURCHASE_AGENT_OAUTH_COOKIE = "cubby_purchase_agent_oauth";

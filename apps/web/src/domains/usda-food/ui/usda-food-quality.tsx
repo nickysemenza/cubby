@@ -131,16 +131,8 @@ export function UsdaFoodChecklistTab({
   ].sort((a, b) => checkOrder(a) - checkOrder(b) || b.weight - a.weight);
 
   const effectiveScore = breakdown ? breakdown.score : (quality?.score ?? null);
-  const points =
-    breakdown?.totalWeight ??
-    breakdown?.expectedWeight ??
-    quality?.totalWeight ??
-    0;
-  const earned =
-    breakdown?.earnedWeight ??
-    breakdown?.satisfiedWeight ??
-    quality?.earnedWeight ??
-    0;
+  const points = breakdown?.totalWeight ?? quality?.totalWeight ?? 0;
+  const earned = breakdown?.earnedWeight ?? quality?.earnedWeight ?? 0;
   const scoreHalved = breakdown?.scoreHalved ?? quality?.halved ?? false;
   const blankReason = breakdown?.blankReason ?? quality?.blankReason ?? null;
   const blankReasonText =
@@ -179,6 +171,7 @@ export function UsdaFoodChecklistTab({
     >
       {checks.map((check) => {
         const missing = check.state === "gap";
+        const exempt = check.state === "excepted";
         return (
           <li key={check.check} className="grid min-w-0 gap-1 py-2">
             <div className="flex flex-wrap items-baseline gap-x-2">
@@ -190,7 +183,7 @@ export function UsdaFoodChecklistTab({
                   missing ? "text-warning-ink" : "text-muted-foreground"
                 }
               >
-                {missing ? "Missing" : "Passed"}
+                {missing ? "Missing" : exempt ? "Exempt" : "Passed"}
               </span>
               <span className="text-muted-foreground tabular-nums">
                 {check.weightLabel} · {check.weight}{" "}

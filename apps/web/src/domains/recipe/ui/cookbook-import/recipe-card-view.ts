@@ -6,6 +6,10 @@ import type {
 import type { ImportRecipe } from "@cubby/schemas/import-recipe";
 
 import type { ParsedLineRow, SubRecipeLink } from "../parsed-ingredient-table";
+import {
+  alternateIngredientNames,
+  primaryIngredientName,
+} from "../recipe-form/ingredient-line-utils";
 
 const cookbookLineAmounts = (
   parsed: CookbookIngredientLine["parsed"],
@@ -116,17 +120,11 @@ export const parsedLinesFor = (
 ): ParsedLineRow[][] =>
   item.sections.map((section) =>
     section.ingredients.map((line) => {
-      const alternatives =
-        line.parsed.items_relation === "alternate"
-          ? line.parsed.items
-              .slice(1)
-              .map((alt) => alt.name.trim())
-              .filter((name) => name.length > 0)
-          : [];
+      const alternatives = alternateIngredientNames(line.parsed);
       return {
         raw: line.raw,
         parsed: {
-          name: line.parsed.items[0]?.name ?? "",
+          name: primaryIngredientName(line.parsed),
           amounts: cookbookLineAmounts(line.parsed),
           modifier: line.parsed.modifier ?? null,
           ...(alternatives.length > 0 ? { alternatives } : {}),

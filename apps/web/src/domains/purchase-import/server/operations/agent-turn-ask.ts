@@ -1,5 +1,9 @@
 import type { R2Bucket } from "@cloudflare/workers-types";
-import { runEntityId, sha256HexSchema } from "@cubby/schemas/identifiers";
+import {
+  runEntityId,
+  sha256HexSchema,
+  type RunId,
+} from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
 import { PURCHASE_AGENT_TURN_FEATURE } from "~/domains/run/server/repo/run-work-retirement";
@@ -83,6 +87,15 @@ export function agentTurnCacheKey(runId: string, inputHash: string): string {
   ]);
 }
 
+async function inputHashForRequestHash(input: {
+  runId: RunId;
+  generation: string;
+  requestHash: string;
+}): Promise<string> {
+  const envelope = buildAnswerEnvelope(agentTurnAsk, input);
+  return answerInputHashOf(envelope);
+}
+
 /** Canonical `Answer.inputHash` for an agent turn, shared by R2 and legacy Neon fallback. */
 export async function agentTurnInputHash(input: {
   runId: string;
@@ -90,12 +103,11 @@ export async function agentTurnInputHash(input: {
   request: z.JSONType;
 }): Promise<string> {
   const requestHash = await sha256CanonicalJson(input.request);
-  const envelope = buildAnswerEnvelope(agentTurnAsk, {
+  return inputHashForRequestHash({
     runId: runEntityId.parse(input.runId),
     generation: input.generation,
     requestHash,
   });
-  return answerInputHashOf(envelope);
 }
 
 /**
@@ -494,12 +506,11 @@ export async function runAgentTurn(
         );
       }
 
-      const envelope = buildAnswerEnvelope(agentTurnAsk, {
+      const inputHash = await inputHashForRequestHash({
         runId: parsedRunId,
         generation,
         requestHash,
       });
-      const inputHash = await answerInputHashOf(envelope);
       const cacheKey = agentTurnCacheKey(parsedRunId, inputHash);
 
       const readResult = await readArchiveJsonBlob(bucket, {

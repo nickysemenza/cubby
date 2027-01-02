@@ -31,7 +31,6 @@ import {
   type ResolvedBasis,
 } from "./field-suggest";
 
-export type CatalogRow = DecisionCatalogRow;
 type Option = DecisionCatalogRow["options"][number];
 
 const suggestControlSchema = z
@@ -112,7 +111,7 @@ function fieldOptions(spec: FieldSuggestDecision): Option[] {
   }));
 }
 
-function fieldRow(key: (typeof suggestFieldKeys)[number]): CatalogRow {
+function fieldRow(key: (typeof suggestFieldKeys)[number]): DecisionCatalogRow {
   const [rawEntity = "", field = ""] = key.split(".");
   const entity = z.enum(shortcodeEntities).parse(rawEntity);
   const fieldModel = entityFieldByKey(entity, field);
@@ -160,6 +159,6 @@ function fieldRow(key: (typeof suggestFieldKeys)[number]): CatalogRow {
   };
 }
 
-export function fieldDecisionRows(): CatalogRow[] {
+export function fieldDecisionRows(): DecisionCatalogRow[] {
   return suggestFieldKeys.map(fieldRow);
 }

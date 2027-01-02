@@ -2,6 +2,22 @@ import { CURRENT_MEMBER_FILTER } from "@cubby/schemas/values/filter";
 import { FILTER_ANY, FILTER_NONE } from "../../filter-sentinel-fields.js";
 import { defineEntityPresentation } from "../definition.js";
 
+const UNLOCATED_BASE_FILTERS = [
+  { id: "ledgerExpectedQuantity", value: "positive" },
+  { id: "location", value: [FILTER_NONE] },
+  { id: "servingAsLocations", value: "none" },
+  { id: "stockTracked", value: "none" },
+  { id: "components", value: "none" },
+];
+
+const UNLOCATED_BASE_COLUMNS = {
+  ledgerExpectedQuantity: true,
+  location: true,
+  servingAsLocations: true,
+  stockTracked: true,
+  components: true,
+};
+
 export const productPresentation = defineEntityPresentation({
   searchFacts: ["model", "price"],
   titleField: "name",
@@ -468,13 +484,7 @@ export const productPresentation = defineEntityPresentation({
         // admitting the parent too reports one gap twice and less precisely.
         // Verified on production: all 25 kit parents leave, and every genuinely
         // unaccounted component stays.
-        filters: [
-          { id: "ledgerExpectedQuantity", value: "positive" },
-          { id: "location", value: [FILTER_NONE] },
-          { id: "servingAsLocations", value: "none" },
-          { id: "stockTracked", value: "none" },
-          { id: "components", value: "none" },
-        ],
+        filters: [...UNLOCATED_BASE_FILTERS],
         sort: [{ id: "price", desc: true }],
         // Every half of the signal: a filled Expected beside an empty Location,
         // not a bin, not a kit, still undecided on stock tracking.
@@ -482,13 +492,7 @@ export const productPresentation = defineEntityPresentation({
         // NULL for this entire cohort, so it renders `—` on every row, and a dash
         // reads as "unknown" when the actual fact is "none".
         layout: {
-          columnVisibility: {
-            ledgerExpectedQuantity: true,
-            location: true,
-            servingAsLocations: true,
-            stockTracked: true,
-            components: true,
-          },
+          columnVisibility: { ...UNLOCATED_BASE_COLUMNS },
         },
       },
       {
@@ -507,11 +511,7 @@ export const productPresentation = defineEntityPresentation({
         // consumables this view exists to exclude, and doing so lands you back at
         // ~1,600 rows. When a count here looks reassuring, check `unlocated`.
         filters: [
-          { id: "ledgerExpectedQuantity", value: "positive" },
-          { id: "location", value: [FILTER_NONE] },
-          { id: "servingAsLocations", value: "none" },
-          { id: "stockTracked", value: "none" },
-          { id: "components", value: "none" },
+          ...UNLOCATED_BASE_FILTERS,
           {
             id: "categoryFeature",
             value: ["tools", "tool-accessories", "storage"],
@@ -520,11 +520,7 @@ export const productPresentation = defineEntityPresentation({
         sort: [{ id: "price", desc: true }],
         layout: {
           columnVisibility: {
-            ledgerExpectedQuantity: true,
-            location: true,
-            servingAsLocations: true,
-            stockTracked: true,
-            components: true,
+            ...UNLOCATED_BASE_COLUMNS,
             categoryId: true,
             categoryFeature: true,
           },
@@ -554,11 +550,7 @@ export const productPresentation = defineEntityPresentation({
         // column expands to `projectPresenceFilter: "has"`, which
         // `relatedWhereConditions` already implements generically.
         filters: [
-          { id: "ledgerExpectedQuantity", value: "positive" },
-          { id: "location", value: [FILTER_NONE] },
-          { id: "servingAsLocations", value: "none" },
-          { id: "stockTracked", value: "none" },
-          { id: "components", value: "none" },
+          ...UNLOCATED_BASE_FILTERS,
           { id: "related:product.projects", value: [FILTER_ANY] },
         ],
         sort: [{ id: "price", desc: true }],
@@ -567,11 +559,7 @@ export const productPresentation = defineEntityPresentation({
           // registry, and a filtered column that cannot be seen reads as an
           // unexplained row count.
           columnVisibility: {
-            ledgerExpectedQuantity: true,
-            location: true,
-            servingAsLocations: true,
-            stockTracked: true,
-            components: true,
+            ...UNLOCATED_BASE_COLUMNS,
             "related:product.projects": true,
           },
         },

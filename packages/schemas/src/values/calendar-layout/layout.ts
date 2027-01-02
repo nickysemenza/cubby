@@ -231,7 +231,9 @@ export function stackRow(
   const lane = (index: number): boolean[] => {
     while (lanes.length <= index)
       lanes.push(Array.from({ length: cols }, () => false));
-    return lanes[index] ?? [];
+    const row = lanes[index];
+    if (!row) throw new Error(`Invalid lane index: ${index}`);
+    return row;
   };
   const free = (index: number, from: number, to: number) => {
     const taken = lane(index);

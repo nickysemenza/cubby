@@ -41,34 +41,38 @@ import {
 
 const ctx = withTestDb();
 
-describe("product category hierarchy", () => {
-  it("attributes an inherited spending-category block to the category that set it", async () => {
-    const base = {
+const createCategory = (
+  name: string,
+  overrides: Partial<Parameters<typeof createProductCategory>[1]> = {},
+) =>
+  createProductCategory(
+    ctx.db,
+    {
       spendingCategoryId: null,
+      spendingCategoryMode: "inherit",
       aliases: [],
       description: null,
+      parentId: null,
       sortOrder: 0,
       feature: null,
-    };
-    const { output: parent } = await createProductCategory(
-      ctx.db,
+      ...overrides,
+      name,
+    },
+    ctx.actor,
+  );
+
+describe("product category hierarchy", () => {
+  it("attributes an inherited spending-category block to the category that set it", async () => {
+    const { output: parent } = await createCategory(
+      "Synthetic category with explicit block",
       {
-        ...base,
-        name: "Synthetic category with explicit block",
         parentId: taxonomyShortcode("tools"),
         spendingCategoryMode: "blocked",
       },
-      ctx.actor,
     );
-    const { output: child } = await createProductCategory(
-      ctx.db,
-      {
-        ...base,
-        name: "Synthetic inheriting category",
-        parentId: parent.id,
-        spendingCategoryMode: "inherit",
-      },
-      ctx.actor,
+    const { output: child } = await createCategory(
+      "Synthetic inheriting category",
+      { parentId: parent.id },
     );
     const readResolution = async (id: ProductCategoryShortcode) =>
       (await readProductCategory(ctx.db, id))?.fieldResolutions
@@ -97,35 +101,24 @@ describe("product category hierarchy", () => {
       { inventoryTagPresets: ["Seasonal care", "For donation"] },
       ctx.actor,
     );
-    const createCategory = (
+    const createCategoryWithTags = (
       name: string,
       parentId: ProductCategoryShortcode,
       inventoryTagPresets: string[],
       hiddenInventoryTagPresets: string[],
     ) =>
-      createProductCategory(
-        ctx.db,
-        {
-          spendingCategoryId: null,
-          spendingCategoryMode: "inherit",
-          name,
-          aliases: [],
-          description: null,
-          parentId,
-          sortOrder: 0,
-          feature: null,
-          inventoryTagPresets,
-          hiddenInventoryTagPresets,
-        },
-        ctx.actor,
-      );
-    const group = await createCategory(
+      createCategory(name, {
+        parentId,
+        inventoryTagPresets,
+        hiddenInventoryTagPresets,
+      });
+    const group = await createCategoryWithTags(
       "Synthetic stock tag group",
       apparel,
       [" Check   seams ", "Check seams"],
       ["Needs tailoring", "Seasonal care"],
     );
-    const leaf = await createCategory(
+    const leaf = await createCategoryWithTags(
       "Synthetic stock tag leaf",
       group.output.id,
       ["Needs tailoring", "For donation"],
@@ -207,34 +200,12 @@ describe("product category hierarchy", () => {
   });
 
   it("counts live products across a subtree and reports the inherited feature", async () => {
-    const group = await createProductCategory(
-      ctx.db,
-      {
-        spendingCategoryId: null,
-        spendingCategoryMode: "inherit",
-        name: "Counted group",
-        aliases: [],
-        description: null,
-        parentId: taxonomyShortcode("tools"),
-        sortOrder: 0,
-        feature: null,
-      },
-      ctx.actor,
-    );
-    const type = await createProductCategory(
-      ctx.db,
-      {
-        spendingCategoryId: null,
-        spendingCategoryMode: "inherit",
-        name: "Counted type",
-        aliases: [],
-        description: null,
-        parentId: group.output.id,
-        sortOrder: 0,
-        feature: null,
-      },
-      ctx.actor,
-    );
+    const group = await createCategory("Counted group", {
+      parentId: taxonomyShortcode("tools"),
+    });
+    const type = await createCategory("Counted type", {
+      parentId: group.output.id,
+    });
     await createProductIdentityFixture(
       ctx.db,
       makeProductInput({ name: "Group product", categoryId: group.output.id }),
@@ -303,21 +274,7 @@ describe("product category hierarchy", () => {
       name: string,
       feature: "books" | "tools" | "electronics" | null,
       parentId: ProductCategoryShortcode | null = null,
-    ) =>
-      createProductCategory(
-        ctx.db,
-        {
-          spendingCategoryId: null,
-          spendingCategoryMode: "inherit",
-          name,
-          aliases: [],
-          description: null,
-          parentId,
-          sortOrder: 0,
-          feature,
-        },
-        ctx.actor,
-      );
+    ) => createCategory(name, { feature, parentId });
     const parent = await create("Synthetic feature parent", "books");
     const otherParent = await create(
       "Synthetic alternate parent",
@@ -434,22 +391,7 @@ describe("product category hierarchy", () => {
       name: string,
       stockTracked: boolean | null,
       parentId: ProductCategoryShortcode | null = null,
-    ) =>
-      createProductCategory(
-        ctx.db,
-        {
-          spendingCategoryId: null,
-          spendingCategoryMode: "inherit",
-          name,
-          aliases: [],
-          description: null,
-          parentId,
-          sortOrder: 0,
-          feature: null,
-          stockTracked,
-        },
-        ctx.actor,
-      );
+    ) => createCategory(name, { stockTracked, parentId });
     const root = await create("Synthetic untracked root", false);
     const group = await create(
       "Synthetic inheriting group",
@@ -535,48 +477,13 @@ describe("product category hierarchy", () => {
   });
 
   it("returns a root-first path and rejects a cycle or fourth level", async () => {
-    const root = await createProductCategory(
-      ctx.db,
-      {
-        spendingCategoryId: null,
-        spendingCategoryMode: "inherit",
-        name: "Custom root",
-        aliases: [],
-        description: null,
-        parentId: null,
-        sortOrder: 0,
-        feature: null,
-      },
-      ctx.actor,
-    );
-    const group = await createProductCategory(
-      ctx.db,
-      {
-        spendingCategoryId: null,
-        spendingCategoryMode: "inherit",
-        name: "Custom group",
-        aliases: [],
-        description: null,
-        parentId: root.output.id,
-        sortOrder: 0,
-        feature: null,
-      },
-      ctx.actor,
-    );
-    const type = await createProductCategory(
-      ctx.db,
-      {
-        spendingCategoryId: null,
-        spendingCategoryMode: "inherit",
-        name: "Custom type",
-        aliases: [],
-        description: null,
-        parentId: group.output.id,
-        sortOrder: 0,
-        feature: null,
-      },
-      ctx.actor,
-    );
+    const root = await createCategory("Custom root");
+    const group = await createCategory("Custom group", {
+      parentId: root.output.id,
+    });
+    const type = await createCategory("Custom type", {
+      parentId: group.output.id,
+    });
 
     const readOptions = createProductCategoryOptionsReader(ctx.db);
     const [options, siblingOptions] = await expectStatementBudget(
@@ -608,50 +515,13 @@ describe("product category hierarchy", () => {
       ),
     ).rejects.toThrow("descendants");
     await expect(
-      createProductCategory(
-        ctx.db,
-        {
-          spendingCategoryId: null,
-          spendingCategoryMode: "inherit",
-          name: "Too deep",
-          aliases: [],
-          description: null,
-          parentId: type.output.id,
-          sortOrder: 0,
-          feature: null,
-        },
-        ctx.actor,
-      ),
+      createCategory("Too deep", { parentId: type.output.id }),
     ).rejects.toThrow("at most 3 levels");
 
-    const destinationRoot = await createProductCategory(
-      ctx.db,
-      {
-        spendingCategoryId: null,
-        spendingCategoryMode: "inherit",
-        name: "Destination root",
-        aliases: [],
-        description: null,
-        parentId: null,
-        sortOrder: 0,
-        feature: null,
-      },
-      ctx.actor,
-    );
-    const destinationGroup = await createProductCategory(
-      ctx.db,
-      {
-        spendingCategoryId: null,
-        spendingCategoryMode: "inherit",
-        name: "Destination group",
-        aliases: [],
-        description: null,
-        parentId: destinationRoot.output.id,
-        sortOrder: 0,
-        feature: null,
-      },
-      ctx.actor,
-    );
+    const destinationRoot = await createCategory("Destination root");
+    const destinationGroup = await createCategory("Destination group", {
+      parentId: destinationRoot.output.id,
+    });
     await expect(
       updateProductCategory(
         ctx.db,
@@ -719,68 +589,20 @@ describe("product category hierarchy", () => {
     ).rejects.toThrow("behavior binding");
 
     await expect(
-      createProductCategory(
-        ctx.db,
-        {
-          spendingCategoryId: null,
-          spendingCategoryMode: "inherit",
-          name: "Second food root",
-          aliases: [],
-          description: null,
-          parentId: null,
-          sortOrder: 0,
-          feature: "food",
-        },
-        ctx.actor,
-      ),
+      createCategory("Second food root", { feature: "food" }),
     ).rejects.toMatchObject({
       cause: { constraint: "ProductCategory_feature_live_unique" },
     });
   });
 
   it("rejects moving food or ISBN subtrees away from their evidence roots", async () => {
-    const foodType = await createProductCategory(
-      ctx.db,
-      {
-        spendingCategoryId: null,
-        spendingCategoryMode: "inherit",
-        name: "Evidence food type",
-        aliases: [],
-        description: null,
-        parentId: taxonomyShortcode("food"),
-        sortOrder: 0,
-        feature: null,
-      },
-      ctx.actor,
-    );
-    const bookType = await createProductCategory(
-      ctx.db,
-      {
-        spendingCategoryId: null,
-        spendingCategoryMode: "inherit",
-        name: "Evidence book type",
-        aliases: [],
-        description: null,
-        parentId: taxonomyShortcode("books"),
-        sortOrder: 0,
-        feature: null,
-      },
-      ctx.actor,
-    );
-    const unboundRoot = await createProductCategory(
-      ctx.db,
-      {
-        spendingCategoryId: null,
-        spendingCategoryMode: "inherit",
-        name: "Unbound evidence destination",
-        aliases: [],
-        description: null,
-        parentId: null,
-        sortOrder: 0,
-        feature: null,
-      },
-      ctx.actor,
-    );
+    const foodType = await createCategory("Evidence food type", {
+      parentId: taxonomyShortcode("food"),
+    });
+    const bookType = await createCategory("Evidence book type", {
+      parentId: taxonomyShortcode("books"),
+    });
+    const unboundRoot = await createCategory("Unbound evidence destination");
     await createProductIdentityFixture(
       ctx.db,
       makeProductInput({
@@ -819,34 +641,10 @@ describe("product category hierarchy", () => {
   });
 
   it("refuses a food move that would remove an inherited household trade", async () => {
-    const foodType = await createProductCategory(
-      ctx.db,
-      {
-        spendingCategoryId: null,
-        spendingCategoryMode: "inherit",
-        name: "Inherited trade food type",
-        aliases: [],
-        description: null,
-        parentId: taxonomyShortcode("food"),
-        sortOrder: 0,
-        feature: null,
-      },
-      ctx.actor,
-    );
-    const destination = await createProductCategory(
-      ctx.db,
-      {
-        spendingCategoryId: null,
-        spendingCategoryMode: "inherit",
-        name: "Inherited trade destination",
-        aliases: [],
-        description: null,
-        parentId: null,
-        sortOrder: 0,
-        feature: null,
-      },
-      ctx.actor,
-    );
+    const foodType = await createCategory("Inherited trade food type", {
+      parentId: taxonomyShortcode("food"),
+    });
+    const destination = await createCategory("Inherited trade destination");
     await getDb(ctx.db).transaction(async (tx) => {
       const held = holdFieldsValues(
         "project",
@@ -902,37 +700,15 @@ describe("product category hierarchy", () => {
   });
 
   it("blocks assigning products to groupOnly categories and refuses toggling while products remain", async () => {
-    const group = await createProductCategory(
-      ctx.db,
-      {
-        spendingCategoryId: null,
-        spendingCategoryMode: "inherit",
-        name: "Group Only Parent",
-        aliases: [],
-        description: null,
-        parentId: taxonomyShortcode("tools"),
-        sortOrder: 0,
-        feature: null,
-        groupOnly: true,
-      },
-      ctx.actor,
-    );
+    const group = await createCategory("Group Only Parent", {
+      parentId: taxonomyShortcode("tools"),
+      groupOnly: true,
+    });
     expect(group.output.groupOnly).toBe(true);
 
-    const leaf = await createProductCategory(
-      ctx.db,
-      {
-        spendingCategoryId: null,
-        spendingCategoryMode: "inherit",
-        name: "Assignable Tool Leaf",
-        aliases: [],
-        description: null,
-        parentId: group.output.id,
-        sortOrder: 0,
-        feature: null,
-      },
-      ctx.actor,
-    );
+    const leaf = await createCategory("Assignable Tool Leaf", {
+      parentId: group.output.id,
+    });
     expect(leaf.output.groupOnly).toBe(false);
 
     // Direct assignment on product create is refused.

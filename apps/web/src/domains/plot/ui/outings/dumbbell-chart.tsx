@@ -10,6 +10,8 @@ import {
 } from "~/ui/data-ink/chart-card";
 import { EChart } from "~/ui/data-ink/echarts";
 
+import { reportChartStyle } from "./report-kit";
+
 interface DumbbellItem {
   id: string;
   label: string;
@@ -68,64 +70,36 @@ export function DumbbellChart({
       item.valueA,
       item.valueB,
     ]);
-    const dataA = reversed
-      .map((item, idx) =>
-        item.valueA !== null
-          ? { value: [item.valueA, idx], itemId: item.id }
-          : null,
-      )
-      .filter(
-        (d): d is { value: [number, number]; itemId: string } => d !== null,
-      );
-    const dataB = reversed
-      .map((item, idx) =>
-        item.valueB !== null
-          ? { value: [item.valueB, idx], itemId: item.id }
-          : null,
-      )
-      .filter(
-        (d): d is { value: [number, number]; itemId: string } => d !== null,
-      );
+    const endpointData = (pick: (item: DumbbellItem) => number | null) =>
+      reversed.flatMap((item, idx) => {
+        const val = pick(item);
+        return val !== null
+          ? [{ value: [val, idx] as [number, number], itemId: item.id }]
+          : [];
+      });
+    const dataA = endpointData((item) => item.valueA);
+    const dataB = endpointData((item) => item.valueB);
+    const style = reportChartStyle(tokens);
 
     return {
       animation: false,
       grid: { top: 12, right: 20, bottom: 26, left: 140, containLabel: false },
-      tooltip: {
-        trigger: "axis",
-        axisPointer: { type: "shadow" },
-        backgroundColor: tokens.card,
-        borderColor: tokens.border,
-        textStyle: {
-          color: tokens.foreground,
-          fontFamily: tokens.fontSans,
-          fontSize: 12,
-        },
-      },
-      xAxis: {
-        type: "value",
+      tooltip: style.tooltip("axis"),
+      xAxis: style.valueAxis({
         min,
         max,
-        axisLine: { lineStyle: { color: tokens.border } },
-        splitLine: { lineStyle: { color: tokens.border, type: "dashed" } },
-        axisLabel: {
-          color: tokens.mutedForeground,
-          fontFamily: tokens.fontMono,
-          fontSize: 11,
-        },
-      },
-      yAxis: {
-        type: "category",
-        data: categories,
+        axisLine: style.axisLine,
+      }),
+      yAxis: style.categoryAxis(categories, {
         axisLine: { show: false },
         axisTick: { show: false },
-        axisLabel: {
+        label: {
           color: tokens.foreground,
           fontFamily: tokens.fontSans,
-          fontSize: 11,
           width: 128,
           overflow: "truncate",
         },
-      },
+      }),
       series: [
         {
           name: "Gap",

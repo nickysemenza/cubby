@@ -20,8 +20,17 @@ import {
   parseSizeSortKey,
 } from "@cubby/schemas/size";
 import type { FoodSummary } from "@cubby/schemas/usda-food";
+import { escapeRegExp } from "es-toolkit";
 
-import { extractNetQuantities } from "~/domains/product/server/repo/product-identity-variant-guards";
+import {
+  CONTAINER_NOUN_PATTERN,
+  CONTINUOUS_UNIT_PATTERN,
+  extractNetQuantities,
+  LENGTH_UNIT_PATTERN,
+  PACK_COUNT_NOUNS,
+  PACK_OF_NOUNS,
+} from "~/domains/product/server/repo/product-identity-variant-guards";
+import { normalizeSizeValue } from "~/domains/product/server/repo/proven-identity";
 import { declaredSize } from "~/domains/product/server/repo/separate-package";
 import {
   quoteProducts,
@@ -55,7 +64,7 @@ const MIXED_WHOLE = String.raw`(?<!(?<![\p{L}\d#-])\d{1,2}[ -])`;
 function statesWords(text: string | null, words: string): boolean {
   const needle = plain(words);
   if (!text || !needle) return false;
-  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/gu, String.raw`\$&`);
+  const escaped = escapeRegExp(needle);
   const whole = /^\d+\/\d/u.test(needle) ? MIXED_WHOLE : "";
   return new RegExp(
     String.raw`(?<![\p{L}\p{N}]|\d[.,/])${whole}${escaped}(?![\p{L}\p{N}]|[.,/]\d)`,
@@ -560,27 +569,14 @@ const APPAREL_ORDER = new Map<string, number>([
   ["xxxs", 1],
   ["3xs", 1],
   ["xxs", 2],
-  ["2xs", 2],
   ["xs", 3],
-  ["x-small", 3],
-  ["extra small", 3],
   ["s", 4],
-  ["sm", 4],
-  ["small", 4],
   ["m", 5],
   ["md", 5],
-  ["med", 5],
-  ["medium", 5],
   ["l", 6],
-  ["lg", 6],
-  ["large", 6],
   ["xl", 7],
-  ["x-large", 7],
-  ["extra large", 7],
   ["xxl", 8],
-  ["2xl", 8],
   ["xxxl", 9],
-  ["3xl", 9],
   ["4xl", 10],
 ]);
 
@@ -652,13 +648,15 @@ function parseLengthMm(raw: string): number | null {
 
 const NUMBER_TOKEN = String.raw`(?:\d+(?:[ -]\d+\/\d+|\/\d+|[.,]\d+)?[¼½¾⅐-⅞]?|[¼½¾⅐-⅞]|\.\d+)`;
 const NUMBER_BOUNDARY = String.raw`(?<![\p{L}\p{N}./])`;
-const COUNT_TEXT =
-  /\b(?:pack|box|case|set|bag|carton|bundle)\s+of\s+\d+\b|(?<![\p{L}\p{N}./])\d[\d,]*\s*-?\s*(?:ct|cnt|count|pk|packs?|pcs?|pieces?|cans?|bottles?|bars?|bags?|boxes|pods?|capsules?|tablets?|softgels?|gumm(?:y|ies)|rolls?|sheets?|wipes?|pouches?|packets?|sticks?|jars?|tubes?|pairs?|servings?)\b/giu;
-const AMOUNT_TEXT = new RegExp(
-  String.raw`${NUMBER_BOUNDARY}${NUMBER_TOKEN}\s*-?\s*(?:fl\.?\s*oz|fluid\s+ounces?|ounces?|oz|lbs?|pounds?|kgs?|kilograms?|mg|milligrams?|mcg|micrograms?|g|grams?|ml|milliliters?|millilitres?|l|liters?|litres?|ltr|qts?|quarts?|gals?|gallons?|pts?|pints?)\b`,
+const COUNT_TEXT = new RegExp(
+  String.raw`\b(?:${PACK_OF_NOUNS})\s+of\s+\d+\b|${NUMBER_BOUNDARY}\d[\d,]*\s*-?\s*(?:${PACK_COUNT_NOUNS}|${CONTAINER_NOUN_PATTERN})\b`,
   "giu",
 );
-const LENGTH_UNIT_TEXT = String.raw`(?:mm|cm|yd|ft|in|m|millimet(?:er|re)s?|centimet(?:er|re)s?|met(?:er|re)s?|inch(?:es)?|foot|feet|yards?)\b\.?|["”″'’′]`;
+const AMOUNT_TEXT = new RegExp(
+  String.raw`${NUMBER_BOUNDARY}${NUMBER_TOKEN}\s*-?\s*(?:${CONTINUOUS_UNIT_PATTERN})\b`,
+  "giu",
+);
+const LENGTH_UNIT_TEXT = String.raw`(?:${LENGTH_UNIT_PATTERN})\b\.?|["”″'’′]`;
 const DIMENSION_TEXT = new RegExp(
   String.raw`${NUMBER_BOUNDARY}(?:${NUMBER_TOKEN}(?:\s*(?:${LENGTH_UNIT_TEXT}))?\s*[x×]\s*){1,2}${NUMBER_TOKEN}\s*(?:${LENGTH_UNIT_TEXT})`,
   "giu",
@@ -891,7 +889,15 @@ function sortableScalar(
   const lengthMm = parseLengthMm(text);
   if (lengthMm !== null) return { dimension: "length", value: lengthMm };
   const normalized = plain(text);
-  const apparel = APPAREL_ORDER.get(normalized);
+  const canonicalAlpha =
+    APPAREL_ORDER.get(normalized) !== undefined
+      ? normalized
+      : (() => {
+          const parsed = normalizeSizeValue(normalized);
+          return parsed.sizeSystem === "alpha" ? parsed.size : null;
+        })();
+  const apparel =
+    canonicalAlpha !== null ? APPAREL_ORDER.get(canonicalAlpha) : undefined;
   if (apparel !== undefined) {
     return { dimension: "apparel", value: apparel, rawSize: text };
   }

@@ -757,6 +757,28 @@ describe("Mail decisions on one prepared order", () => {
     );
     expect(again[0]?.stableOrderId).not.toBe(first[0]?.stableOrderId);
     expect(await sent(orders, undefined, false)).toEqual(orders);
+    // Caller-supplied identities must never override host-assigned order/line IDs.
+    const spoofed = await sent(
+      [
+        {
+          ...two,
+          stableOrderId: "spoofed-order",
+          itemOperationId: "spoofed-op",
+          extractionRevision: "spoofed-rev",
+          lineIds: ["spoofed-line"],
+        },
+      ],
+      "again:prepare-1",
+    );
+    expect(spoofed).toEqual([
+      {
+        ...two,
+        stableOrderId: again[0]?.stableOrderId,
+        itemOperationId: again[0]?.itemOperationId,
+        extractionRevision: "mail-extraction@2",
+        lineIds: ["line-1", "line-2"],
+      },
+    ]);
   });
 
   it("sends inline quotes to the preparation writer in the stored form", async () => {
@@ -1983,9 +2005,8 @@ it.each(["mail_import", "photo_inventory", "purchase_repair"] as const)(
           },
           0,
         );
-    expect(flat !== undefined && (grouped?.length ?? 0) > flat.length).toBe(
-      false,
-    );
+    if (flat === undefined) return;
+    expect(grouped?.length ?? 0).toBeLessThanOrEqual(flat.length);
   },
 );
 
@@ -2102,11 +2123,11 @@ it.each([
     result: { status: "ready" },
   },
   {
-    label: "acquired receipt with an earlier import checkpoint",
+    label: "acquired receipt with importOrder",
     importOrder: true,
-    wakeStatus: "import_pending",
-    delay: 10_000,
-    nextRecheck: 0,
+    wakeStatus: "classification_pending",
+    delay: 20_000,
+    nextRecheck: 1,
     result: {
       status: "import_verified",
       purchaseId: "PUR-2222",

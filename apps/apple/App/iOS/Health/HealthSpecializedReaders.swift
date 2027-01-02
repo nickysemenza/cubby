@@ -23,6 +23,11 @@ nonisolated enum HealthSpecializedReaders {
         return value
     }
 
+    private static func finiteValue(_ quantity: HKQuantity?, in unit: HKUnit) -> Double? {
+        guard let quantity, quantity.is(compatibleWith: unit) else { return nil }
+        return finiteDouble(quantity.doubleValue(for: unit))
+    }
+
     // MARK: - Page Serialization
 
     /// Serializes one anchored or recent page. Quantity series for the whole page come from a
@@ -131,12 +136,7 @@ nonisolated enum HealthSpecializedReaders {
     ) -> HealthSyncSample {
         let qtyID = HKQuantityTypeIdentifier(rawValue: sample.quantityType.identifier)
         let resolvedUnit = HealthKitCatalog.canonicalUnit(for: qtyID)
-        let numericValue: Double? =
-            if sample.quantity.is(compatibleWith: resolvedUnit) {
-                finiteDouble(sample.quantity.doubleValue(for: resolvedUnit))
-            } else {
-                nil
-            }
+        let numericValue = finiteValue(sample.quantity, in: resolvedUnit)
 
         var detail = HealthProvenanceEncoder.baseDetail(for: sample)
         detail["aggregationStyle"] = .string(aggregationStyleLabel(sample.quantityType.aggregationStyle))
@@ -147,24 +147,16 @@ nonisolated enum HealthSpecializedReaders {
 
         if let discrete = sample as? HKDiscreteQuantitySample {
             var stats: [String: HealthJSONValue] = [:]
-            if discrete.minimumQuantity.is(compatibleWith: resolvedUnit),
-                let value = finiteDouble(discrete.minimumQuantity.doubleValue(for: resolvedUnit))
-            {
+            if let value = finiteValue(discrete.minimumQuantity, in: resolvedUnit) {
                 stats["min"] = .number(value)
             }
-            if discrete.maximumQuantity.is(compatibleWith: resolvedUnit),
-                let value = finiteDouble(discrete.maximumQuantity.doubleValue(for: resolvedUnit))
-            {
+            if let value = finiteValue(discrete.maximumQuantity, in: resolvedUnit) {
                 stats["max"] = .number(value)
             }
-            if discrete.averageQuantity.is(compatibleWith: resolvedUnit),
-                let value = finiteDouble(discrete.averageQuantity.doubleValue(for: resolvedUnit))
-            {
+            if let value = finiteValue(discrete.averageQuantity, in: resolvedUnit) {
                 stats["average"] = .number(value)
             }
-            if discrete.mostRecentQuantity.is(compatibleWith: resolvedUnit),
-                let value = finiteDouble(discrete.mostRecentQuantity.doubleValue(for: resolvedUnit))
-            {
+            if let value = finiteValue(discrete.mostRecentQuantity, in: resolvedUnit) {
                 stats["mostRecent"] = .number(value)
             }
             let recentInterval = discrete.mostRecentQuantityDateInterval
@@ -172,18 +164,14 @@ nonisolated enum HealthSpecializedReaders {
             stats["mostRecentEnd"] = .string(HealthISO8601.string(from: recentInterval.end))
             detail["discreteStatistics"] = .object(stats)
         } else if let cumulative = sample as? HKCumulativeQuantitySample {
-            if cumulative.sumQuantity.is(compatibleWith: resolvedUnit),
-                let value = finiteDouble(cumulative.sumQuantity.doubleValue(for: resolvedUnit))
-            {
+            if let value = finiteValue(cumulative.sumQuantity, in: resolvedUnit) {
                 detail["cumulativeSum"] = .number(value)
             }
         }
 
         if let series {
             let seriesPoints: [HealthJSONValue] = series.compactMap { interval, quantity in
-                guard quantity.is(compatibleWith: resolvedUnit),
-                    let value = finiteDouble(quantity.doubleValue(for: resolvedUnit))
-                else { return nil }
+                guard let value = finiteValue(quantity, in: resolvedUnit) else { return nil }
                 return .object([
                     "start": .string(HealthISO8601.string(from: interval.start)),
                     "end": .string(HealthISO8601.string(from: interval.end)),
@@ -240,9 +228,7 @@ nonisolated enum HealthSpecializedReaders {
             if let qty = object as? HKQuantitySample {
                 let qtyID = HKQuantityTypeIdentifier(rawValue: qty.quantityType.identifier)
                 let unit = HealthKitCatalog.canonicalUnit(for: qtyID)
-                if qty.quantity.is(compatibleWith: unit),
-                    let val = finiteDouble(qty.quantity.doubleValue(for: unit))
-                {
+                if let val = finiteValue(qty.quantity, in: unit) {
                     item["value"] = .number(val)
                     item["unit"] = .string(unit.unitString)
                     if qtyID == .bloodPressureSystolic { systolicMmHg = val }
@@ -368,34 +354,22 @@ nonisolated enum HealthSpecializedReaders {
                 "start": .string(HealthISO8601.string(from: stats.startDate)),
                 "end": .string(HealthISO8601.string(from: stats.endDate)),
             ]
-            if let sum = stats.sumQuantity(), sum.is(compatibleWith: unit),
-                let value = finiteDouble(sum.doubleValue(for: unit))
-            {
+            if let value = finiteValue(stats.sumQuantity(), in: unit) {
                 entry["sum"] = .number(value)
             }
-            if let avg = stats.averageQuantity(), avg.is(compatibleWith: unit),
-                let value = finiteDouble(avg.doubleValue(for: unit))
-            {
+            if let value = finiteValue(stats.averageQuantity(), in: unit) {
                 entry["average"] = .number(value)
             }
-            if let minQ = stats.minimumQuantity(), minQ.is(compatibleWith: unit),
-                let value = finiteDouble(minQ.doubleValue(for: unit))
-            {
+            if let value = finiteValue(stats.minimumQuantity(), in: unit) {
                 entry["min"] = .number(value)
             }
-            if let maxQ = stats.maximumQuantity(), maxQ.is(compatibleWith: unit),
-                let value = finiteDouble(maxQ.doubleValue(for: unit))
-            {
+            if let value = finiteValue(stats.maximumQuantity(), in: unit) {
                 entry["max"] = .number(value)
             }
-            if let recent = stats.mostRecentQuantity(), recent.is(compatibleWith: unit),
-                let value = finiteDouble(recent.doubleValue(for: unit))
-            {
+            if let value = finiteValue(stats.mostRecentQuantity(), in: unit) {
                 entry["mostRecent"] = .number(value)
             }
-            if let duration = stats.duration(), duration.is(compatibleWith: .second()),
-                let value = finiteDouble(duration.doubleValue(for: .second()))
-            {
+            if let value = finiteValue(stats.duration(), in: .second()) {
                 entry["durationSeconds"] = .number(value)
             }
             dict[qtyType.identifier] = .object(entry)
@@ -535,9 +509,8 @@ nonisolated enum HealthSpecializedReaders {
         for try await measurement in queryDescriptor.results(for: healthStore) {
             try Task.checkCancellation()
             if measurement.timeSinceSampleStart.isFinite,
-                let qty = measurement.quantity(for: .appleWatchSimilarToLeadI),
-                qty.is(compatibleWith: microvoltUnit),
-                let microvolts = finiteDouble(qty.doubleValue(for: microvoltUnit))
+                let microvolts = finiteValue(
+                    measurement.quantity(for: .appleWatchSimilarToLeadI), in: microvoltUnit)
             {
                 voltages.append(
                     .object([
@@ -553,15 +526,11 @@ nonisolated enum HealthSpecializedReaders {
         detail["classificationRaw"] = .integer(ecg.classification.rawValue)
         detail["symptomsStatus"] = .string(ecgSymptomsStatusLabel(ecg.symptomsStatus))
         detail["numberOfVoltageMeasurements"] = .integer(ecg.numberOfVoltageMeasurements)
-        if let freq = ecg.samplingFrequency, freq.is(compatibleWith: .hertz()),
-            let hz = finiteDouble(freq.doubleValue(for: .hertz()))
-        {
+        if let hz = finiteValue(ecg.samplingFrequency, in: .hertz()) {
             detail["samplingFrequencyHz"] = .number(hz)
         }
         var avgHR: Double?
-        if let hr = ecg.averageHeartRate, hr.is(compatibleWith: bpmUnit),
-            let value = finiteDouble(hr.doubleValue(for: bpmUnit))
-        {
+        if let value = finiteValue(ecg.averageHeartRate, in: bpmUnit) {
             avgHR = value
             detail["averageHeartRateBPM"] = .number(value)
         }
@@ -581,9 +550,7 @@ nonisolated enum HealthSpecializedReaders {
 
         for point in audiogram.sensitivityPoints {
             var item: [String: HealthJSONValue] = [:]
-            if point.frequency.is(compatibleWith: hzUnit),
-                let hz = finiteDouble(point.frequency.doubleValue(for: hzUnit))
-            {
+            if let hz = finiteValue(point.frequency, in: hzUnit) {
                 item["frequencyHz"] = .number(hz)
             }
             let tests: [HealthJSONValue] = point.tests.map { test in
@@ -592,21 +559,15 @@ nonisolated enum HealthSpecializedReaders {
                     "conductionType": .string(test.type == .air ? "air" : "unknown(\(test.type.rawValue))"),
                     "masked": .bool(test.masked),
                 ]
-                if test.sensitivity.is(compatibleWith: dbhlUnit),
-                    let dbhl = finiteDouble(test.sensitivity.doubleValue(for: dbhlUnit))
-                {
+                if let dbhl = finiteValue(test.sensitivity, in: dbhlUnit) {
                     testObj["sensitivityDBHL"] = .number(dbhl)
                 }
                 if let range = test.clampingRange {
                     var clamp: [String: HealthJSONValue] = [:]
-                    if let lower = range.lowerBound, lower.is(compatibleWith: dbhlUnit),
-                        let dbhl = finiteDouble(lower.doubleValue(for: dbhlUnit))
-                    {
+                    if let dbhl = finiteValue(range.lowerBound, in: dbhlUnit) {
                         clamp["lowerBoundDBHL"] = .number(dbhl)
                     }
-                    if let upper = range.upperBound, upper.is(compatibleWith: dbhlUnit),
-                        let dbhl = finiteDouble(upper.doubleValue(for: dbhlUnit))
-                    {
+                    if let dbhl = finiteValue(range.upperBound, in: dbhlUnit) {
                         clamp["upperBoundDBHL"] = .number(dbhl)
                     }
                     testObj["clampingRange"] = .object(clamp)
@@ -801,32 +762,14 @@ nonisolated enum HealthSpecializedReaders {
                 continue
             }
 
-            let activeEnergy =
-                summary.activeEnergyBurned.is(compatibleWith: kcalUnit)
-                ? (finiteDouble(summary.activeEnergyBurned.doubleValue(for: kcalUnit)) ?? 0) : 0
-            let activeEnergyGoal =
-                summary.activeEnergyBurnedGoal.is(compatibleWith: kcalUnit)
-                ? (finiteDouble(summary.activeEnergyBurnedGoal.doubleValue(for: kcalUnit)) ?? 0) : 0
-            let moveTime =
-                summary.appleMoveTime.is(compatibleWith: minUnit)
-                ? (finiteDouble(summary.appleMoveTime.doubleValue(for: minUnit)) ?? 0) : 0
-            let moveTimeGoal =
-                summary.appleMoveTimeGoal.is(compatibleWith: minUnit)
-                ? (finiteDouble(summary.appleMoveTimeGoal.doubleValue(for: minUnit)) ?? 0) : 0
-            let exerciseTime =
-                summary.appleExerciseTime.is(compatibleWith: minUnit)
-                ? (finiteDouble(summary.appleExerciseTime.doubleValue(for: minUnit)) ?? 0) : 0
-            let exerciseGoal: Double? =
-                summary.exerciseTimeGoal.flatMap {
-                    $0.is(compatibleWith: minUnit) ? finiteDouble($0.doubleValue(for: minUnit)) : nil
-                }
-            let standHours =
-                summary.appleStandHours.is(compatibleWith: countUnit)
-                ? (finiteDouble(summary.appleStandHours.doubleValue(for: countUnit)) ?? 0) : 0
-            let standGoal: Double? =
-                summary.standHoursGoal.flatMap {
-                    $0.is(compatibleWith: countUnit) ? finiteDouble($0.doubleValue(for: countUnit)) : nil
-                }
+            let activeEnergy = finiteValue(summary.activeEnergyBurned, in: kcalUnit) ?? 0
+            let activeEnergyGoal = finiteValue(summary.activeEnergyBurnedGoal, in: kcalUnit) ?? 0
+            let moveTime = finiteValue(summary.appleMoveTime, in: minUnit) ?? 0
+            let moveTimeGoal = finiteValue(summary.appleMoveTimeGoal, in: minUnit) ?? 0
+            let exerciseTime = finiteValue(summary.appleExerciseTime, in: minUnit) ?? 0
+            let exerciseGoal = finiteValue(summary.exerciseTimeGoal, in: minUnit)
+            let standHours = finiteValue(summary.appleStandHours, in: countUnit) ?? 0
+            let standGoal = finiteValue(summary.standHoursGoal, in: countUnit)
 
             var detail: [String: HealthJSONValue] = [
                 "snapshotKind": .string("activitySummary"),
@@ -898,8 +841,7 @@ nonisolated enum HealthSpecializedReaders {
                     "source": .string(HealthProvenanceEncoder.sourceIdentifier(for: sample)),
                 ]
                 if let qtySample = sample as? HKQuantitySample,
-                    qtySample.quantity.is(compatibleWith: effortUnit),
-                    let score = finiteDouble(qtySample.quantity.doubleValue(for: effortUnit))
+                    let score = finiteValue(qtySample.quantity, in: effortUnit)
                 {
                     item["value"] = .number(score)
                     item["unit"] = .string(effortUnit.unitString)

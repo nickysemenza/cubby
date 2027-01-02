@@ -17,10 +17,7 @@ import type {
   ProductSummariesInput,
   ProductSummariesOut,
 } from "@cubby/schemas/product";
-import type {
-  RawProductDetail,
-  RawProductOutput,
-} from "@cubby/schemas/product-raw-read";
+import type { RawProductDetail } from "@cubby/schemas/product-raw-read";
 import type { FoodSummary } from "@cubby/schemas/usda-food";
 import { eq, and } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
@@ -235,34 +232,52 @@ export const getProductSummaries = async (
   return summaries;
 };
 
-const createProductWithOutput = async <TOutput>(
+const resolveProductReferences = async (
   db: Database,
+  data: Pick<
+    ProductUpdateInput["data"],
+    "categoryId" | "ingredientId" | "growsPlantId"
+  >,
+) => ({
+  // Explicit `== null` (not a truthy check): the falsy branch must narrow to
+  // `null | undefined` so it matches the branded `IngredientId | null |
+  // undefined` the repo expects — a truthy check leaves the branch typed as
+  // the unbranded `IngredientShortcode`, since TS can't prove a non-literal
+  // string type is never empty.
+  categoryId:
+    data.categoryId == null
+      ? data.categoryId
+      : await resolveOrThrow(db, "productCategory", data.categoryId),
+  ingredientId:
+    data.ingredientId == null
+      ? data.ingredientId
+      : await resolveOrThrow(db, "ingredient", data.ingredientId),
+  growsPlantId:
+    data.growsPlantId == null
+      ? data.growsPlantId
+      : await resolveOrThrow(db, "plant", data.growsPlantId),
+});
+
+const createProductWithFood = async (
+  db: Database,
+  usdaClient: UsdaFoodLookupPort,
   data: ProductCreateInput,
   actor: ActorContext,
-  readOutput: (product: RawProductOutput, id: ProductId) => Promise<TOutput>,
-): Promise<ProductWriteResult<TOutput>> => {
-  const ingredientEntityId = data.ingredientId
-    ? await resolveOrThrow(db, "ingredient", data.ingredientId)
-    : null;
-  const growsPlantEntityId = data.growsPlantId
-    ? await resolveOrThrow(db, "plant", data.growsPlantId)
-    : null;
+): Promise<ProductWriteResult> => {
+  const refs = await resolveProductReferences(db, data);
   const { output: product, entityId: productId } = await createProductRecord(
     db,
     {
       ...data,
-      categoryId:
-        data.categoryId == null
-          ? data.categoryId
-          : await resolveOrThrow(db, "productCategory", data.categoryId),
-      ingredientId: ingredientEntityId,
-      growsPlantId: growsPlantEntityId,
+      ...refs,
+      ingredientId: refs.ingredientId ?? null,
+      growsPlantId: refs.growsPlantId ?? null,
     },
     actor,
   );
   try {
     return {
-      output: await readOutput(product, productId),
+      output: await getProductWithFood(db, usdaClient, productId),
       entityId: productId,
     };
   } catch (error) {
@@ -276,38 +291,17 @@ const createProductWithOutput = async <TOutput>(
   }
 };
 
-const updateProductWithOutput = async <TOutput>(
+const updateProductWithFood = async (
   db: Database,
+  usdaClient: UsdaFoodLookupPort,
   id: ProductId,
   data: ProductUpdateInput["data"],
   actor: ActorContext,
-  readOutput: (product: RawProductOutput, id: ProductId) => Promise<TOutput>,
-): Promise<ProductWriteResult<TOutput>> => {
-  // Explicit `== null` (not a truthy check): the falsy branch must narrow to
-  // `null | undefined` so it matches the branded `IngredientId | null |
-  // undefined` the repo expects — a truthy check leaves the branch typed as
-  // the unbranded `IngredientShortcode`, since TS can't prove a non-literal
-  // string type is never empty.
-  const ingredientEntityId =
-    data.ingredientId == null
-      ? data.ingredientId
-      : await resolveOrThrow(db, "ingredient", data.ingredientId);
-  const growsPlantEntityId =
-    data.growsPlantId == null
-      ? data.growsPlantId
-      : await resolveOrThrow(db, "plant", data.growsPlantId);
-  const { product, detachedImageKeys } = await updateProductRepo(
+): Promise<ProductWriteResult> => {
+  const { detachedImageKeys } = await updateProductRepo(
     db,
     id,
-    {
-      ...data,
-      categoryId:
-        data.categoryId == null
-          ? data.categoryId
-          : await resolveOrThrow(db, "productCategory", data.categoryId),
-      ingredientId: ingredientEntityId,
-      growsPlantId: growsPlantEntityId,
-    },
+    { ...data, ...(await resolveProductReferences(db, data)) },
     actor,
   );
   // After the commit, never inside it: an R2 delete has no rollback. Best-effort
@@ -317,31 +311,10 @@ const updateProductWithOutput = async <TOutput>(
   // the router layer (covers UI + MCP callers) — see the product router's
   // update proc.
   return {
-    output: await readOutput(product, id),
+    output: await getProductWithFood(db, usdaClient, id),
     entityId: id,
   };
 };
-
-const createProductWithFood = (
-  db: Database,
-  usdaClient: UsdaFoodLookupPort,
-  data: ProductCreateInput,
-  actor: ActorContext,
-): Promise<ProductWriteResult> =>
-  createProductWithOutput(db, data, actor, (_, id) =>
-    getProductWithFood(db, usdaClient, id),
-  );
-
-const updateProductWithFood = (
-  db: Database,
-  usdaClient: UsdaFoodLookupPort,
-  id: ProductId,
-  data: ProductUpdateInput["data"],
-  actor: ActorContext,
-): Promise<ProductWriteResult> =>
-  updateProductWithOutput(db, id, data, actor, (_, id) =>
-    getProductWithFood(db, usdaClient, id),
-  );
 
 export const createProductWriteActions = (
   db: Database,
@@ -361,30 +334,11 @@ export const createProductReceiptActions = (
   usdaClient: UsdaFoodLookupPort,
   options?: { ingredientLinkOnly?: boolean },
 ): ProductWriteActions<ProductReceiptSnapshot> => {
-  const references = async (
-    data: Pick<
-      ProductUpdateInput["data"],
-      "categoryId" | "ingredientId" | "growsPlantId"
-    >,
-  ) => ({
-    categoryId:
-      data.categoryId == null
-        ? data.categoryId
-        : await resolveOrThrow(db, "productCategory", data.categoryId),
-    ingredientId:
-      data.ingredientId == null
-        ? data.ingredientId
-        : await resolveOrThrow(db, "ingredient", data.ingredientId),
-    growsPlantId:
-      data.growsPlantId == null
-        ? data.growsPlantId
-        : await resolveOrThrow(db, "plant", data.growsPlantId),
-  });
   return {
     getProductByID: (id) => getProductWithFood(db, usdaClient, id),
     getProductMutationSnapshot: (id) => readProductMutationSnapshot(db, id),
     createProduct: async (data, actor) => {
-      const refs = await references(data);
+      const refs = await resolveProductReferences(db, data);
       return createProductRecord(
         db,
         { ...data, ...refs, ingredientId: refs.ingredientId ?? null },
@@ -398,7 +352,7 @@ export const createProductReceiptActions = (
       const { product, detachedImageKeys } = await updateProductRepo(
         db,
         id,
-        { ...data, ...(await references(data)) },
+        { ...data, ...(await resolveProductReferences(db, data)) },
         actor,
         async (tx, row) =>
           row.ingredientId

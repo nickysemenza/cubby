@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The Sheet step of the flat paper-and-hairline surfaces (Canvas, Tray, Sheet, Well): a white
 /// (Warm Dark `#23211E`) card with a 1pt hairline, for content that does not fit a List or Form.
-/// Sheets sit directly on the canvas with an 8pt continuous radius; group them under a plain title
+/// Sheets sit directly on the canvas with a 12pt continuous radius; group them under a plain title
 /// rather than wrapping them in a Tray. Inside a sidebar or inspector tray they take a concentric
 /// radius instead.
 package struct SheetCard<Content: View>: View {
@@ -31,8 +31,8 @@ package struct SheetCard<Content: View>: View {
     }
 }
 
-/// One step of the flat surface ladder: Tray (10pt, sidebar/edge only), Sheet (8pt, hairline) and
-/// Well (6pt, recessed fill without a stroke).
+/// One step of the flat surface ladder: Tray (12pt, sidebar/edge only), Sheet (12pt, hairline) and
+/// Well (8pt, recessed fill without a stroke).
 package enum SunroomSurface {
     case tray, sheet, well
 

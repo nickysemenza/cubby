@@ -292,8 +292,69 @@ function RecordReconciliation({ record }: { record: WorkReference }) {
   );
 }
 
-function RelatedWorkItem({ item }: { item: LiveWork }) {
+function LiveWorkActionControls({
+  item,
+  layout,
+}: {
+  item: LiveWork;
+  layout: "inline" | "section";
+}) {
   const start = useMutation(machinery.runNow.mutationOptions());
+  const button = item.canRunNow ? (
+    <Button
+      size={layout === "inline" ? "xs" : "sm"}
+      variant={layout === "inline" ? "outline" : undefined}
+      className={layout === "section" ? "w-fit" : undefined}
+      disabled={start.isPending || start.data?.started}
+      onClick={() => start.mutate({ itemId: item.id })}
+    >
+      {start.isSuccess
+        ? "Requested"
+        : start.isPending
+          ? "Requesting…"
+          : "Run now"}
+    </Button>
+  ) : null;
+  const runControls = item.run ? <WorkRunControls runId={item.run.id} /> : null;
+  const notice =
+    start.data?.started === false ? (
+      <output
+        className={
+          layout === "inline" ? "text-xs text-muted-foreground" : undefined
+        }
+      >
+        Work is no longer ready to run.
+      </output>
+    ) : null;
+  const error = start.isError ? (
+    <ActionFailureNotice error={start.error} title="Couldn’t start work" />
+  ) : null;
+
+  if (layout === "section") {
+    return (
+      <CaseSection title="Actions">
+        {button}
+        {notice}
+        {error}
+        {runControls}
+      </CaseSection>
+    );
+  }
+  return (
+    <>
+      {(button || runControls) && (
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          {button}
+          {runControls}
+        </div>
+      )}
+      {notice}
+      {error}
+    </>
+  );
+}
+
+function RelatedWorkItem({ item }: { item: LiveWork }) {
   return (
     <li className="grid gap-1">
       <div className="flex flex-wrap items-center gap-x-2">
@@ -311,33 +372,7 @@ function RelatedWorkItem({ item }: { item: LiveWork }) {
           Earliest {at(item.eligibleAt)}
         </time>
       )}
-      {(item.canRunNow || item.run) && (
-        <div className="flex flex-wrap items-center gap-2 pt-1">
-          {item.canRunNow && (
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={start.isPending || start.data?.started}
-              onClick={() => start.mutate({ itemId: item.id })}
-            >
-              {start.isSuccess
-                ? "Requested"
-                : start.isPending
-                  ? "Requesting…"
-                  : "Run now"}
-            </Button>
-          )}
-          {item.run && <WorkRunControls runId={item.run.id} />}
-        </div>
-      )}
-      {start.data?.started === false && (
-        <output className="text-xs text-muted-foreground">
-          Work is no longer ready to run.
-        </output>
-      )}
-      {start.isError && (
-        <ActionFailureNotice error={start.error} title="Couldn’t start work" />
-      )}
+      <LiveWorkActionControls item={item} layout="inline" />
     </li>
   );
 }
@@ -564,32 +599,7 @@ function WorkRunControls({ runId }: { runId: string }) {
 }
 
 function LiveWorkControls({ item }: { item: LiveWork }) {
-  const start = useMutation(machinery.runNow.mutationOptions());
-  return (
-    <CaseSection title="Actions">
-      {item.canRunNow && (
-        <Button
-          size="sm"
-          className="w-fit"
-          disabled={start.isPending || start.data?.started}
-          onClick={() => start.mutate({ itemId: item.id })}
-        >
-          {start.isSuccess
-            ? "Requested"
-            : start.isPending
-              ? "Requesting…"
-              : "Run now"}
-        </Button>
-      )}
-      {start.data?.started === false && (
-        <output>Work is no longer ready to run.</output>
-      )}
-      {start.isError && (
-        <ActionFailureNotice error={start.error} title="Couldn’t start work" />
-      )}
-      {item.run && <WorkRunControls runId={item.run.id} />}
-    </CaseSection>
-  );
+  return <LiveWorkActionControls item={item} layout="section" />;
 }
 
 function ScheduleCaseSection({

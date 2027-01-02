@@ -1,8 +1,4 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-/**
- * Location lookup and search operations.
- * Find locations by various identifiers (name, shortcode).
- */
 import {
   rawLocationOutput,
   type RawLocationOutput,

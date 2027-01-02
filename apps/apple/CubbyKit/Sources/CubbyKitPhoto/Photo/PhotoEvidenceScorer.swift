@@ -323,16 +323,6 @@ public enum PhotoEvidenceScorer {
 
     // MARK: - Scoring
 
-    /// Compatibility entry point: `identity` is 1 when the caller already knows the row is the
-    /// right one by some non-text signal (a visual match, an authoritative owner).
-    public static func score(
-        analysis: PhotoLocalAnalysis, row: EntityRow, policy: PhotoRoutingPolicy?, identity: Double
-    ) -> Score {
-        score(
-            analysis: analysis, row: row, entity: entity(for: policy), policy: policy,
-            signals: Signals(strongHashOwner: identity >= 1), context: Context())
-    }
-
     /// One photo × one row: every family scored, then combined with a noisy-OR.
     public static func score(
         analysis: PhotoLocalAnalysis, row: EntityRow, entity: EntityKey?, policy: PhotoRoutingPolicy?,
@@ -399,15 +389,6 @@ public enum PhotoEvidenceScorer {
         if lhs.isIdentityTier != rhs.isIdentityTier { return lhs.isIdentityTier }
         if lhs.combined != rhs.combined { return lhs.combined > rhs.combined }
         return nil
-    }
-
-    private static func entity(for policy: PhotoRoutingPolicy?) -> EntityKey? {
-        guard let policy else { return nil }
-        return PhotoImportCatalog.routingPolicies
-            .filter { $0.value == policy }
-            .map(\.key)
-            .sorted { $0.rawValue < $1.rawValue }
-            .first
     }
 
     // MARK: Identity
@@ -523,7 +504,7 @@ public enum PhotoEvidenceScorer {
         func days(_ field: String) -> Int? {
             guard let raw = row.raw.pathText(field), let day = PhotoCalendarDay(raw, calendar: calendar)
             else { return nil }
-            return day.days(until: captureDay, calendar: calendar)
+            return day.days(until: captureDay)
         }
         func decay(_ delta: Int, over window: Int) -> Double {
             max(0, 1 - Double(abs(delta)) / Double(window))
@@ -812,9 +793,9 @@ public struct PhotoCalendarDay: Sendable, Hashable, Comparable {
     public var rawValue: String { String(format: "%04d-%02d-%02d", year, month, day) }
 
     /// Signed whole days from `self` to `other` (positive when `other` is later).
-    public func days(until other: Self, calendar: Calendar) -> Int {
+    public func days(until other: Self) -> Int {
         var utc = Calendar(identifier: .gregorian)
-        utc.timeZone = TimeZone(identifier: "UTC") ?? calendar.timeZone
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
         guard let start = utc.date(from: DateComponents(year: year, month: month, day: day)),
             let end = utc.date(from: DateComponents(year: other.year, month: other.month, day: other.day))
         else { return 0 }

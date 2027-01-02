@@ -221,7 +221,7 @@ export function RunSystemLog({ runId }: { runId: string }) {
             size="sm"
             onClick={() => setAllLogRows(true)}
           >
-            Show {hidden} older log {hidden === 1 ? "row" : "rows"}
+            Show {countLabel(hidden, "older log row")}
           </Button>
         ) : null}
         {log.blocks.map((block) =>

@@ -247,40 +247,81 @@ function SpendingCategoryEditTab({ id }: { id: SpendingCategoryShortcode }) {
   );
 }
 
-export function CategoryLinkedRecords({
-  target,
-  workspace,
-  initialTab = "expenses",
-  activeTab,
-  onTabChange,
-  reclassifyOpen: controlledReclassifyOpen,
-  onReclassifyOpenChange,
-  suggestedMappingCategory,
-  suggestedExpenseCategory,
-}: {
-  target: CategorySliceTarget;
-  workspace: CategoryWorkspaceData;
-  initialTab?: LinkedRecordsTab;
-  activeTab?: LinkedRecordsTab;
-  onTabChange?: (tab: LinkedRecordsTab) => void;
-  reclassifyOpen?: boolean;
-  onReclassifyOpenChange?: (open: boolean) => void;
-  suggestedMappingCategory?: SuggestedSpendingCategory | null;
-  suggestedExpenseCategory?: SuggestedSpendingCategory | null;
-}) {
-  const [uncontrolledTab, setUncontrolledTab] =
-    useState<LinkedRecordsTab>(initialTab);
-  const [uncontrolledReclassify, setUncontrolledReclassify] = useState(false);
-  const tab = activeTab ?? uncontrolledTab;
-  const setTab = (next: LinkedRecordsTab) => {
-    setUncontrolledTab(next);
-    onTabChange?.(next);
-  };
-  const reclassifyOpen = controlledReclassifyOpen ?? uncontrolledReclassify;
-  const setReclassifyOpen = (next: boolean) => {
-    setUncontrolledReclassify(next);
-    onReclassifyOpenChange?.(next);
-  };
+function resolveTargetProductCategoryIds(
+  target: CategorySliceTarget,
+  workspace: CategoryWorkspaceData,
+): ProductCategoryShortcode[] | null {
+  if (target.exactProductCategoryIds)
+    return [...target.exactProductCategoryIds];
+  if (target.productCategoryId) return [target.productCategoryId];
+  if (target.spendingCategoryId) {
+    return (
+      workspace.mappedCatRootsBySpending.get(target.spendingCategoryId) ?? []
+    );
+  }
+  return null;
+}
+
+function buildCategoryExpenseFilters(target: CategorySliceTarget) {
+  const includeSubSpendingCategories =
+    target.includeSubSpendingCategories ?? true;
+  const filters: Pick<
+    ExpenseFilters,
+    | "productCategoryId"
+    | "includeSubProductCategories"
+    | "spendingCategoryId"
+    | "includeSubSpendingCategories"
+    | "spendingCategoryPresenceFilter"
+  > = {};
+  if (target.exactProductCategoryIds?.length) {
+    filters.productCategoryId = [...target.exactProductCategoryIds];
+    filters.includeSubProductCategories = false;
+  } else if (target.productCategoryId) {
+    filters.productCategoryId = [target.productCategoryId];
+    filters.includeSubProductCategories = true;
+  }
+  if (target.spendingCategoryId) {
+    filters.spendingCategoryId = [target.spendingCategoryId];
+    filters.includeSubSpendingCategories = includeSubSpendingCategories;
+  } else if (target.uncategorizedSpending) {
+    filters.spendingCategoryPresenceFilter = "none";
+  }
+  return filters;
+}
+
+function buildCategoryLedgerSearch(target: CategorySliceTarget) {
+  const includeSubSpendingCategories =
+    target.includeSubSpendingCategories ?? true;
+  const productFilter = target.exactProductCategoryIds?.length
+    ? {
+        productCategory: target.exactProductCategoryIds.join(
+          FILTER_LIST_SEPARATOR,
+        ),
+        includeSubProductCategories: "false",
+      }
+    : target.productCategoryId
+      ? {
+          productCategory: target.productCategoryId,
+          includeSubProductCategories: "true",
+        }
+      : {};
+  const spendingFilter = target.spendingCategoryId
+    ? {
+        spendingCategory: target.spendingCategoryId,
+        includeSubSpendingCategories: includeSubSpendingCategories
+          ? "true"
+          : "false",
+      }
+    : target.uncategorizedSpending
+      ? { spendingCategory: FILTER_NONE }
+      : {};
+  return { ...productFilter, ...spendingFilter, view: "table" as const };
+}
+
+function useCategoryLinkedQueries(
+  target: CategorySliceTarget,
+  productCategoryIds: ProductCategoryShortcode[] | null,
+) {
   const {
     productCategoryId,
     exactProductCategoryIds,
@@ -289,20 +330,6 @@ export function CategoryLinkedRecords({
     includeSubSpendingCategories = true,
   } = target;
   const hasSpendingScope = Boolean(spendingCategoryId || uncategorizedSpending);
-
-  const productCategoryIds = useMemo((): ProductCategoryShortcode[] | null => {
-    if (exactProductCategoryIds) return [...exactProductCategoryIds];
-    if (productCategoryId) return [productCategoryId];
-    if (spendingCategoryId) {
-      return workspace.mappedCatRootsBySpending.get(spendingCategoryId) ?? [];
-    }
-    return null;
-  }, [
-    productCategoryId,
-    spendingCategoryId,
-    workspace.mappedCatRootsBySpending,
-    exactProductCategoryIds,
-  ]);
 
   const productsQuery = useQuery({
     ...entityListFor("product").queryOptions({
@@ -319,36 +346,10 @@ export function CategoryLinkedRecords({
     enabled: productCategoryIds !== null && productCategoryIds.length > 0,
   });
 
-  const expenseFilters = useMemo(() => {
-    const filters: Pick<
-      ExpenseFilters,
-      | "productCategoryId"
-      | "includeSubProductCategories"
-      | "spendingCategoryId"
-      | "includeSubSpendingCategories"
-      | "spendingCategoryPresenceFilter"
-    > = {};
-    if (exactProductCategoryIds?.length) {
-      filters.productCategoryId = [...exactProductCategoryIds];
-      filters.includeSubProductCategories = false;
-    } else if (productCategoryId) {
-      filters.productCategoryId = [productCategoryId];
-      filters.includeSubProductCategories = true;
-    }
-    if (spendingCategoryId) {
-      filters.spendingCategoryId = [spendingCategoryId];
-      filters.includeSubSpendingCategories = includeSubSpendingCategories;
-    } else if (uncategorizedSpending) {
-      filters.spendingCategoryPresenceFilter = "none";
-    }
-    return filters;
-  }, [
-    productCategoryId,
-    exactProductCategoryIds,
-    spendingCategoryId,
-    uncategorizedSpending,
-    includeSubSpendingCategories,
-  ]);
+  const expenseFilters = useMemo(
+    () => buildCategoryExpenseFilters(target),
+    [target],
+  );
 
   const expensesQuery = useQuery({
     ...entityListFor("expense").queryOptions({
@@ -402,197 +403,309 @@ export function CategoryLinkedRecords({
     enabled: Boolean(spendingCategoryId),
   });
 
-  const tabs: LinkedTab[] = [
-    {
-      value: "expenses",
-      label: "Expenses",
-      count: expensesQuery.data?.meta.totalCount,
-      body: (
-        <QuerySlice
-          query={expensesQuery}
-          loadingLabel="Loading linked expenses…"
-        >
-          {({ items, meta }) => (
-            <Stack gap="sm">
-              <ExpenseReclassify
-                rows={items}
-                totalCount={meta.totalCount}
-                open={reclassifyOpen}
-                onOpenChange={setReclassifyOpen}
-                suggestedCategory={suggestedExpenseCategory}
-              />
-              <StaticTable
-                rows={items}
-                rowKey={(row) => row.id}
-                emptyMessage="No expenses match this category slice."
-                columns={(col) => [
-                  col.date("Date", (row) => row.date),
-                  col.text("Expense", (row) => (
+  return {
+    hasSpendingScope,
+    productsQuery,
+    expensesQuery,
+    purchasesQuery,
+    transactionsQuery,
+    vendorsQuery,
+  };
+}
+
+type CategoryLinkedQueries = ReturnType<typeof useCategoryLinkedQueries>;
+
+function buildExpensesLinkedTab(
+  expensesQuery: CategoryLinkedQueries["expensesQuery"],
+  workspace: CategoryWorkspaceData,
+  reclassifyOpen: boolean,
+  setReclassifyOpen: (open: boolean) => void,
+  suggestedExpenseCategory?: SuggestedSpendingCategory | null,
+): LinkedTab {
+  return {
+    value: "expenses",
+    label: "Expenses",
+    count: expensesQuery.data?.meta.totalCount,
+    body: (
+      <QuerySlice query={expensesQuery} loadingLabel="Loading linked expenses…">
+        {({ items, meta }) => (
+          <Stack gap="sm">
+            <ExpenseReclassify
+              rows={items}
+              totalCount={meta.totalCount}
+              open={reclassifyOpen}
+              onOpenChange={setReclassifyOpen}
+              suggestedCategory={suggestedExpenseCategory}
+            />
+            <StaticTable
+              rows={items}
+              rowKey={(row) => row.id}
+              emptyMessage="No expenses match this category slice."
+              columns={(col) => [
+                col.date("Date", (row) => row.date),
+                col.text("Expense", (row) => (
+                  <EntityRefLink entity="expense" id={row.id} name={row.name} />
+                )),
+                col.text("Spending category", (row) => {
+                  const id = fieldValueOf(row.fields.spendingCategoryId);
+                  return id ? (
                     <EntityRefLink
-                      entity="expense"
-                      id={row.id}
-                      name={row.name}
+                      entity="spendingCategory"
+                      id={id}
+                      name={workspace.spendingById.get(id)?.name}
                     />
-                  )),
-                  col.text("Spending category", (row) => {
-                    const id = fieldValueOf(row.fields.spendingCategoryId);
-                    return id ? (
-                      <EntityRefLink
-                        entity="spendingCategory"
-                        id={id}
-                        name={workspace.spendingById.get(id)?.name}
-                      />
-                    ) : (
-                      <Badge variant="destructive" size="xs">
-                        Unclassified
-                      </Badge>
-                    );
-                  }),
-                  col.money("Amount", (row) => row.cost),
-                ]}
-              />
-            </Stack>
-          )}
-        </QuerySlice>
-      ),
-    },
-    {
-      value: "products",
-      label: "Products",
-      count:
-        productCategoryIds?.length === 0
-          ? 0
-          : productsQuery.data?.meta.totalCount,
-      body:
-        productCategoryIds?.length === 0 ? (
-          <Description>
-            No Item categories map into this Spending category yet.
-          </Description>
-        ) : (
-          <LinkedTable
-            query={productsQuery}
-            noun="products"
-            emptyMessage="No products in this branch."
-            columns={(col) => [
-              col.text("Product", (row) => (
-                <EntityRefLink entity="product" id={row.id} name={row.name} />
-              )),
-              col.text("Item category", (row) => {
-                const id = fieldValueOf(row.fields.categoryId);
-                return id ? (
-                  <EntityRefLink
-                    entity="productCategory"
-                    id={id}
-                    name={workspace.productById.get(id)?.name}
-                  />
-                ) : (
-                  "—"
-                );
-              }),
-              col.money("Price", (row) => {
-                const cost = fieldValueOf(row.fields.cost);
-                return cost && "amount" in cost ? cost.amount : null;
-              }),
-            ]}
-          />
-        ),
-    },
-  ];
-  if (productCategoryIds === null) {
-    const productsIndex = tabs.findIndex(({ value }) => value === "products");
-    tabs.splice(productsIndex, 1);
-  }
-  if (hasSpendingScope)
-    tabs.push(
-      {
-        value: "purchases",
-        label: "Purchases",
-        count: purchasesQuery.data?.meta.totalCount,
-        body: (
-          <LinkedTable
-            query={purchasesQuery}
-            noun="purchases"
-            emptyMessage="No purchases directly classified under this Spending category."
-            columns={(col) => [
-              col.date("Date", (row) => row.date),
-              col.text("Purchase", (row) => (
-                <EntityRefLink
-                  entity="purchase"
-                  id={row.id}
-                  name={row.displayLabel ?? row.orderId ?? undefined}
-                />
-              )),
-              col.money("Stated total", (row) => row.statedTotal),
-            ]}
-          />
-        ),
-      },
-      {
-        value: "transactions",
-        label: "Transactions",
-        count: transactionsQuery.data?.meta.totalCount,
-        body: (
-          <LinkedTable
-            query={transactionsQuery}
-            noun="transactions"
-            emptyMessage="No financial transactions directly classified under this Spending category."
-            columns={(col) => [
-              col.date("Date", (row) => row.postedDate ?? row.transactionDate),
-              col.text("Transaction", (row) => (
-                <EntityRefLink
-                  entity="financialTransaction"
-                  id={row.id}
-                  name={
-                    fieldValueOf(row.fields.merchant) ??
-                    row.rawDescription ??
-                    undefined
-                  }
-                />
-              )),
-              col.money("Amount", (row) => row.amount),
-            ]}
-          />
-        ),
-      },
-    );
-  if (spendingCategoryId)
-    tabs.push({
-      value: "vendors",
-      label: "Vendors",
-      count: vendorsQuery.data?.meta.totalCount,
-      body: (
+                  ) : (
+                    <Badge variant="destructive" size="xs">
+                      Unclassified
+                    </Badge>
+                  );
+                }),
+                col.money("Amount", (row) => row.cost),
+              ]}
+            />
+          </Stack>
+        )}
+      </QuerySlice>
+    ),
+  };
+}
+
+function buildProductsLinkedTab(
+  productCategoryIds: ProductCategoryShortcode[],
+  productsQuery: CategoryLinkedQueries["productsQuery"],
+  workspace: CategoryWorkspaceData,
+): LinkedTab {
+  return {
+    value: "products",
+    label: "Products",
+    count:
+      productCategoryIds.length === 0 ? 0 : productsQuery.data?.meta.totalCount,
+    body:
+      productCategoryIds.length === 0 ? (
+        <Description>
+          No Item categories map into this Spending category yet.
+        </Description>
+      ) : (
         <LinkedTable
-          query={vendorsQuery}
-          noun="vendors"
-          emptyMessage="No vendors default to this Spending category."
+          query={productsQuery}
+          noun="products"
+          emptyMessage="No products in this branch."
           columns={(col) => [
-            col.text("Vendor", (row) => (
-              <EntityRefLink entity="vendor" id={row.id} name={row.name} />
+            col.text("Product", (row) => (
+              <EntityRefLink entity="product" id={row.id} name={row.name} />
             )),
-            col.text("Merchant context", (row) => (
-              <Badge variant="secondary" size="xs">
-                {fieldValueOf(row.fields.spendingProfile) ?? "unspecified"}
-              </Badge>
-            )),
+            col.text("Item category", (row) => {
+              const id = fieldValueOf(row.fields.categoryId);
+              return id ? (
+                <EntityRefLink
+                  entity="productCategory"
+                  id={id}
+                  name={workspace.productById.get(id)?.name}
+                />
+              ) : (
+                "—"
+              );
+            }),
+            col.money("Price", (row) => {
+              const cost = fieldValueOf(row.fields.cost);
+              return cost && "amount" in cost ? cost.amount : null;
+            }),
           ]}
         />
       ),
-    });
+  };
+}
+
+function buildSpendingScopeLinkedTabs(
+  purchasesQuery: CategoryLinkedQueries["purchasesQuery"],
+  transactionsQuery: CategoryLinkedQueries["transactionsQuery"],
+): LinkedTab[] {
+  return [
+    {
+      value: "purchases",
+      label: "Purchases",
+      count: purchasesQuery.data?.meta.totalCount,
+      body: (
+        <LinkedTable
+          query={purchasesQuery}
+          noun="purchases"
+          emptyMessage="No purchases directly classified under this Spending category."
+          columns={(col) => [
+            col.date("Date", (row) => row.date),
+            col.text("Purchase", (row) => (
+              <EntityRefLink
+                entity="purchase"
+                id={row.id}
+                name={row.displayLabel ?? row.orderId ?? undefined}
+              />
+            )),
+            col.money("Stated total", (row) => row.statedTotal),
+          ]}
+        />
+      ),
+    },
+    {
+      value: "transactions",
+      label: "Transactions",
+      count: transactionsQuery.data?.meta.totalCount,
+      body: (
+        <LinkedTable
+          query={transactionsQuery}
+          noun="transactions"
+          emptyMessage="No financial transactions directly classified under this Spending category."
+          columns={(col) => [
+            col.date("Date", (row) => row.postedDate ?? row.transactionDate),
+            col.text("Transaction", (row) => (
+              <EntityRefLink
+                entity="financialTransaction"
+                id={row.id}
+                name={
+                  fieldValueOf(row.fields.merchant) ??
+                  row.rawDescription ??
+                  undefined
+                }
+              />
+            )),
+            col.money("Amount", (row) => row.amount),
+          ]}
+        />
+      ),
+    },
+  ];
+}
+
+function buildVendorsLinkedTab(
+  vendorsQuery: CategoryLinkedQueries["vendorsQuery"],
+): LinkedTab {
+  return {
+    value: "vendors",
+    label: "Vendors",
+    count: vendorsQuery.data?.meta.totalCount,
+    body: (
+      <LinkedTable
+        query={vendorsQuery}
+        noun="vendors"
+        emptyMessage="No vendors default to this Spending category."
+        columns={(col) => [
+          col.text("Vendor", (row) => (
+            <EntityRefLink entity="vendor" id={row.id} name={row.name} />
+          )),
+          col.text("Merchant context", (row) => (
+            <Badge variant="secondary" size="xs">
+              {fieldValueOf(row.fields.spendingProfile) ?? "unspecified"}
+            </Badge>
+          )),
+        ]}
+      />
+    ),
+  };
+}
+
+function buildEditLinkedTab(
+  target: CategorySliceTarget,
+  suggestedMappingCategory?: SuggestedSpendingCategory | null,
+): LinkedTab | null {
   // Each tab mounts only the category it has, so neither reads a missing code.
-  const editor = productCategoryId ? (
-    <ProductCategoryEditTab
-      id={productCategoryId}
-      suggestedCategory={suggestedMappingCategory}
-    />
-  ) : spendingCategoryId ? (
-    <SpendingCategoryEditTab id={spendingCategoryId} />
-  ) : null;
-  if (editor)
-    tabs.push({
+  if (target.productCategoryId) {
+    return {
       value: "edit",
-      label: productCategoryId ? "Mapping & parent" : "Policies",
-      body: <Stack gap="sm">{editor}</Stack>,
-    });
+      label: "Mapping & parent",
+      body: (
+        <Stack gap="sm">
+          <ProductCategoryEditTab
+            id={target.productCategoryId}
+            suggestedCategory={suggestedMappingCategory}
+          />
+        </Stack>
+      ),
+    };
+  }
+  if (target.spendingCategoryId) {
+    return {
+      value: "edit",
+      label: "Policies",
+      body: (
+        <Stack gap="sm">
+          <SpendingCategoryEditTab id={target.spendingCategoryId} />
+        </Stack>
+      ),
+    };
+  }
+  return null;
+}
+
+export function CategoryLinkedRecords({
+  target,
+  workspace,
+  initialTab = "expenses",
+  activeTab,
+  onTabChange,
+  reclassifyOpen: controlledReclassifyOpen,
+  onReclassifyOpenChange,
+  suggestedMappingCategory,
+  suggestedExpenseCategory,
+}: {
+  target: CategorySliceTarget;
+  workspace: CategoryWorkspaceData;
+  initialTab?: LinkedRecordsTab;
+  activeTab?: LinkedRecordsTab;
+  onTabChange?: (tab: LinkedRecordsTab) => void;
+  reclassifyOpen?: boolean;
+  onReclassifyOpenChange?: (open: boolean) => void;
+  suggestedMappingCategory?: SuggestedSpendingCategory | null;
+  suggestedExpenseCategory?: SuggestedSpendingCategory | null;
+}) {
+  const [uncontrolledTab, setUncontrolledTab] =
+    useState<LinkedRecordsTab>(initialTab);
+  const [uncontrolledReclassify, setUncontrolledReclassify] = useState(false);
+  const tab = activeTab ?? uncontrolledTab;
+  const setTab = (next: LinkedRecordsTab) => {
+    setUncontrolledTab(next);
+    onTabChange?.(next);
+  };
+  const reclassifyOpen = controlledReclassifyOpen ?? uncontrolledReclassify;
+  const setReclassifyOpen = (next: boolean) => {
+    setUncontrolledReclassify(next);
+    onReclassifyOpenChange?.(next);
+  };
+
+  const productCategoryIds = useMemo(
+    () => resolveTargetProductCategoryIds(target, workspace),
+    [target, workspace],
+  );
+  const queries = useCategoryLinkedQueries(target, productCategoryIds);
+
+  const tabs: LinkedTab[] = [
+    buildExpensesLinkedTab(
+      queries.expensesQuery,
+      workspace,
+      reclassifyOpen,
+      setReclassifyOpen,
+      suggestedExpenseCategory,
+    ),
+  ];
+  if (productCategoryIds !== null) {
+    tabs.push(
+      buildProductsLinkedTab(
+        productCategoryIds,
+        queries.productsQuery,
+        workspace,
+      ),
+    );
+  }
+  if (queries.hasSpendingScope) {
+    tabs.push(
+      ...buildSpendingScopeLinkedTabs(
+        queries.purchasesQuery,
+        queries.transactionsQuery,
+      ),
+    );
+  }
+  if (target.spendingCategoryId) {
+    tabs.push(buildVendorsLinkedTab(queries.vendorsQuery));
+  }
+  const editTab = buildEditLinkedTab(target, suggestedMappingCategory);
+  if (editTab) tabs.push(editTab);
 
   return (
     <Tabs
@@ -610,11 +723,11 @@ export function CategoryLinkedRecords({
         </TabsList>
 
         <div className="flex flex-wrap items-center gap-3 text-xs">
-          {productCategoryId && (
+          {target.productCategoryId && (
             <Link
               to="/products"
               search={{
-                category: productCategoryId,
+                category: target.productCategoryId,
                 includeSubProductCategories: "true",
               }}
               className="inline-flex items-center gap-1 text-link hover:underline"
@@ -625,32 +738,7 @@ export function CategoryLinkedRecords({
           )}
           <Link
             to="/finance/expenses"
-            search={{
-              ...(exactProductCategoryIds?.length
-                ? {
-                    productCategory: exactProductCategoryIds.join(
-                      FILTER_LIST_SEPARATOR,
-                    ),
-                    includeSubProductCategories: "false",
-                  }
-                : productCategoryId
-                  ? {
-                      productCategory: productCategoryId,
-                      includeSubProductCategories: "true",
-                    }
-                  : {}),
-              ...(spendingCategoryId
-                ? {
-                    spendingCategory: spendingCategoryId,
-                    includeSubSpendingCategories: includeSubSpendingCategories
-                      ? "true"
-                      : "false",
-                  }
-                : uncategorizedSpending
-                  ? { spendingCategory: FILTER_NONE }
-                  : {}),
-              view: "table",
-            }}
+            search={buildCategoryLedgerSearch(target)}
             className="inline-flex items-center gap-1 text-link hover:underline"
           >
             Open Ledger

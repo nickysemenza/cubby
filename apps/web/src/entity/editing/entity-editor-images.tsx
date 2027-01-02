@@ -5,8 +5,7 @@ import {
   publicImageUrl,
   publicImageUrlSummary,
 } from "@cubby/schemas/image-summary";
-import { isEqual } from "es-toolkit";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { z } from "zod";
 
 import {
@@ -19,7 +18,10 @@ import type { EntityEditorPresentation } from "./editor-presentations";
 import type { PhotoIdOwners } from "./media-draft";
 import { mergeOwnedIds } from "./shared-id-field";
 import type { EditableEntity, EntityEditRecord } from "./types";
-import type { EntityEditSession } from "./use-entity-edit-session";
+import {
+  useStableValue,
+  type EntityEditSession,
+} from "./use-entity-edit-session";
 
 type ImagePurpose = NonNullable<PendingImage["purpose"]>;
 type ImagePurposes = Record<string, ImagePurpose>;
@@ -75,13 +77,6 @@ function imageFieldValues(
     if (image.purpose) pendingImagePurposes[image.id] = image.purpose;
   }
   return { pendingImageIds, pendingImagePurposes };
-}
-
-/** Keeps a structurally-equal value referentially stable across renders. */
-function useStableValue<T>(value: T): T {
-  const last = useRef(value);
-  if (!isEqual(last.current, value)) last.current = value;
-  return last.current;
 }
 
 /**

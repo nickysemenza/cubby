@@ -196,8 +196,7 @@ export type FieldSuggestSpec =
   | TextRosterSuggestSpec
   | ArrayPruneSuggestSpec;
 
-/** `Garage > Shelving Unit > Shelf 3`, or null at top level. Independent of
- * `location-suggest.ts`'s own private `candidatePath` (not exported). */
+/** `Garage > Shelving Unit > Shelf 3`, or null at top level. */
 const locationAncestorPath = (
   candidate: LocationPutAwayCandidate,
 ): string | null =>

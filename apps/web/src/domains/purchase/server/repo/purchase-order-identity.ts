@@ -175,11 +175,10 @@ type LivePurchaseIdentityTarget = {
 
 /**
  * Immediate app-owned enforcement of the `"Purchase"` `(vendorId, normalizedOrderId)`
- * uniqueness invariant (Wave C2e-1 replacement for `Purchase_vendor_order_identity`).
+ * uniqueness invariant.
  *
- * 1. Normalizes `orderId` via `normalizedOrderIdSql` (`NORMALIZED_ORDER_ID_SQL`,
- *    never calling `cubby_normalized_order_id(...)`) so ICU collation `"und-x-icu"`
- *    and regex rules match PostgreSQL byte-for-byte after C2e-2 drops the SQL function.
+ * 1. Normalizes `orderId` via `normalizedOrderIdSql` (`NORMALIZED_ORDER_ID_SQL`)
+ *    so ICU collation `"und-x-icu"` and regex rules match PostgreSQL byte-for-byte.
  * 2. Skips rows where `deletedAt IS NOT NULL`, `vendorId IS NULL`, normalized
  *    `orderId` is empty, OR `baseline` proves an already-live row kept the same
  *    `(vendorId, normalizedOrderId)` — BEFORE checking transaction isolation.
@@ -354,10 +353,6 @@ export async function deferPurchaseVendorOrderIdentity(
     await assertPurchaseVendorOrderIdentity(tx, entries);
   }
 }
-
-/* -------------------------------------------------------------------------- */
-/* Owning guarded `"Purchase"` write helpers                                  */
-/* -------------------------------------------------------------------------- */
 
 function isRepositoryTransaction(
   client: RepositoryQueryClient,

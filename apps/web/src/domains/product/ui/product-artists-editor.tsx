@@ -4,7 +4,7 @@ import type {
 } from "@cubby/schemas/identifiers";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -35,6 +35,22 @@ import { Stack } from "~/ui/surfaces/stack";
 interface ProductArtistRef {
   id: ArtistShortcode;
   name: string;
+}
+
+function addArtistToDraft(
+  prev: readonly ProductArtistRef[],
+  item: ComboboxItem<ArtistShortcode>,
+): ProductArtistRef[] {
+  return prev.some((existing) => existing.id === item.id)
+    ? [...prev]
+    : [...prev, { id: item.id, name: item.name }];
+}
+
+function removeArtistFromDraft(
+  prev: readonly ProductArtistRef[],
+  id: ArtistShortcode,
+): ProductArtistRef[] {
+  return prev.filter((item) => item.id !== id);
 }
 
 function sameArtistSet(
@@ -133,6 +149,7 @@ function useSaveProductArtists({
   onSaved: () => void;
 }) {
   const [error, setError] = useState<string | null>(null);
+  const previousIdsRef = useRef<ArtistShortcode[]>([]);
 
   const undoMutation = useMutation({
     ...outing.setProductArtists.mutationOptions(),
@@ -149,7 +166,7 @@ function useSaveProductArtists({
     onSuccess: (result, variables) => {
       setError(null);
       onSaved();
-      const previousIds = initialArtists.map((item) => item.id);
+      const previousIds = previousIdsRef.current;
       const auditEntryKey = result.auditEntryKey;
       toast.success(
         variables.artistIds.length === 0
@@ -176,7 +193,20 @@ function useSaveProductArtists({
     },
   });
 
-  return { saveMutation, error, clearError: () => setError(null) };
+  const save = (artistIds: ArtistShortcode[]) => {
+    previousIdsRef.current = initialArtists.map((item) => item.id);
+    saveMutation.mutate({
+      productId,
+      artistIds,
+    });
+  };
+
+  return {
+    save,
+    isPending: saveMutation.isPending,
+    error,
+    clearError: () => setError(null),
+  };
 }
 
 /**
@@ -198,7 +228,7 @@ export function ProductArtistsField({
     ...linkedArtists,
   ]);
 
-  const { saveMutation, error, clearError } = useSaveProductArtists({
+  const { save, isPending, error, clearError } = useSaveProductArtists({
     productId,
     initialArtists: linkedArtists,
     onSaved: () => setOpen(false),
@@ -215,22 +245,15 @@ export function ProductArtistsField({
   const dirty = !sameArtistSet(draft, linkedArtists);
 
   const handleAdd = (item: ComboboxItem<ArtistShortcode>) => {
-    setDraft((prev) =>
-      prev.some((existing) => existing.id === item.id)
-        ? prev
-        : [...prev, { id: item.id, name: item.name }],
-    );
+    setDraft((prev) => addArtistToDraft(prev, item));
   };
 
   const handleRemove = (id: ArtistShortcode) => {
-    setDraft((prev) => prev.filter((item) => item.id !== id));
+    setDraft((prev) => removeArtistFromDraft(prev, id));
   };
 
   const handleSave = () => {
-    saveMutation.mutate({
-      productId,
-      artistIds: draft.map((item) => item.id),
-    });
+    save(draft.map((item) => item.id));
   };
 
   const triggerLabel = linkedArtists.length > 0 ? "Edit" : "Add artist";
@@ -278,11 +301,11 @@ export function ProductArtistsField({
             title="Link artists"
             description={productName}
             size="sm"
-            pending={saveMutation.isPending}
+            pending={isPending}
             primary={{
               label: "Save",
               pendingLabel: "Saving...",
-              pending: saveMutation.isPending,
+              pending: isPending,
               disabled: !dirty,
               onClick: handleSave,
             }}
@@ -291,7 +314,7 @@ export function ProductArtistsField({
               draft={draft}
               onAdd={handleAdd}
               onRemove={handleRemove}
-              disabled={saveMutation.isPending}
+              disabled={isPending}
               error={error}
             />
           </Overlay>
@@ -309,7 +332,7 @@ export function ProductArtistsField({
                 (event.metaKey || event.ctrlKey) &&
                 event.key === "Enter" &&
                 dirty &&
-                !saveMutation.isPending
+                !isPending
               ) {
                 event.preventDefault();
                 handleSave();
@@ -327,7 +350,7 @@ export function ProductArtistsField({
               draft={draft}
               onAdd={handleAdd}
               onRemove={handleRemove}
-              disabled={saveMutation.isPending}
+              disabled={isPending}
               error={error}
             />
 
@@ -336,7 +359,7 @@ export function ProductArtistsField({
                 type="button"
                 variant="ghost"
                 size="sm"
-                disabled={saveMutation.isPending}
+                disabled={isPending}
                 onClick={() => setOpen(false)}
               >
                 Cancel
@@ -344,10 +367,10 @@ export function ProductArtistsField({
               <Button
                 type="button"
                 size="sm"
-                disabled={!dirty || saveMutation.isPending}
+                disabled={!dirty || isPending}
                 onClick={handleSave}
               >
-                {saveMutation.isPending ? "Saving..." : "Save"}
+                {isPending ? "Saving..." : "Save"}
               </Button>
             </Row>
           </PopoverContent>
@@ -385,32 +408,43 @@ export function ProductArtistsDialog({
   const [draft, setDraft] = useState<ProductArtistRef[]>(() => [
     ...resolvedInitial,
   ]);
-  const [seededFor, setSeededFor] = useState<string | null>(null);
+  const [seeded, setSeeded] = useState<{
+    productId: ProductShortcode;
+    artists: readonly ProductArtistRef[];
+  } | null>(null);
 
-  const seedKey =
-    ready && open
-      ? `${productId}:${resolvedInitial.map((a) => a.id).join(",")}`
-      : null;
   useEffect(() => {
     if (!open) {
-      setSeededFor(null);
+      setSeeded(null);
       return;
     }
-    if (seedKey && seededFor !== seedKey) {
+    if (!ready) return;
+    if (seeded === null || seeded.productId !== productId) {
       setDraft([...resolvedInitial]);
-      setSeededFor(seedKey);
+      setSeeded({ productId, artists: [...resolvedInitial] });
+      return;
     }
-  }, [open, seedKey, seededFor, resolvedInitial]);
+    // Keep tracking server refetches while the member has not edited the draft;
+    // once edited, preserve local edits across background refetches.
+    if (
+      sameArtistSet(draft, seeded.artists) &&
+      !sameArtistSet(seeded.artists, resolvedInitial)
+    ) {
+      setDraft([...resolvedInitial]);
+      setSeeded({ productId, artists: [...resolvedInitial] });
+    }
+  }, [open, ready, productId, seeded, draft, resolvedInitial]);
 
-  const { saveMutation, error, clearError } = useSaveProductArtists({
+  const { save, isPending, error, clearError } = useSaveProductArtists({
     productId,
     initialArtists: resolvedInitial,
     onSaved: () => onOpenChange(false),
   });
 
   const dirty =
-    seedKey !== null &&
-    seededFor === seedKey &&
+    open &&
+    ready &&
+    seeded?.productId === productId &&
     !sameArtistSet(draft, resolvedInitial);
 
   return (
@@ -423,18 +457,15 @@ export function ProductArtistsDialog({
       title="Link artists"
       description={productName}
       size="sm"
-      pending={saveMutation.isPending}
+      pending={isPending}
       primary={{
         label: "Save",
         pendingLabel: "Saving...",
-        pending: saveMutation.isPending,
+        pending: isPending,
         disabled: !dirty,
         onClick: () => {
           if (!dirty) return;
-          saveMutation.mutate({
-            productId,
-            artistIds: draft.map((item) => item.id),
-          });
+          save(draft.map((item) => item.id));
         },
       }}
     >
@@ -457,17 +488,9 @@ export function ProductArtistsDialog({
       ) : (
         <ArtistDraftEditorBody
           draft={draft}
-          onAdd={(item) =>
-            setDraft((prev) =>
-              prev.some((existing) => existing.id === item.id)
-                ? prev
-                : [...prev, { id: item.id, name: item.name }],
-            )
-          }
-          onRemove={(id) =>
-            setDraft((prev) => prev.filter((item) => item.id !== id))
-          }
-          disabled={saveMutation.isPending}
+          onAdd={(item) => setDraft((prev) => addArtistToDraft(prev, item))}
+          onRemove={(id) => setDraft((prev) => removeArtistFromDraft(prev, id))}
+          disabled={isPending}
           error={error}
         />
       )}

@@ -380,7 +380,7 @@ const aggregatedNeedForGroup = (group: NeedGroup): AggregatedNeed[] => {
   if (group.contributions.length === 0) return [];
   const first = group.contributions.find((c) => isActiveContribution(group, c));
   if (!first) return [];
-  const basisUnit = group.result?.basis_unit ?? first?.amount?.unit ?? null;
+  const basisUnit = group.result?.basis_unit ?? first.amount?.unit ?? null;
   const availability = availabilityFieldsForGroup(group);
   return [
     {

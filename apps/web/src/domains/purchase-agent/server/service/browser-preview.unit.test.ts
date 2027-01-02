@@ -6,13 +6,10 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  jsonBytes,
   PAGE_PREVIEW_BYTES,
   summarizeObservationForModel,
 } from "./browser-preview";
-
-const encoder = new TextEncoder();
-const jsonBytes = (value: unknown) =>
-  encoder.encode(JSON.stringify(value)).byteLength;
 
 function makeOrderObservation(
   overrides: Partial<BrowserCommandObservation> = {},

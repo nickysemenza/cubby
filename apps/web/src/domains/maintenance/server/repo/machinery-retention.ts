@@ -27,6 +27,7 @@ import { z } from "zod";
 import { emailReviewConflictSql } from "~/domains/email/server/repo/email-sql";
 import { withEmailEvidenceWrite } from "~/domains/purchase-import/server/repo/email-evidence-write-scope";
 import {
+  compareMailboxMessageKey,
   lockMailboxMessagesInCanonicalOrder,
   mailboxChecksumUpsertSql,
 } from "~/domains/purchase-import/server/repo/gmail/mailbox-message";
@@ -1044,21 +1045,9 @@ function prunableClassificationObservationWhereSql(cutoff: Date) {
         )
       )
     )
-    AND NOT (
-      o.checksum IS NOT DISTINCT FROM e.checksum
-      AND o.stage IS NOT DISTINCT FROM ${mailboxClassificationStage.enum.rule}
-      AND o.reason IS NOT DISTINCT FROM ${CARRIER_FEED_REASON}
-      AND e.classification IS DISTINCT FROM ${"related"}
-      AND e."structuredSignals"->>'carrierFeed' IS NOT NULL
-    )
-    AND NOT (
-      o.checksum IS NOT DISTINCT FROM e.checksum
-      AND o.stage IS NOT DISTINCT FROM ${mailboxClassificationStage.enum.model}
-      AND (
-        starts_with(coalesce(e."classificationReason", ''), ${"Isolated classification exception: "})
-        OR e."classificationReason" IS NOT DISTINCT FROM ${retainedMailClassificationWait.invalid_evidence}
-      )
-    )
+    AND NOT ${protectedClassificationObservationSql(sql.raw("e"), {
+      requireNotRelatedForCarrierFeed: true,
+    })}
     AND NOT EXISTS (
       SELECT 1 FROM "Decision" d
       WHERE d.channel = ${"assignment"}
@@ -1072,20 +1061,43 @@ function prunableClassificationObservationWhereSql(cutoff: Date) {
           OR d.value->>'observationId' = o.id::text
         )
     )
-    AND NOT EXISTS (
+  `;
+}
+
+function protectedClassificationObservationSql(
+  emailRef: SQL,
+  options: { requireNotRelatedForCarrierFeed?: boolean } = {},
+): SQL {
+  return sql`(
+    (
+      o.checksum IS NOT DISTINCT FROM ${emailRef}.checksum
+      AND o.stage IS NOT DISTINCT FROM ${mailboxClassificationStage.enum.rule}
+      AND o.reason IS NOT DISTINCT FROM ${CARRIER_FEED_REASON}
+      ${options.requireNotRelatedForCarrierFeed ? sql`AND ${emailRef}.classification IS DISTINCT FROM ${"related"}` : sql``}
+      AND ${emailRef}."structuredSignals"->>'carrierFeed' IS NOT NULL
+    )
+    OR (
+      o.checksum IS NOT DISTINCT FROM ${emailRef}.checksum
+      AND o.stage IS NOT DISTINCT FROM ${mailboxClassificationStage.enum.model}
+      AND (
+        starts_with(coalesce(${emailRef}."classificationReason", ''), ${"Isolated classification exception: "})
+        OR ${emailRef}."classificationReason" IS NOT DISTINCT FROM ${retainedMailClassificationWait.invalid_evidence}
+      )
+    )
+    OR EXISTS (
       SELECT 1 FROM "Decision" d
       WHERE d.channel = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)}
         AND d.field = 'reimport-purchase'
         AND d.kind = ${sqlEnumConstant(decisionKind, decisionKind.enum.set)}
         AND d.value->>'observationId' = o.id::text
     )
-    AND NOT EXISTS (
+    OR EXISTS (
       SELECT 1 FROM "MailHandlingReceipt" m
       WHERE m."runId" = o."runId"
         AND jsonb_typeof(m.receipt) = 'object'
         AND m.receipt->>'observationId' = o.id::text
     )
-  `;
+  )`;
 }
 
 export async function pruneOldClassificationObservations(
@@ -1377,33 +1389,7 @@ function compactableUnrelatedEmailWhereSql(
                 )
             )
           )
-          OR (
-            o.checksum IS NOT DISTINCT FROM "Email".checksum
-            AND o.stage IS NOT DISTINCT FROM ${mailboxClassificationStage.enum.rule}
-            AND o.reason IS NOT DISTINCT FROM ${CARRIER_FEED_REASON}
-            AND "Email"."structuredSignals"->>'carrierFeed' IS NOT NULL
-          )
-          OR (
-            o.checksum IS NOT DISTINCT FROM "Email".checksum
-            AND o.stage IS NOT DISTINCT FROM ${mailboxClassificationStage.enum.model}
-            AND (
-              starts_with(coalesce("Email"."classificationReason", ''), ${"Isolated classification exception: "})
-              OR "Email"."classificationReason" IS NOT DISTINCT FROM ${retainedMailClassificationWait.invalid_evidence}
-            )
-          )
-          OR EXISTS (
-            SELECT 1 FROM "Decision" d
-            WHERE d.channel = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)}
-              AND d.field = 'reimport-purchase'
-              AND d.kind = ${sqlEnumConstant(decisionKind, decisionKind.enum.set)}
-              AND d.value->>'observationId' = o.id::text
-          )
-          OR EXISTS (
-            SELECT 1 FROM "MailHandlingReceipt" m
-            WHERE m."runId" = o."runId"
-              AND jsonb_typeof(m.receipt) = 'object'
-              AND m.receipt->>'observationId' = o.id::text
-          )
+          OR ${protectedClassificationObservationSql(sql.raw('"Email"'))}
         )
     )
     AND NOT (${emailReviewConflictSql()})
@@ -1504,13 +1490,7 @@ export async function compactOldUnrelatedEmails(
     // 1. Backfill / upsert canonical MailboxMessage identities in canonical key
     //    order before removing Email rows, preserving canonical checksums and
     //    discoveryRunId/providerRemovedAt metadata.
-    const orderedTargets = [...targets].sort(
-      (a, b) =>
-        a.ledgerPartyId.localeCompare(b.ledgerPartyId) ||
-        a.provider.localeCompare(b.provider) ||
-        a.mailboxId.localeCompare(b.mailboxId) ||
-        a.messageId.localeCompare(b.messageId),
-    );
+    const orderedTargets = [...targets].sort(compareMailboxMessageKey);
     await tx
       .insert(mailboxMessage)
       .values(
@@ -1711,7 +1691,6 @@ export async function compactOldImageProcessingReceiptDiagnostics(
       FROM "ImageProcessingEvent" e
       JOIN "ImageProcessingJob" j ON j.id = e."jobId"
       WHERE e.event = 'execution.receipt'
-        AND e.event <> 'image.answer'
         AND e."occurredAt" < ${cutoff}
         AND jsonb_typeof(e.details) = 'object'
         AND e.details ? 'diagnostics'
@@ -1824,7 +1803,6 @@ export async function offloadOldAuditLogBlobs(
   const tasks: UploadTask[] = [];
   const rowOrder: string[] = [];
   for (const row of candidates) {
-    if (!row.changes || typeof row.changes !== "object") continue;
     const fieldsToOffload = AUDIT_LOG_OFFLOADABLE_SOURCE_TX_FIELDS.filter(
       (field) =>
         Object.hasOwn(row.changes, field) &&
@@ -1954,7 +1932,6 @@ export async function offloadOldAuditLogBlobs(
     )
     WHERE a.id = v.id
       AND jsonb_typeof(a.changes) = 'object'
-      AND (v.aliases_ptr_json IS NOT NULL OR v.idproof_ptr_json IS NOT NULL)
       AND (
         v.aliases_ptr_json IS NULL
         OR (
@@ -2113,6 +2090,75 @@ export function nextMachineryRetentionPhase(
   return RETENTION_PHASES[index + 1]?.phase ?? null;
 }
 
+function buildRetentionCursor(
+  phase: MachineryRetentionPhase,
+  imageEventsAfter: ImageEventPruneCursor | null,
+): MachineryRetentionCursor {
+  return {
+    phase,
+    ...(phase === "imageProcessingEvents" && imageEventsAfter
+      ? { imageEventsAfter }
+      : {}),
+  };
+}
+
+type RetentionStepResult =
+  | {
+      kind: "ok";
+      outcome: RetentionBatchOutcome & {
+        nextAfter?: ImageEventPruneCursor | null;
+      };
+    }
+  | { kind: "pause"; page: MachineryRetentionPage }
+  | { kind: "skip" };
+
+async function runRetentionBatchStep(params: {
+  db: Database;
+  entry: (typeof RETENTION_PHASES)[number];
+  now: Date;
+  imageEventsAfter: ImageEventPruneCursor | null;
+  batchOptions: RetentionBatchOptions;
+  madeProgress: boolean;
+  continueOnError: boolean;
+  counts: RetentionCounts;
+  failures: Array<{ phase: MachineryRetentionPhase; error: string }>;
+}): Promise<RetentionStepResult> {
+  const {
+    db,
+    entry,
+    now,
+    imageEventsAfter,
+    batchOptions,
+    madeProgress,
+    continueOnError,
+    counts,
+    failures,
+  } = params;
+  try {
+    const outcome = await entry.batch(db, now, imageEventsAfter, batchOptions);
+    return { kind: "ok", outcome };
+  } catch (error) {
+    if (isHouseholdGateRefusal(error)) {
+      if (!madeProgress) throw error;
+      return {
+        kind: "pause",
+        page: {
+          ...counts,
+          cursor: buildRetentionCursor(entry.phase, imageEventsAfter),
+          more: true,
+          failures,
+        },
+      };
+    }
+    if (!continueOnError) throw error;
+    failures.push({
+      phase: entry.phase,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return { kind: "skip" };
+  }
+}
+
 /**
  * Run one bounded retention page across Answer, AiUsage, Run, RunOperation,
  * MailHandlingReceipt, EmailClassificationObservation, ImageProcessingEvent
@@ -2137,59 +2183,68 @@ export async function runMachineryRetentionPage(
     performance.now() + (options.budgetMs ?? RETENTION_PAGE_BUDGET_MS);
   const counts: RetentionCounts = { ...EMPTY_RETENTION_COUNTS };
   const failures: Array<{ phase: MachineryRetentionPhase; error: string }> = [];
-  let index = Math.max(
+  const startIndex = Math.max(
     0,
     RETENTION_PHASES.findIndex(
       (entry) => entry.phase === options.cursor?.phase,
     ),
   );
-  let imageEventsAfter: ImageEventPruneCursor | null =
+  let index = startIndex;
+  const startImageEventsAfter: ImageEventPruneCursor | null =
     options.cursor?.phase === "imageProcessingEvents"
       ? (options.cursor.imageEventsAfter ?? null)
       : null;
+  let imageEventsAfter: ImageEventPruneCursor | null = startImageEventsAfter;
+  let totalAffected = 0;
   const batchOptions: RetentionBatchOptions = {
     archiveBucket: options.archiveBucket,
   };
+  const continueOnError = Boolean(options.continueOnError);
+
   do {
     const entry = RETENTION_PHASES[index]!;
-    let outcome: RetentionBatchOutcome & {
-      nextAfter?: ImageEventPruneCursor | null;
-    };
-    try {
-      outcome = await entry.batch(db, now, imageEventsAfter, batchOptions);
-    } catch (error) {
-      if (isHouseholdGateRefusal(error) || !options.continueOnError)
-        throw error;
-      failures.push({
-        phase: entry.phase,
-        error: error instanceof Error ? error.message : String(error),
-      });
+    const madeProgress =
+      index > startIndex ||
+      totalAffected > 0 ||
+      imageEventsAfter !== startImageEventsAfter;
+    const step = await runRetentionBatchStep({
+      db,
+      entry,
+      now,
+      imageEventsAfter,
+      batchOptions,
+      madeProgress,
+      continueOnError,
+      counts,
+      failures,
+    });
+    if (step.kind === "pause") return step.page;
+    if (step.kind === "skip") {
       imageEventsAfter = null;
       index += 1;
-      if (index >= RETENTION_PHASES.length)
+      if (index >= RETENTION_PHASES.length) {
         return { ...counts, cursor: null, more: false, failures };
+      }
       continue;
     }
-    counts[entry.count] += outcome.affected;
+    counts[entry.count] += step.outcome.affected;
+    totalAffected += step.outcome.affected;
     if (entry.phase === "imageProcessingEvents") {
-      imageEventsAfter = outcome.nextAfter ?? null;
+      imageEventsAfter = step.outcome.nextAfter ?? null;
     }
-    if (!outcome.more) {
+    if (!step.outcome.more) {
       imageEventsAfter = null;
       index += 1;
-      if (index >= RETENTION_PHASES.length)
+      if (index >= RETENTION_PHASES.length) {
         return { ...counts, cursor: null, more: false, failures };
+      }
     }
   } while (performance.now() < deadline);
+
   const nextPhase = RETENTION_PHASES[index]!.phase;
   return {
     ...counts,
-    cursor: {
-      phase: nextPhase,
-      ...(nextPhase === "imageProcessingEvents" && imageEventsAfter
-        ? { imageEventsAfter }
-        : {}),
-    },
+    cursor: buildRetentionCursor(nextPhase, imageEventsAfter),
     more: true,
     failures,
   };

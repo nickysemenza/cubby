@@ -116,6 +116,33 @@ describe("sanitizeRunErrorText", () => {
     );
     expect(reason).toBe("Database query failed");
   });
+
+  it("omits wallTime reason on a completed Run when wallTime is still In progress", () => {
+    const row = fromPartial<RunPhraseRow>({
+      status: "completed",
+      purpose: "mail_import",
+    });
+    expect(
+      runStateReason(
+        row,
+        fromPartial<RunPhraseContext>({
+          displayStatus: "completed",
+          stalled: false,
+          wallTime: "In progress",
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      runStateReason(
+        row,
+        fromPartial<RunPhraseContext>({
+          displayStatus: "completed",
+          stalled: false,
+          wallTime: "12s",
+        }),
+      ),
+    ).toBe("in 12s");
+  });
 });
 
 describe("deriveWorkIdentity and runWhyLine", () => {

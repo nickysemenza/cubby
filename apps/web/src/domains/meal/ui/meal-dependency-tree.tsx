@@ -336,6 +336,17 @@ function treeHasAny(
   return false;
 }
 
+function renderBuyCountCell(ingredientCount: number, buyCount: number) {
+  if (ingredientCount === 0) return <NoneValue />;
+  return buyCount > 0 ? (
+    <span className="font-mono text-xs text-muted-foreground tabular-nums">
+      {buyCount} to buy
+    </span>
+  ) : (
+    <span className="text-xs text-positive">Stocked</span>
+  );
+}
+
 export function MealDependencyTree({
   mode,
   rows,
@@ -867,14 +878,7 @@ export function MealDependencyTree({
                       </span>
                     );
                   }
-                  if (row.ingredientCount === 0) return <NoneValue />;
-                  return row.buyCount > 0 ? (
-                    <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                      {row.buyCount} to buy
-                    </span>
-                  ) : (
-                    <span className="text-xs text-positive">Stocked</span>
-                  );
+                  return renderBuyCountCell(row.ingredientCount, row.buyCount);
                 }
                 if (row.kind === "subrecipe") {
                   if (row.isOnHand) {
@@ -891,14 +895,7 @@ export function MealDependencyTree({
                       </span>
                     );
                   }
-                  if (row.ingredientCount === 0) return <NoneValue />;
-                  return row.buyCount > 0 ? (
-                    <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                      {row.buyCount} to buy
-                    </span>
-                  ) : (
-                    <span className="text-xs text-positive">Stocked</span>
-                  );
+                  return renderBuyCountCell(row.ingredientCount, row.buyCount);
                 }
                 if (row.kind === "decision") {
                   return row.node.excluded ? (

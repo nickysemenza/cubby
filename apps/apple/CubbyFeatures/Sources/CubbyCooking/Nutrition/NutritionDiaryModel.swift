@@ -5,9 +5,10 @@ import Foundation
 import Observation
 
 /// Unified state and write coordinator for the Diary-first Nutrition screen.
-/// Uses only existing `CubbyClient` read operations and `WorkflowCommandCatalog` meal mutations
-/// (`meal.saveFood`, `meal.removeFood`, `meal.duplicate`, `meal.copyRange`,
-/// `meal.savePreparation`), notifying `AppModel.recordEntityMutation(keys: [.meal])` on writes.
+/// Uses `CubbyClient` read operations and diary/meal/coaching commands (`diary.log`,
+/// `meal.saveFoods`, `diary.savePreparation`, `meal.savePreparation`, `diary.move`, repeat
+/// commands, and `coaching.*DayReview`), notifying `AppModel.recordEntityMutation(keys: [.meal])`
+/// on writes.
 @MainActor
 @Observable
 final class NutritionDiaryModel {
@@ -380,16 +381,23 @@ final class NutritionDiaryModel {
         }
     }
 
-    private func refreshHistory(around anchorDay: String, generation expectedGeneration: Int) async {
+    static func recentPreparations(using client: CubbyClient, around anchorDay: String) async throws
+        -> [RecipePreparationCandidate]
+    {
         guard let fromDay = NutritionFormat.shiftDay(anchorDay, by: -SharedConstants.leftoverWindowDays)
-        else { return }
+        else { return [] }
+        let page = try await client.list(
+            EntityCatalog[.meal], page: 1, pageSize: 100, sort: "-date",
+            filters: EntityFilterState(["from": [fromDay], "to": [anchorDay]]))
+        return MealHistoryExtractor.recipePreparations(from: page.items)
+    }
+
+    private func refreshHistory(around anchorDay: String, generation expectedGeneration: Int) async {
         do {
-            let page = try await client.list(
-                EntityCatalog[.meal], page: 1, pageSize: 100, sort: "-date",
-                filters: EntityFilterState(["from": [fromDay], "to": [anchorDay]]))
+            let preparations = try await Self.recentPreparations(using: client, around: anchorDay)
             try Task.checkCancellation()
             guard expectedGeneration == generation else { return }
-            openPreparations = MealHistoryExtractor.recipePreparations(from: page.items)
+            openPreparations = preparations
             historyLoadedForDay = anchorDay
         } catch is CancellationError {
             // Ignored.
@@ -481,55 +489,41 @@ final class NutritionDiaryModel {
         assignments: [(personID: String, amount: (value: Double, unit: String)?, scale: Double)],
         isEstimate: Bool
     ) async throws {
-        isMutating = true
-        defer { isMutating = false }
-
-        var entries: [JSONValue] = []
-        for assignment in assignments {
-            var body: [String: JSONValue] = [
-                "ledgerPartyId": .string(assignment.personID),
-                "sourceKind": .string(sourceKind),
-                "isEstimate": .bool(isEstimate),
-            ]
-            if let editingID, assignments.count == 1 {
-                body["id"] = .string(editingID)
-            }
+        let resolved: (source: DiaryLogDraft.Source, name: String)? =
             switch sourceKind {
-            case "product":
-                guard let productID, let amount = assignment.amount else { continue }
-                body["productId"] = .string(productID)
-                body["amount"] = .object([
-                    "value": .number(amount.value),
-                    "unit": .string(amount.unit),
-                ])
-            case "ingredient":
-                guard let ingredientID, let amount = assignment.amount else { continue }
-                body["ingredientId"] = .string(ingredientID)
-                body["amount"] = .object([
-                    "value": .number(amount.value),
-                    "unit": .string(amount.unit),
-                ])
+            case "product": productID.map { (.product(id: $0), "") }
+            case "ingredient": ingredientID.map { (.ingredient(id: $0), "") }
             case "manual":
-                guard let manualName, let manualNutrients else { continue }
-                body["name"] = .string(manualName)
-                var scaled: [String: JSONValue] = [:]
-                for (key, value) in manualNutrients {
-                    let adjusted = max(0, value * assignment.scale)
-                    scaled[key] = .number((adjusted * 10).rounded() / 10)
+                if let manualName, let manualNutrients {
+                    (.manual(nutrients: manualNutrients), manualName)
+                } else {
+                    nil
                 }
-                body["nutrients"] = .object(scaled)
-                body["amount"] = .null
-                if let amount = assignment.amount {
-                    body["amount"] = .object([
-                        "value": .number(amount.value),
-                        "unit": .string(amount.unit),
-                    ])
-                }
-            default:
-                continue
+            default: nil
             }
-            entries.append(.object(body))
-        }
+
+        let entries: [JSONValue] =
+            if let resolved {
+                assignments.compactMap { assignment in
+                    if sourceKind == "product" || sourceKind == "ingredient", assignment.amount == nil {
+                        return nil
+                    }
+                    let draft = DiaryLogDraft(
+                        id: "",
+                        name: resolved.name,
+                        source: resolved.source,
+                        personID: assignment.personID,
+                        amount: assignment.amount.map { DiaryAmount(value: $0.value, unit: $0.unit) },
+                        isEstimate: isEstimate
+                    )
+                    return draft.entry(
+                        manualScale: assignment.scale,
+                        editingID: assignments.count == 1 ? editingID : nil
+                    )
+                }
+            } else {
+                []
+            }
         try await saveBatch(entries, slot: slot, mealID: existingMealID, logged: editingID == nil)
     }
 
@@ -572,6 +566,10 @@ final class NutritionDiaryModel {
     func saveBatch(_ entries: [JSONValue], slot: DiaryMealSlot, mealID: String?, logged: Bool = false)
         async throws
     {
+        let wasMutating = isMutating
+        isMutating = true
+        defer { isMutating = wasMutating }
+
         try await submitFoods(entries, slot: slot, date: day, mealID: mealID, logged: logged)
 
         onMealMutation()

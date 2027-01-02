@@ -337,7 +337,17 @@ describe("putAndVerifyArchiveJsonBlob + hydrateArchivedJsonFields", () => {
     expect(fallbackOnly[1]!.f).toEqual(makeFallback(missingPointer));
   });
 
-  it("P2 #3: deletes a failed-attempt key from R2 when read-back verification fails with cleanupOnFailure", async () => {
+  const corruptedBody = (key: string): R2ObjectBody => {
+    const corruptedBytes = new TextEncoder().encode("corrupted-not-gzip");
+    return fromPartial<R2ObjectBody>({
+      key,
+      size: corruptedBytes.byteLength,
+      etag: "corrupt",
+      arrayBuffer: async () => corruptedBytes.buffer,
+    });
+  };
+
+  it("deletes a failed-attempt key from R2 when read-back verification fails with cleanupOnFailure", async () => {
     const { bucket, store } = createMemoryR2Bucket();
     const key = archiveBlobKey("audit-log-blobs", [
       "entity-x",
@@ -346,18 +356,9 @@ describe("putAndVerifyArchiveJsonBlob + hydrateArchivedJsonFields", () => {
       "attempt-1",
     ]);
 
-    const corruptedBody = (): R2ObjectBody => {
-      const corruptedBytes = new TextEncoder().encode("corrupted-not-gzip");
-      return fromPartial<R2ObjectBody>({
-        key,
-        size: corruptedBytes.byteLength,
-        etag: "corrupt",
-        arrayBuffer: async () => corruptedBytes.buffer,
-      });
-    };
     const getSpy = vi
       .spyOn(bucket, "get")
-      .mockImplementation(async () => corruptedBody());
+      .mockImplementation(async () => corruptedBody(key));
     const headSpy = vi.spyOn(bucket, "head");
 
     await expect(
@@ -399,7 +400,7 @@ describe("putAndVerifyArchiveJsonBlob + hydrateArchivedJsonFields", () => {
     deleteSpy.mockRestore();
   });
 
-  it("P2 #3: preserves a pre-existing object on verification failure (only drops fresh orphans)", async () => {
+  it("preserves a pre-existing object on verification failure (only drops fresh orphans)", async () => {
     const { bucket, store } = createMemoryR2Bucket();
     const key = archiveBlobKey("audit-log-blobs", [
       "entity-x",
@@ -408,25 +409,15 @@ describe("putAndVerifyArchiveJsonBlob + hydrateArchivedJsonFields", () => {
     ]);
 
     // Pre-seed with a valid object under this key.
-    const first = await putAndVerifyArchiveJsonBlob(bucket, {
+    await putAndVerifyArchiveJsonBlob(bucket, {
       key,
       value: { from: "a", to: "b" },
     });
-    expect(first.pointer).toBeDefined();
     expect(store.has(key)).toBe(true);
 
-    const corruptedBody = (): R2ObjectBody => {
-      const corruptedBytes = new TextEncoder().encode("not-gzip");
-      return fromPartial<R2ObjectBody>({
-        key,
-        size: corruptedBytes.byteLength,
-        etag: "corrupt",
-        arrayBuffer: async () => corruptedBytes.buffer,
-      });
-    };
     const getSpy = vi
       .spyOn(bucket, "get")
-      .mockImplementation(async () => corruptedBody());
+      .mockImplementation(async () => corruptedBody(key));
 
     // Second put without `onlyIf` succeeds but verification fails. Cleanup must
     // NOT delete the pre-existing object (existedBefore=true).
@@ -442,7 +433,7 @@ describe("putAndVerifyArchiveJsonBlob + hydrateArchivedJsonFields", () => {
     getSpy.mockRestore();
   });
 
-  it("P2 #4: verifies each pointer independently when two pointers share a key, calling R2 get only once", async () => {
+  it("verifies each pointer independently when two pointers share a key, calling R2 get only once", async () => {
     const { bucket } = createMemoryR2Bucket();
     const key = archiveBlobKey("audit-log-blobs", [
       "entity-y",
@@ -477,7 +468,7 @@ describe("putAndVerifyArchiveJsonBlob + hydrateArchivedJsonFields", () => {
     getSpy.mockRestore();
   });
 
-  it("P2 #4: verifies each pointer independently when a shared-key pointer has a mismatched bytes length", async () => {
+  it("verifies each pointer independently when a shared-key pointer has a mismatched bytes length", async () => {
     const { bucket } = createMemoryR2Bucket();
     const key = archiveBlobKey("audit-log-blobs", [
       "entity-z",
@@ -505,7 +496,7 @@ describe("putAndVerifyArchiveJsonBlob + hydrateArchivedJsonFields", () => {
     expect(hydrated[1]!.f).toEqual(makeFallback(wrongBytesPointer));
   });
 
-  it("P2 #4: hydrates an offloaded JSON null back as null (no `??` fallback clobber)", async () => {
+  it("hydrates an offloaded JSON null back as null (no `??` fallback clobber)", async () => {
     const { bucket } = createMemoryR2Bucket();
     const key = archiveBlobKey("audit-log-blobs", ["entity-n", "row-n", "f"]);
     const { pointer } = await putAndVerifyArchiveJsonBlob(bucket, {

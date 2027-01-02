@@ -1,5 +1,6 @@
 import { SHORTCODE_PREFIX } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
+import { unwrapZodSchema } from "../compile.ts";
 import type {
   CompiledEntity,
   DeclarationValue,
@@ -17,15 +18,8 @@ const enumColumnExpression = (
   const validation = entity.fieldModel.fields.find(
     ({ key }) => key === field.key,
   )?.validation;
-  let schema: z.core.$ZodType | null | undefined =
-    validation?.read ?? validation?.create ?? validation?.update;
-  while (
-    schema instanceof z.ZodOptional ||
-    schema instanceof z.ZodNullable ||
-    schema instanceof z.ZodDefault ||
-    schema instanceof z.ZodPrefault
-  )
-    schema = schema.unwrap();
+  const raw = validation?.read ?? validation?.create ?? validation?.update;
+  const schema = raw ? unwrapZodSchema(raw) : null;
   return schema instanceof z.ZodEnum
     ? `text(${column},{enum:${JSON.stringify(schema.options)}})`
     : null;

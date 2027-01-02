@@ -142,6 +142,7 @@ import {
 import {
   appendInitialImageReceipt,
   attachSubmissionJobs,
+  closeImageExecutionReceipt,
   createImageProcessingSubmission,
   readImageSubmissionJobIds,
   recordImageProcessingEvent,
@@ -595,29 +596,6 @@ type RetiringImageJob = Pick<
   keyof typeof retiringImageJobColumns
 >;
 
-async function closeRunningImageReceipt(
-  tx: DrizzleTransaction,
-  jobId: ImageJobId,
-  attemptId: string,
-  reason: string,
-) {
-  const previous = latestImageExecutionReceipt(jobId, attemptId);
-  const [running] = await tx
-    .select({ id: previous.id })
-    .from(previous)
-    .where(eq(previous.state, "running"));
-  if (running)
-    await appendExecutionReceipt(tx, {
-      id: attemptId,
-      jobId,
-      patch: {
-        state: "released",
-        completedAt: new Date().toISOString(),
-        error: reason,
-      },
-    });
-}
-
 /** The owning job row is locked and its attempt is being permanently fenced. */
 async function retireLockedImageAttempt(
   tx: DrizzleTransaction,
@@ -626,7 +604,12 @@ async function retireLockedImageAttempt(
 ) {
   const { id, attemptId, leaseUntil, derivativeId } = job;
   if (!leaseUntil || !attemptId) return;
-  await closeRunningImageReceipt(tx, id, attemptId, reason);
+  await closeImageExecutionReceipt(tx, {
+    jobId: id,
+    attemptId,
+    reason,
+    requireRunning: true,
+  });
   if (!derivativeId) return;
   const [output] = await tx
     .select({ key: imageDerivative.key })
@@ -1698,12 +1681,12 @@ export async function claimImageProcessingJob(
         return refuse();
       }
       if (previousLease && previousAttemptId)
-        await closeRunningImageReceipt(
-          tx,
-          candidate.id,
-          previousAttemptId,
-          expiredReason,
-        );
+        await closeImageExecutionReceipt(tx, {
+          jobId: candidate.id,
+          attemptId: previousAttemptId,
+          reason: expiredReason,
+          requireRunning: true,
+        });
       // A device lease can lapse while every device idles; the ring covers it.
       if (candidate.lane === "device" && !input.deviceBatch)
         await ringDeviceWorkAt(tx, leaseExpiresAt);
@@ -1899,93 +1882,93 @@ export async function getLeasedImageProcessingJobContext(
  * the work over, or a device let it go. `delayMs` keeps a hand-off that keeps
  * failing from spinning; the recorded cause stays on the row.
  */
+type ReleaseImageProcessingLeaseInput = {
+  jobId: ImageJobId;
+  attemptId: string;
+  reason: string;
+  delayMs?: number;
+  event: "dispatch.released" | "execution.released";
+  source?: "server" | "device";
+};
+
+async function releaseImageProcessingLeaseInTx(
+  tx: DrizzleTransaction,
+  input: ReleaseImageProcessingLeaseInput,
+): Promise<boolean> {
+  const [job] = await tx
+    .select({
+      id: imageProcessingJob.id,
+      derivativeId: imageProcessingJob.derivativeId,
+      lane: imageProcessingJob.lane,
+      imageId: imageProcessingJob.imageId,
+    })
+    .from(imageProcessingJob)
+    .where(imageJobAttempt(input))
+    .for("update");
+  if (!job) return false;
+  if (job.derivativeId) {
+    const [output] = await tx
+      .select({ key: imageDerivative.key })
+      .from(imageDerivative)
+      .where(eq(imageDerivative.id, job.derivativeId));
+    if (output)
+      await tx
+        .insert(imageProcessingOrphan)
+        .values({
+          key: output.key,
+          attemptId: input.attemptId,
+          reason: input.reason,
+        })
+        .onConflictDoNothing();
+  }
+  await closeImageExecutionReceipt(tx, {
+    jobId: job.id,
+    attemptId: input.attemptId,
+    reason: input.reason,
+  });
+  const runAt = new Date(Date.now() + (input.delayMs ?? 0));
+  await tx
+    .update(imageProcessingJob)
+    .set({
+      leaseUntil: null,
+      waitReason: null,
+      runAt: input.delayMs ? runAt : sql`clock_timestamp()`,
+    })
+    .where(imageJobReference(input.jobId));
+  // The displayed status returns from Leased to Pending; rings replace polling.
+  const releaseChange = await imageProcessingRecordChanges(tx, {
+    jobIds: [job.id],
+    statusImageIds: [parseEntityId("image", job.imageId)],
+  });
+  await recordChange(tx, {
+    kind: "projection",
+    ...releaseChange,
+    ringFromBackground: true,
+  });
+  // Released device work goes to another companion: ring at once, or once
+  // a delayed release comes due.
+  if (job.lane === "device") {
+    if (input.delayMs) await ringDeviceWorkAt(tx, runAt);
+    else await ringImageProcessingCompanionsAfterCommit(tx);
+  }
+  await recordImageProcessingEvent(tx, {
+    jobId: input.jobId,
+    eventKey: `${input.attemptId}:released`,
+    event: input.event,
+    level: input.delayMs ? "error" : "info",
+    source: input.source ?? "server",
+    details: { reason: input.reason },
+  });
+  return true;
+}
+
 export async function releaseImageProcessingLease(
   db: Database,
-  input: {
-    jobId: ImageJobId;
-    attemptId: string;
-    reason: string;
-    delayMs?: number;
-    event: "dispatch.released" | "execution.released";
-    source?: "server" | "device";
-  },
+  input: ReleaseImageProcessingLeaseInput,
 ): Promise<boolean> {
-  return withTransaction(db, async (tx) => {
-    const [job] = await tx
-      .select({
-        id: imageProcessingJob.id,
-        derivativeId: imageProcessingJob.derivativeId,
-        lane: imageProcessingJob.lane,
-        imageId: imageProcessingJob.imageId,
-      })
-      .from(imageProcessingJob)
-      .where(imageJobAttempt(input))
-      .for("update");
-    if (!job) return false;
-    if (job.derivativeId) {
-      const [output] = await tx
-        .select({ key: imageDerivative.key })
-        .from(imageDerivative)
-        .where(eq(imageDerivative.id, job.derivativeId));
-      if (output)
-        await tx
-          .insert(imageProcessingOrphan)
-          .values({
-            key: output.key,
-            attemptId: input.attemptId,
-            reason: input.reason,
-          })
-          .onConflictDoNothing();
-    }
-    const currentReceipt = latestImageExecutionReceipt(job.id, input.attemptId);
-    const [receipt] = await tx
-      .select({ id: currentReceipt.id })
-      .from(currentReceipt);
-    if (receipt)
-      await appendExecutionReceipt(tx, {
-        id: input.attemptId,
-        jobId: job.id,
-        patch: {
-          state: "released",
-          completedAt: new Date().toISOString(),
-          error: input.reason,
-        },
-      });
-    const runAt = new Date(Date.now() + (input.delayMs ?? 0));
-    await tx
-      .update(imageProcessingJob)
-      .set({
-        leaseUntil: null,
-        waitReason: null,
-        runAt: input.delayMs ? runAt : sql`clock_timestamp()`,
-      })
-      .where(imageJobReference(input.jobId));
-    // The displayed status returns from Leased to Pending; rings replace polling.
-    const releaseChange = await imageProcessingRecordChanges(tx, {
-      jobIds: [job.id],
-      statusImageIds: [parseEntityId("image", job.imageId)],
-    });
-    await recordChange(tx, {
-      kind: "projection",
-      ...releaseChange,
-      ringFromBackground: true,
-    });
-    // Released device work goes to another companion: ring at once, or once
-    // a delayed release comes due.
-    if (job.lane === "device") {
-      if (input.delayMs) await ringDeviceWorkAt(tx, runAt);
-      else await ringImageProcessingCompanionsAfterCommit(tx);
-    }
-    await recordImageProcessingEvent(tx, {
-      jobId: input.jobId,
-      eventKey: `${input.attemptId}:released`,
-      event: input.event,
-      level: input.delayMs ? "error" : "info",
-      source: input.source ?? "server",
-      details: { reason: input.reason },
-    });
-    return true;
-  });
+  return withTransaction(db, (tx) =>
+    releaseImageProcessingLeaseInTx(tx, input),
+  );
 }
 
 /**
@@ -2507,7 +2490,7 @@ async function adoptSuccessfulCompletion(
 async function applyImageCompletion(
   db: Database,
   reported: CompletionInput,
-): Promise<{ adopted: boolean; orphanKey: string | null }> {
+): Promise<{ adopted: boolean }> {
   const input = reportedSkipAsFailure(reported);
   let settledImageId: ImageId | null = null;
   const completion = await withTransaction(db, async (tx) => {
@@ -2547,7 +2530,7 @@ async function applyImageCompletion(
           reason: "Attempt, source, or lease no longer current",
         },
       });
-      return { adopted: false, orphanKey: null };
+      return { adopted: false };
     }
     const currentReceipt = latestImageExecutionReceipt(
       job.id,
@@ -2566,7 +2549,7 @@ async function applyImageCompletion(
       (await adoptFailedCompletion(tx, job, input)) ||
       (await adoptNegativeSubjectLiftCompletion(tx, job, input)) ||
       (await adoptSuccessfulCompletion(tx, job, input));
-    if (!adopted) return { adopted: false, orphanKey: null };
+    if (!adopted) return { adopted: false };
     const outcome = input.result.outcome;
     await appendExecutionReceipt(tx, {
       id: input.result.attemptId,
@@ -2614,7 +2597,7 @@ async function applyImageCompletion(
         outcome.status === "completed")
     )
       settledImageId = job.imageId;
-    return { adopted: true, orphanKey: null };
+    return { adopted: true };
   });
   if (settledImageId) {
     let committedDb = db;
@@ -2678,40 +2661,63 @@ async function schedulePhotoRunDescriptionsForAdvance(
   return submission;
 }
 
-/** Claim orphan keys in a transaction before best-effort post-commit deletion. */
+function expiredImageProcessingOrphansWhere() {
+  // Signed companion PUT URLs last five minutes. Retaining keys longer than
+  // that prevents a suspended client from recreating an object after the
+  // cleanup worker saw a temporary 404.
+  const expiredBefore = sql`now() - ${PRESIGNED_URL_DEFAULT_EXPIRY_SECONDS + 60} * interval '1 second'`;
+  return and(
+    lte(imageProcessingOrphan.createdAt, expiredBefore),
+    notInArray(imageProcessingOrphan.reason, [...MAIL_UPLOAD_REASONS]),
+  );
+}
+
+async function lockExpiredImageProcessingOrphans(
+  tx: DrizzleTransaction,
+  limit: number,
+) {
+  return tx
+    .select({ id: imageProcessingOrphan.id, key: imageProcessingOrphan.key })
+    .from(imageProcessingOrphan)
+    .where(expiredImageProcessingOrphansWhere())
+    .orderBy(asc(imageProcessingOrphan.createdAt))
+    .limit(limit)
+    .for("update", { skipLocked: true });
+}
+
+/** Claim orphan keys in a transaction (snapshot read for inspection/tests). */
 export async function claimImageProcessingOrphans(
   db: Database,
   limit: number,
 ): Promise<string[]> {
   return await withTransaction(db, async (tx) => {
-    // Signed companion PUT URLs last five minutes. Retaining keys longer than
-    // that prevents a suspended client from recreating an object after the
-    // cleanup worker saw a temporary 404.
-    const expiredBefore = sql`now() - ${PRESIGNED_URL_DEFAULT_EXPIRY_SECONDS + 60} * interval '1 second'`;
-    const rows = await tx
-      .select({ key: imageProcessingOrphan.key })
-      .from(imageProcessingOrphan)
-      .where(
-        and(
-          lte(imageProcessingOrphan.createdAt, expiredBefore),
-          notInArray(imageProcessingOrphan.reason, [...MAIL_UPLOAD_REASONS]),
-        ),
-      )
-      .orderBy(asc(imageProcessingOrphan.createdAt))
-      .limit(limit)
-      .for("update", { skipLocked: true });
+    const rows = await lockExpiredImageProcessingOrphans(tx, limit);
     return rows.map((row) => row.key);
   });
 }
 
-export async function finalizeImageProcessingOrphans(
+/**
+ * Lock expired orphan rows with `FOR UPDATE SKIP LOCKED`, delete their objects
+ * while the row locks are held so concurrent cleanup runs claim disjoint rows,
+ * then delete the finalized orphan records in the same transaction.
+ */
+export async function cleanupClaimedImageProcessingOrphans(
   db: Database,
-  keys: readonly string[],
-): Promise<void> {
-  if (!keys.length) return;
-  await getDb(db)
-    .delete(imageProcessingOrphan)
-    .where(inArray(imageProcessingOrphan.key, [...new Set(keys)]));
+  limit: number,
+  deleteObject: (key: string) => Promise<void>,
+): Promise<number> {
+  return await withTransaction(db, async (tx) => {
+    const rows = await lockExpiredImageProcessingOrphans(tx, limit);
+    if (!rows.length) return 0;
+    await Promise.all(rows.map((row) => deleteObject(row.key)));
+    await tx.delete(imageProcessingOrphan).where(
+      inArray(
+        imageProcessingOrphan.id,
+        rows.map((row) => row.id),
+      ),
+    );
+    return rows.length;
+  });
 }
 
 type DescriptionAnalysis = {
@@ -2815,6 +2821,7 @@ export async function loadImageRepresentations(
 
 type DescriptionHistory = Pick<
   typeof aiAnalysis.$inferSelect,
+  | "id"
   | "provider"
   | "model"
   | "promptVersion"
@@ -2825,7 +2832,7 @@ type DescriptionHistory = Pick<
   | "createdAt"
 >;
 
-function descriptionAnalyses(
+function descriptionAnalysisEntries(
   history: readonly DescriptionHistory[],
   sourceHash: string | null,
 ) {
@@ -2839,60 +2846,122 @@ function descriptionAnalyses(
     )
       return null;
     return {
-      provider: entry.provider ?? "legacy",
-      model: entry.model,
-      promptRevision,
-      resultSchemaRevision: entry.resultSchemaRevision,
-      inputFingerprint: entry.inputFingerprint,
-      result: result.data,
-      runtime: imageDescriptionAnalysis.shape.runtime.parse(entry.runtime),
-      createdAt: entry.createdAt.toISOString(),
-      preferred: false,
+      id: entry.id,
+      analysis: {
+        provider: entry.provider ?? "legacy",
+        model: entry.model,
+        promptRevision,
+        resultSchemaRevision: entry.resultSchemaRevision,
+        inputFingerprint: entry.inputFingerprint,
+        result: result.data,
+        runtime: imageDescriptionAnalysis.shape.runtime.parse(entry.runtime),
+        createdAt: entry.createdAt.toISOString(),
+        preferred: false,
+      },
     };
   };
   const candidates = history.flatMap((entry, rawIndex) => {
-    const analysis = toAnalysis(entry);
-    return analysis ? [{ rawIndex, analysis }] : [];
+    const parsed = toAnalysis(entry);
+    return parsed ? [{ rawIndex, ...parsed }] : [];
   });
-  const analyses = candidates
+  const entries = candidates
     .filter((entry) => entry.rawIndex < 20)
-    .map((entry) => entry.analysis);
-  const isPreferred = (entry: (typeof analyses)[number]) => {
+    .map(({ id, analysis }) => ({ id, analysis }));
+  const isPreferred = (entry: (typeof entries)[number]) => {
     const fingerprint = parseImageDescriptionInputFingerprint(
-      entry.inputFingerprint,
+      entry.analysis.inputFingerprint,
     );
     return (
       fingerprint !== null &&
       isCurrentPreferredImageDescription(fingerprint, {
         sourceContentHash: sourceHash,
-        provider: entry.provider,
-        model: entry.model,
-        promptRevision: entry.promptRevision,
-        resultSchemaRevision: entry.resultSchemaRevision,
+        provider: entry.analysis.provider,
+        model: entry.analysis.model,
+        promptRevision: entry.analysis.promptRevision,
+        resultSchemaRevision: entry.analysis.resultSchemaRevision,
       })
     );
   };
   // Bounded history must not hide the preferred or available current-source result.
-  const available = candidates.map((entry) => entry.analysis);
   const currentPreferred =
-    available.find(isPreferred) ??
-    available.find(
-      (entry) => selectImageDescription([entry], null, sourceHash) !== null,
+    candidates.find(isPreferred) ??
+    candidates.find(
+      (entry) =>
+        selectImageDescription([entry.analysis], null, sourceHash) !== null,
     );
   if (
     currentPreferred &&
-    !analyses.some(
-      (entry) =>
-        entry.createdAt === currentPreferred.createdAt &&
-        entry.inputFingerprint === currentPreferred.inputFingerprint,
-    )
+    !entries.some((entry) => entry.id === currentPreferred.id)
   ) {
-    if (analyses.length >= 20) analyses.pop();
-    analyses.push(currentPreferred);
+    if (entries.length >= 20) entries.pop();
+    entries.push({
+      id: currentPreferred.id,
+      analysis: currentPreferred.analysis,
+    });
   }
-  const preferred = analyses.findIndex(isPreferred);
-  if (preferred >= 0) analyses[preferred]!.preferred = true;
-  return analyses;
+  const preferred = entries.findIndex(isPreferred);
+  if (preferred >= 0) entries[preferred]!.analysis.preferred = true;
+  return entries;
+}
+
+function descriptionAnalyses(
+  history: readonly DescriptionHistory[],
+  sourceHash: string | null,
+) {
+  return descriptionAnalysisEntries(history, sourceHash).map(
+    (entry) => entry.analysis,
+  );
+}
+
+const IMAGE_DESCRIPTION_HISTORY_COLUMNS = {
+  id: aiAnalysis.id,
+  provider: aiAnalysis.provider,
+  model: aiAnalysis.model,
+  promptVersion: aiAnalysis.promptVersion,
+  resultSchemaRevision: aiAnalysis.resultSchemaRevision,
+  inputFingerprint: aiAnalysis.inputFingerprint,
+  result: aiAnalysis.result,
+  runtime: aiAnalysis.runtime,
+  createdAt: aiAnalysis.createdAt,
+};
+
+async function requireLiveImageSource(db: Database, imageId: ImageId) {
+  const [source] = await getDb(db)
+    .select({ shortcode: image.shortcode, sha256: image.sha256 })
+    .from(image)
+    .where(and(eq(image.id, imageId), notDeleted(image)))
+    .limit(1);
+  if (!source) throw new Error("Image not found");
+  return source;
+}
+
+async function loadImageDescriptionHistory(db: Database, imageId: ImageId) {
+  return getDb(db)
+    .select(IMAGE_DESCRIPTION_HISTORY_COLUMNS)
+    .from(aiAnalysis)
+    .where(
+      and(
+        eq(aiAnalysis.entityKind, "image"),
+        eq(aiAnalysis.entityId, imageId),
+        eq(aiAnalysis.feature, "image-description"),
+        notDeleted(aiAnalysis),
+      ),
+    )
+    .orderBy(desc(aiAnalysis.createdAt), desc(aiAnalysis.id));
+}
+
+/** The `AiAnalysis.id` of the image's preferred description, if any. */
+export async function getPreferredImageDescriptionId(
+  db: Database,
+  imageId: ImageId,
+): Promise<string | null> {
+  const source = await requireLiveImageSource(db, imageId);
+  const history = await loadImageDescriptionHistory(db, imageId);
+  return (
+    descriptionAnalysisEntries(history, source.sha256).find(
+      (entry) => entry.analysis.preferred,
+    )?.id ?? null
+  );
 }
 
 /** Preferred descriptions for a set of live images, using the same history policy as the image read. */
@@ -2911,15 +2980,8 @@ export async function getPreferredImageDescriptions(
   if (sources.length !== new Set(ids).size) throw new Error("Image not found");
   const history = await getDb(db)
     .select({
+      ...IMAGE_DESCRIPTION_HISTORY_COLUMNS,
       entityId: aiAnalysis.entityId,
-      provider: aiAnalysis.provider,
-      model: aiAnalysis.model,
-      promptVersion: aiAnalysis.promptVersion,
-      resultSchemaRevision: aiAnalysis.resultSchemaRevision,
-      inputFingerprint: aiAnalysis.inputFingerprint,
-      result: aiAnalysis.result,
-      runtime: aiAnalysis.runtime,
-      createdAt: aiAnalysis.createdAt,
     })
     .from(aiAnalysis)
     .where(
@@ -2930,7 +2992,7 @@ export async function getPreferredImageDescriptions(
         notDeleted(aiAnalysis),
       ),
     )
-    .orderBy(desc(aiAnalysis.createdAt));
+    .orderBy(desc(aiAnalysis.createdAt), desc(aiAnalysis.id));
   const grouped = new Map<string, DescriptionHistory[]>();
   for (const row of history) {
     if (row.entityId === null) continue;
@@ -2956,12 +3018,7 @@ export async function getImageProcessingReadProjection(
   db: Database,
   imageId: ImageId,
 ) {
-  const [source] = await getDb(db)
-    .select({ shortcode: image.shortcode, sha256: image.sha256 })
-    .from(image)
-    .where(and(eq(image.id, imageId), notDeleted(image)))
-    .limit(1);
-  if (!source) throw new Error("Image not found");
+  const source = await requireLiveImageSource(db, imageId);
   const representations = (
     await loadImageRepresentations(db, [source.shortcode])
   ).get(source.shortcode);
@@ -2999,27 +3056,7 @@ export async function getImageProcessingReadProjection(
       desc(imageDerivative.processorRevision),
     )
     .limit(1);
-  const history = await getDb(db)
-    .select({
-      provider: aiAnalysis.provider,
-      model: aiAnalysis.model,
-      promptVersion: aiAnalysis.promptVersion,
-      resultSchemaRevision: aiAnalysis.resultSchemaRevision,
-      inputFingerprint: aiAnalysis.inputFingerprint,
-      result: aiAnalysis.result,
-      runtime: aiAnalysis.runtime,
-      createdAt: aiAnalysis.createdAt,
-    })
-    .from(aiAnalysis)
-    .where(
-      and(
-        eq(aiAnalysis.entityKind, "image"),
-        eq(aiAnalysis.entityId, imageId),
-        eq(aiAnalysis.feature, "image-description"),
-        notDeleted(aiAnalysis),
-      ),
-    )
-    .orderBy(desc(aiAnalysis.createdAt));
+  const history = await loadImageDescriptionHistory(db, imageId);
   const analyses = descriptionAnalyses(history, source.sha256);
   const correction = await readConfirmedDescription(db, imageId);
   return {
@@ -3097,16 +3134,16 @@ export async function releaseAssignedImageProcessingJob(
     userId: string;
   },
 ): Promise<boolean> {
-  const assigned = await withTransaction(db, async (tx) =>
-    deviceAssignment(tx, input),
-  );
-  if (assigned.status !== "assigned") return false;
-  return releaseImageProcessingLease(db, {
-    jobId: input.jobId,
-    attemptId: input.attemptId,
-    reason: "Background execution released",
-    event: "execution.released",
-    source: "device",
+  return withTransaction(db, async (tx) => {
+    const assigned = await deviceAssignment(tx, input);
+    if (assigned.status !== "assigned") return false;
+    return releaseImageProcessingLeaseInTx(tx, {
+      jobId: input.jobId,
+      attemptId: input.attemptId,
+      reason: "Background execution released",
+      event: "execution.released",
+      source: "device",
+    });
   });
 }
 
@@ -3160,7 +3197,7 @@ export async function renewAssignedImageProcessingLease(
 export async function completeImageProcessingJob(
   db: Database,
   reported: CompletionInput,
-): Promise<{ adopted: boolean; orphanKey: string | null }> {
+): Promise<{ adopted: boolean }> {
   const attempt = () =>
     withTransactionDatabase(db, async (tx) => {
       const [job] = await getDb(tx)
@@ -3168,7 +3205,7 @@ export async function completeImageProcessingJob(
         .from(imageProcessingJob)
         .where(imageJobReference(reported.result.jobId))
         .limit(1);
-      if (!job) return { adopted: false, orphanKey: null };
+      if (!job) return { adopted: false };
       const result = { ...reported.result, jobId: job.id };
       const applied = await applyImageCompletion(tx, { ...reported, result });
       if (applied.adopted)

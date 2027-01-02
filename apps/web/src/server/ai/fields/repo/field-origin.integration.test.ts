@@ -16,6 +16,7 @@ import {
   setFieldsFixture,
 } from "~/server/ai/fields/fields.fixtures";
 import { runFieldFillJob } from "~/server/ai/fields/fill-job";
+import { runTestOperation } from "~/server/ai/fields/integration-test.fixtures";
 import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import { getDb } from "~/server/db/helpers/core";
 import {
@@ -29,9 +30,6 @@ import {
 import { answer, decision } from "~/server/db/tables/field-provenance";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
-import { systemPrincipal } from "~/server/http/authenticate";
-import { requireActor } from "~/server/http/request-context";
-import { createOperationDispatch } from "~/server/operation-runtime/operation-dispatch.server";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import { createTestRequestContext } from "~/server/testing/request-context";
 import { executeBackgroundJobV4 } from "~/server/workflows/background-tasks/dispatch-v4";
@@ -46,8 +44,9 @@ import {
   fieldResearchHash,
 } from "./field-answer";
 import { createRowClassificationGate } from "./field-classification";
+import { settleFieldEdits } from "./field-decisions";
 import { describeFieldOrigin, readFieldGuess } from "./field-origin";
-import { fieldPlan } from "./plan";
+import { fieldPlan, fieldsPlanOf } from "./plan";
 import { recordScopeKey } from "./provenance-keys";
 import { readStoredRows } from "./stored-field";
 
@@ -140,25 +139,8 @@ describe("field-origin provenance and guess isolation", () => {
     return { merchant, order, line };
   }
 
-  async function runOperation(operation: string, input: unknown) {
-    const session = requireActor(
-      createTestRequestContext(ctx.db, {
-        auth: { userId: ctx.actor.userId },
-      }),
-    );
-    const http = createOperationDispatch({
-      authenticate: async () =>
-        systemPrincipal(session, { channel: "cli", credential: "api-key" }),
-    }).handleOperationRequest;
-    const response = await http(
-      new Request(`https://cubby.example/api/operations/${operation}`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ operation, input }),
-      }),
-    );
-    return response.json();
-  }
+  const runOperation = (operation: string, input: unknown) =>
+    runTestOperation(ctx.db, ctx.actor.userId, operation, input);
 
   async function currentHashes(
     entity: FieldEntity,
@@ -1300,5 +1282,64 @@ describe("field-origin provenance and guess isolation", () => {
       field: "spendingCategoryId",
       result: "review",
     });
+  });
+
+  it("records agentId as Decision.actorId and uses brand name on duplicate product collision", async () => {
+    const brand = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Brand Co",
+    });
+    const existingProduct = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic Widget",
+      brandId: brand.id,
+    });
+    const otherProduct = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic Widget",
+    });
+    const agentProduct = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic Agent Product",
+      brandId: brand.id,
+    });
+
+    const plan = fieldsPlanOf("product");
+    await settleFieldEdits(
+      ctx.db,
+      { ...ctx.actor, agentId: "agent-synthetic-42" },
+      plan,
+      agentProduct.id,
+      { brandId: { from: null, to: brand.id } },
+      "update",
+      { enqueueFill: false },
+    );
+
+    const recorded = await getDb(ctx.db)
+      .select({
+        actorKind: decision.actorKind,
+        actorId: decision.actorId,
+      })
+      .from(decision)
+      .where(eq(decision.subject, recordScopeKey("product", agentProduct.id)));
+    expect(recorded).toContainEqual({
+      actorKind: "agent",
+      actorId: "agent-synthetic-42",
+    });
+    expect(
+      recorded.some(
+        (row) => row.actorKind === "agent" && row.actorId === ctx.actor.userId,
+      ),
+    ).toBe(false);
+
+    await expect(
+      settleFieldEdits(
+        ctx.db,
+        ctx.actor,
+        plan,
+        otherProduct.id,
+        { brandId: { from: null, to: brand.id } },
+        "update",
+        { enqueueFill: false },
+      ),
+    ).rejects.toThrow(
+      `A product named “Synthetic Widget” by “Synthetic Brand Co” already exists: ${existingProduct.shortcode}.`,
+    );
   });
 });

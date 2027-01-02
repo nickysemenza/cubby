@@ -20,7 +20,6 @@ import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
-/** On-request infrastructure probes: core latency and the Calendar Durable Object. */
 export function CalendarFeedInspectorCard() {
   // The Durable Object is read only on request.
   const { data, error, isFetching, isFetched, refetch } = useQuery({

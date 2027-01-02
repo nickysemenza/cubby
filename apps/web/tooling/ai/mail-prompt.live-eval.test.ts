@@ -309,10 +309,17 @@ async function evaluateDecisions() {
     onError: (error) => console.error(error.message),
   }).current();
   const model = DECISION_MODEL;
-  for (const variant of process.env.MAIL_PROMPT_BASELINE_ONLY === "1" ||
-  !candidateRules
-    ? (["production"] as const)
-    : (["production", "candidate"] as const)) {
+  const variants: Array<{
+    variant: "production" | "candidate";
+    overrideRules?: string;
+  }> =
+    process.env.MAIL_PROMPT_BASELINE_ONLY === "1" || !candidateRules
+      ? [{ variant: "production" }]
+      : [
+          { variant: "production" },
+          { variant: "candidate", overrideRules: candidateRules },
+        ];
+  for (const { variant, overrideRules } of variants) {
     const usageCalls: AiTokenUsage[] = [];
     const counts = {
       inputTokens: 0,
@@ -336,10 +343,7 @@ async function evaluateDecisions() {
         const prompt = mailTriagePrompt(content);
         return {
           ...prompt,
-          rules:
-            variant === "production"
-              ? prompt.rules
-              : (candidateRules ?? prompt.rules),
+          rules: overrideRules ?? prompt.rules,
         };
       };
       const routed = await routeGmailMessage(

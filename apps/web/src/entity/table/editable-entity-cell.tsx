@@ -82,7 +82,7 @@ export function EditableEntityCell<TId extends string>({
   trigger = "wrap",
   suggest,
 }: EditableEntityCellProps<TId>) {
-  const edit = useCellEditState({ value, onSave });
+  const edit = useCellEditState({ value, onSave, suggest });
   const opening = edit.session?.baseline;
   const cell = useContext(DenseCellContext);
   const presentation = useCellEditTriggerPresentation();
@@ -105,7 +105,7 @@ export function EditableEntityCell<TId extends string>({
           label={label}
           clearable={clearable}
           filterItems={filterItems}
-          suggest={suggest}
+          suggest={opening.suggest}
           onCancel={cancel}
           onCommit={cancel}
         />

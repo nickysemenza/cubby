@@ -38,6 +38,7 @@ import { decision } from "~/server/db/tables/field-provenance";
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { singularAttachmentImageIds } from "~/server/entity-kernel/repo/singular-attachment";
+import { PINNED_CHROME_EXTENSION_ORIGIN } from "~/server/http/capture-origin";
 
 import {
   fenceGrant,
@@ -50,7 +51,6 @@ import {
   BROWSER_INSTANCE_HEADER,
   createCaptureHandlers,
   isNativeBearerCaptureRequest,
-  PINNED_CHROME_EXTENSION_ORIGIN,
 } from "./capture-endpoint";
 import { captureDepsForDatabase } from "./capture-routes";
 import { bookingCaptureHandlers } from "./clip-booking.fixtures";
@@ -1210,7 +1210,7 @@ describe("Store creation and seller healing", () => {
       "content-type": "application/json",
     };
 
-    // 8. Brand collision on new product retries once without brandId.
+    // Brand collision on new product retries once without brandId.
     const retryVendor = await insert(db, "vendor", {
       name: "Brand Retry",
       website: "https://brand-retry.test",
@@ -1255,7 +1255,7 @@ describe("Store creation and seller healing", () => {
       .where(eq(product.shortcode, retryOut.entity!.shortcode));
     expect(retriedProd?.brandId).toBeNull();
 
-    // 9. Veto decision on brandId for that Vendor blocks setProductBrand.
+    // Veto decision on brandId for that Vendor blocks setProductBrand.
     const vetoedProd = await insert(db, "product", {
       name: "Synthetic Vetoed Mug",
     });
@@ -1304,7 +1304,7 @@ describe("Store creation and seller healing", () => {
       .where(eq(product.id, vetoedProd.id));
     expect(vetoedAfter?.brandId).toBeNull();
 
-    // 10. Large heal is capped at 20 Prices and adds no copy of the latest one.
+    // Large heal is capped at 20 Prices and adds no copy of the latest one.
     const bulkProd = await insert(db, "product", {
       name: "Synthetic Bulk Widget",
     });
@@ -1376,7 +1376,7 @@ describe("Store creation and seller healing", () => {
         .where(eq(price.productId, bulkProd.id)),
     ).toHaveLength(105);
 
-    // 7. Logo service beforeWrite skips when logo already present and refuses when grant is revoked.
+    // Logo service beforeWrite skips when logo already present and refuses when grant is revoked.
     const deletedKeys: string[] = [];
     let keyCounter = 0;
     const logoService = createVendorLogoService({
@@ -1431,7 +1431,7 @@ describe("Store creation and seller healing", () => {
     ).toBe(firstLogoId);
     expect(deletedKeys).toEqual(["synthetic-logo-2.png"]);
 
-    // 6. Lock order: filling a Brand waits for the money lock before it takes the
+    // Lock order: filling a Brand waits for the money lock before it takes the
     // grant, so a store creation holding money can still lock that grant.
     const unbranded = await insert(db, "product", {
       name: "Synthetic Unbranded Mug",
@@ -1479,7 +1479,7 @@ describe("Store creation and seller healing", () => {
       .where(eq(product.id, unbranded.id));
     expect(brandedAfter?.brandId).toBe(retryVendor.id);
 
-    // 6. Lock order: createStore takes money lock before fenceGrant (no deadlock when holder revokes grant).
+    // Lock order: createStore takes money lock before fenceGrant (no deadlock when holder revokes grant).
     let clipPromise!: Promise<Response>;
     await withMoneyLock(db, async (tx1) => {
       clipPromise = Promise.resolve(
@@ -1510,13 +1510,15 @@ describe("Store creation and seller healing", () => {
         }),
       );
       // Wait until createStore is blocked on cubby:money, then revoke the grant inside tx1.
-      for (let attempt = 0; attempt < 40; attempt++) {
-        const waiting = await repositoryQueries(tx1).execute<{ n: number }>(
-          sql`SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`,
-        );
-        if ((waiting.rows[0]?.n ?? 0) > 0) break;
-        await new Promise((resolve) => setTimeout(resolve, 25));
-      }
+      await vi.waitFor(
+        async () => {
+          const waiting = await repositoryQueries(tx1).execute<{ n: number }>(
+            sql`SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`,
+          );
+          expect(waiting.rows[0]?.n).toBeGreaterThan(0);
+        },
+        { timeout: 5_000, interval: 25 },
+      );
       await revokeMemberGrant(tx1, actor.userId, resolved.grant.id);
     });
     const revokedClipRes = await clipPromise;
@@ -1531,7 +1533,7 @@ describe("Store creation and seller healing", () => {
         .where(eq(vendor.name, "Lock Works")),
     ).toHaveLength(0);
 
-    // 7 (continued). With the grant now revoked, logo fetch rejects with GrantFenceError and leaves no logo.
+    // With the grant now revoked, logo fetch rejects with GrantFenceError and leaves no logo.
     const unlogoedVendor = await insert(db, "vendor", {
       name: "Revoked Logo Store",
       website: "https://revoked-logo.test",

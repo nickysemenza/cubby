@@ -24,7 +24,6 @@ import {
   browserRunInterventionOut,
   type BrowserClipInput,
   type BrowserInvestigateInput,
-  type BrowserOrderStatus,
   type BrowserRunStatusOut,
 } from "@cubby/schemas/browser-companion";
 
@@ -55,12 +54,6 @@ type WireInput<Schema extends { _zod: { input: unknown } }> =
 export type MockConfig = WireInput<typeof browserCompanionConfig>;
 export type MockContext = WireInput<typeof browserContextOut>;
 export type MockClipAnswer = WireInput<typeof browserClipOut>;
-export type MockOrder = {
-  status: BrowserOrderStatus;
-  purchaseShortcode?: string;
-  unlinkedItemCount?: number;
-  missingCoverCount?: number;
-};
 
 export type Call = { method: string; path: string; body: unknown };
 export type ContractViolation = {
@@ -111,7 +104,6 @@ export type MockCubby = {
   sessionCookieName: string;
   sessionCookieValue: string;
   clips: ClipInput[];
-  orders: Map<string, MockOrder>;
   clipAnswers: Partial<MockClipAnswer>[];
   calls: Call[];
   callsTo(path: string): Call[];
@@ -210,7 +202,6 @@ export async function startMockCubby(): Promise<MockCubby> {
   const sessionCookieValue = "synthetic-session-token";
   const state = {
     clips: [] as ClipInput[],
-    orders: new Map<string, MockOrder>(),
     clipAnswers: [] as Partial<MockClipAnswer>[],
     fingerprints: new Set<string>(),
     calls: [] as Call[],
@@ -344,11 +335,6 @@ export async function startMockCubby(): Promise<MockCubby> {
         : kind
           ? `${ENTITY_PREFIX[kind]}-SYN22`
           : null;
-    if (order && input.orderId && !deduped && !override?.runShortcode)
-      state.orders.set(orderKey(input.orderId), {
-        status: "complete",
-        purchaseShortcode: shortcode!,
-      });
     return reply(
       path,
       browserClipOut,
@@ -685,11 +671,13 @@ export async function startMockCubby(): Promise<MockCubby> {
           ),
         }),
       });
-      return reply(path, browserEvidenceResponse, answer, (_status, result) =>
-        send(200, {
-          ...manual,
-          evidence: result,
-        }),
+      return reply(path, browserEvidenceResponse, answer, (status, result) =>
+        status === 200
+          ? send(200, {
+              ...manual,
+              evidence: result,
+            })
+          : send(status, result),
       );
     }
     if (path === "/api/capture/evidence" && handleEvidence) {
@@ -937,9 +925,6 @@ export async function startMockCubby(): Promise<MockCubby> {
     sessionCookieValue,
     get clips() {
       return state.clips;
-    },
-    get orders() {
-      return state.orders;
     },
     get clipAnswers() {
       return state.clipAnswers;

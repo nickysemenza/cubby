@@ -1,8 +1,5 @@
 import type { EntityReportOut } from "@cubby/schemas/entity-report";
-import {
-  useInfiniteQuery,
-  useSuspenseInfiniteQuery,
-} from "@tanstack/react-query";
+import { useSuspenseInfiniteQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -38,11 +35,10 @@ type ReportRecordRow = Extract<
 
 /** The briefing's counts by label and its ranked next rows, read from the report blocks. */
 function useTaskBriefing() {
-  const query = useInfiniteQuery(
+  const query = useSuspenseInfiniteQuery(
     cursorQueryOptions(entityReport.get, taskBriefingReportInput),
   );
-  const blocks: ReportBlock[] =
-    query.data?.pages.flatMap((page) => page.blocks) ?? [];
+  const blocks: ReportBlock[] = query.data.pages.flatMap((page) => page.blocks);
   const counts = new Map<string, number>();
   for (const block of blocks) {
     if (block.kind !== "stats") continue;
@@ -101,9 +97,6 @@ export function TodayAttention() {
 }
 
 function TodayAttentionContent() {
-  useSuspenseInfiniteQuery(
-    cursorQueryOptions(entityReport.get, taskBriefingReportInput),
-  );
   const { query: briefing, count, rows } = useTaskBriefing();
   const commands = useReportCommands();
   const secondary = rows

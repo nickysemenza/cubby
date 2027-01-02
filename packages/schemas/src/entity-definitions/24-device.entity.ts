@@ -418,10 +418,6 @@ export default defineEntity(
         {
           columnId: "platform",
           schemaFromRead: true,
-          options: DEVICE_PLATFORM_OPTIONS.map(({ value, label }) => ({
-            value,
-            label,
-          })),
         },
         {
           columnId: "ledgerPartyId",

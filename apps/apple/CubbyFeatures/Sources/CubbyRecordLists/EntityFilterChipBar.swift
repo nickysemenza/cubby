@@ -166,12 +166,10 @@ struct EntityFilterChipBar: View {
             }
         }
         guard values.count > 2, let first = values.first else { return chip.label }
-        let labels = Dictionary(
-            EntityFilterDraft.options(for: filter, in: descriptor).map { ($0.value, $0.label) },
-            uniquingKeysWith: { first, _ in first })
         let firstName =
-            labels[first]
-            ?? EntityFilterDraft.displayName(forFilterValue: first, in: filter, recordName: names.name)
+            EntityFilterDraft.displayLabels(
+                for: [first], filter: filter, in: descriptor, recordName: names.name
+            ).first ?? first
         let verb = chip.side == .include ? "is" : "is not"
         let label = EntityFilterDraft.label(for: filter, in: descriptor)
         return "\(label) \(verb) \(firstName) + \(values.count - 1) more"
