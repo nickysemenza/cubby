@@ -48,47 +48,68 @@ function CountCell({ value }: { value: number | null }) {
   );
 }
 
-function passingText(check: WorkChecklistCheck): string {
+function passingText(
+  check: WorkChecklistCheck,
+  countsIncomplete: boolean,
+): string {
+  if (countsIncomplete) return "Updating";
   if (check.passed === null || check.applicable === null) return "—";
   if (check.applicable === 0) return "None apply";
   return `${formatCount(check.passed)} of ${formatCount(check.applicable)}`;
 }
 
-const CHECK_DETAIL_COLUMNS: readonly StaticTableColumn<WorkChecklistCheck>[] = [
-  {
-    id: "check",
-    header: "Check",
-    cellClassName:
-      "h-auto px-3 py-2 font-medium whitespace-normal text-foreground-strong",
-    headClassName: "px-3",
-    cell: (check) => check.label,
-  },
-  {
-    id: "countsAs",
-    header: "Counts as",
-    cellClassName: "h-auto px-3 py-2 text-muted-foreground",
-    headClassName: "px-3",
-    cell: (check) => check.countsAs,
-  },
-  {
-    id: "failsWhen",
-    header: "Fails when",
-    cellClassName:
-      "h-auto min-w-52 px-3 py-2 whitespace-normal text-foreground",
-    headClassName: "px-3",
-    cell: (check) => check.failsWhen,
-  },
-  {
-    id: "passing",
-    header: "Passing",
-    numeric: true,
-    cellClassName: "h-auto px-3 py-2",
-    headClassName: "px-3",
-    cell: (check) => passingText(check),
-  },
-];
+function buildCheckDetailColumns(
+  countsIncomplete: boolean,
+): readonly StaticTableColumn<WorkChecklistCheck>[] {
+  return [
+    {
+      id: "check",
+      header: "Check",
+      cellClassName:
+        "h-auto px-3 py-2 font-medium whitespace-normal text-foreground-strong",
+      headClassName: "px-3",
+      cell: (check) => check.label,
+    },
+    {
+      id: "countsAs",
+      header: "Counts as",
+      cellClassName: "h-auto px-3 py-2 text-muted-foreground",
+      headClassName: "px-3",
+      cell: (check) => check.countsAs,
+    },
+    {
+      id: "failsWhen",
+      header: "Fails when",
+      cellClassName:
+        "h-auto min-w-52 px-3 py-2 whitespace-normal text-foreground",
+      headClassName: "px-3",
+      cell: (check) => check.failsWhen,
+    },
+    {
+      id: "passing",
+      header: "Passing",
+      numeric: true,
+      cellClassName: "h-auto px-3 py-2",
+      headClassName: "px-3",
+      cell: (check) => passingText(check, countsIncomplete),
+    },
+  ];
+}
 
 function TypeChecklistDetail({ item }: { item: WorkChecklistType }) {
+  const detailColumns = useMemo(
+    () => buildCheckDetailColumns(item.countsIncomplete),
+    [item.countsIncomplete],
+  );
+  const updatingMessage =
+    item.countsIncomplete && item.available
+      ? item.records != null &&
+        item.evaluatedRecords != null &&
+        item.evaluatedRecords > 0
+        ? `Updating · ${formatCount(item.evaluatedRecords)} of ${formatCount(item.records)} checked on current rules.`
+        : "Updating · Snapshots are catching up to current rules."
+      : null;
+
   return (
     <div className="grid gap-2 py-2">
       {!item.available && item.error ? (
@@ -96,11 +117,13 @@ function TypeChecklistDetail({ item }: { item: WorkChecklistType }) {
           <WarningIcon aria-hidden className="size-3.5 shrink-0" />
           <span>{item.error}</span>
         </p>
+      ) : updatingMessage ? (
+        <p className="text-xs text-muted-foreground">{updatingMessage}</p>
       ) : null}
       <StaticTable
         rows={item.checks}
         rowKey={(check) => check.check}
-        columns={CHECK_DETAIL_COLUMNS}
+        columns={detailColumns}
         containerClassName="rounded-well border border-hairline-soft bg-sheet"
       />
       <div className="flex flex-wrap items-center gap-4 text-xs">
@@ -129,7 +152,7 @@ const omitForGroup = (row: ChecklistDisplayRow) =>
   row.kind === "group" ? null : {};
 
 function buildChecklistColumns(
-  expanded: ReadonlySet<string>,
+  expanded: Readonly<Record<string, boolean>>,
   toggle: (entity: string) => void,
 ): readonly StaticTableColumn<ChecklistDisplayRow>[] {
   return [
@@ -156,7 +179,7 @@ function buildChecklistColumns(
             </span>
           );
         }
-        const isOpen = expanded.has(row.item.entity);
+        const isOpen = Boolean(expanded[row.item.entity]);
         return (
           <button
             type="button"
@@ -247,15 +270,21 @@ function buildChecklistColumns(
       cellClassName: "px-3",
       cellProps: omitForGroup,
       cell: (row) =>
-        row.kind === "type" ? <CountCell value={row.item.openRecords} /> : null,
+        row.kind === "type" ? (
+          row.item.countsIncomplete ? (
+            <span className="text-xs text-muted-foreground">Updating</span>
+          ) : (
+            <CountCell value={row.item.openRecords} />
+          )
+        ) : null,
     },
   ];
 }
 
 export function WorkChecklists() {
   const enabled = useHydrated();
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(
-    () => new Set(),
+  const [expanded, setExpanded] = useState<Readonly<Record<string, boolean>>>(
+    {},
   );
   const query = useQuery({
     ...workQueue.checklists.queryOptions({}),
@@ -263,12 +292,7 @@ export function WorkChecklists() {
   });
 
   const toggle = (entity: string) => {
-    setExpanded((previous) => {
-      const next = new Set(previous);
-      if (next.has(entity)) next.delete(entity);
-      else next.add(entity);
-      return next;
-    });
+    setExpanded((current) => ({ ...current, [entity]: !current[entity] }));
   };
 
   const rows = useMemo<ChecklistDisplayRow[]>(() => {
@@ -320,7 +344,7 @@ export function WorkChecklists() {
           row.kind === "group" ? "hover:bg-transparent" : undefined
         }
         rowDetail={(row) =>
-          row.kind === "type" && expanded.has(row.item.entity) ? (
+          row.kind === "type" && expanded[row.item.entity] ? (
             <TypeChecklistDetail item={row.item} />
           ) : null
         }

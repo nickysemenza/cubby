@@ -38,6 +38,8 @@ const workChecklistTypeSchema = z.object({
     problem: z.int().nonnegative(),
   }),
   records: z.int().nonnegative().nullable(),
+  evaluatedRecords: z.int().nonnegative().nullable(),
+  countsIncomplete: z.boolean(),
   openRecords: z.int().nonnegative().nullable(),
   available: z.boolean(),
   error: z.string().nullable(),

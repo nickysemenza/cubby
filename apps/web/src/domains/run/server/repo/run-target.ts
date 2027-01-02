@@ -40,18 +40,24 @@ import {
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 /**
- * Run summaries for one household party, newest first, with their AI spend.
- * `where` narrows to the runs that concern one target; `undefined` lists the
- * party's 20 most recent runs.
+ * Bounded Run summary query joined with vendor labels and `AiUsage` aggregates.
+ * Selects and bounds target Run rows in a CTE before aggregating `AiUsage` so
+ * `AiUsage_run_idx` only reads rows for the returned runs.
  */
-function runSummaryQuery(
+export function selectRunSummariesWithUsage<TExtra extends Record<string, SQL>>(
   db: Database,
-  ledgerPartyId: EntityId<"ledgerParty">,
-  where: SQL | undefined,
+  options: {
+    cteName: string;
+    where: SQL | undefined;
+    limit?: number;
+    tieBreakById?: boolean;
+    extraSelect: TExtra;
+  },
 ) {
   const client = getDb(db);
-  // Select and bound the target Run rows before aggregating AiUsage (600k+ rows)
-  // so `AiUsage_run_idx` only reads costs for the returned runs.
+  const innerOrder = options.tieBreakById
+    ? [desc(runTable.startedAt), desc(runTable.id)]
+    : [desc(runTable.startedAt)];
   const base = client
     .select({
       id: runTable.id,
@@ -69,11 +75,14 @@ function runSummaryQuery(
       failureCode: runTable.failureCode,
     })
     .from(runTable)
-    .where(and(eq(runTable.ledgerPartyId, ledgerPartyId), where))
-    .orderBy(desc(runTable.startedAt));
-  const targetRuns = where
-    ? client.$with("target_runs").as(base)
-    : client.$with("target_runs").as(base.limit(20));
+    .where(options.where)
+    .orderBy(...innerOrder);
+  const targetRuns = client
+    .$with(options.cteName)
+    .as(options.limit !== undefined ? base.limit(options.limit) : base);
+  const outerOrder = options.tieBreakById
+    ? [desc(targetRuns.startedAt), desc(targetRuns.id)]
+    : [desc(targetRuns.startedAt)];
 
   return client
     .with(targetRuns)
@@ -92,7 +101,7 @@ function runSummaryQuery(
       updated: targetRuns.updated,
       skipped: targetRuns.skipped,
       failureCode: targetRuns.failureCode,
-      ...aiCostSummarySql(),
+      ...options.extraSelect,
     })
     .from(targetRuns)
     .leftJoin(
@@ -124,7 +133,25 @@ function runSummaryQuery(
       vendorAccount.id,
       vendor.name,
     )
-    .orderBy(desc(targetRuns.startedAt));
+    .orderBy(...outerOrder);
+}
+
+/**
+ * Run summaries for one household party, newest first, with their AI spend.
+ * `where` narrows to the runs that concern one target; `undefined` lists the
+ * party's 20 most recent runs.
+ */
+function runSummaryQuery(
+  db: Database,
+  ledgerPartyId: EntityId<"ledgerParty">,
+  where: SQL | undefined,
+) {
+  return selectRunSummariesWithUsage(db, {
+    cteName: "target_runs",
+    where: and(eq(runTable.ledgerPartyId, ledgerPartyId), where),
+    limit: where ? undefined : 20,
+    extraSelect: aiCostSummarySql(),
+  });
 }
 
 type RunTargetOutcome = Pick<

@@ -35,16 +35,37 @@ export function scrubText(value: string) {
     return kept.length ? query[0] + kept.join("&") : "";
   });
 }
-function scrub(value: z.JSONType): z.JSONType {
-  if (typeof value === "string") return scrubText(value);
-  if (Array.isArray(value)) return value.map(scrub);
-  if (value && typeof value === "object") return scrubRecord(value);
+function walkJson(
+  value: z.JSONType,
+  transformText: (text: string) => string,
+  shouldOmitKey?: (key: string) => boolean,
+): z.JSONType {
+  if (typeof value === "string") return transformText(value);
+  if (Array.isArray(value)) {
+    return value.map((item) => walkJson(item, transformText, shouldOmitKey));
+  }
+  if (value && typeof value === "object") {
+    return walkShopRecord(value, transformText, shouldOmitKey);
+  }
   return value;
 }
+
+function walkShopRecord(
+  record: ShopRecord,
+  transformText: (text: string) => string,
+  shouldOmitKey?: (key: string) => boolean,
+): ShopRecord {
+  const entries: [string, z.JSONType][] = [];
+  for (const [key, child] of Object.entries(record)) {
+    const cleanedKey = transformText(key);
+    if (shouldOmitKey?.(cleanedKey)) continue;
+    entries.push([cleanedKey, walkJson(child, transformText, shouldOmitKey)]);
+  }
+  return Object.fromEntries(entries);
+}
+
 export function scrubRecord(value: ShopRecord): ShopRecord {
-  return Object.fromEntries(
-    Object.entries(value).map(([key, child]) => [scrubText(key), scrub(child)]),
-  );
+  return walkShopRecord(value, scrubText);
 }
 
 /** Prepare Shop diagnostics for members. Intake uses scrubRecord and keeps its matching inputs. */
@@ -56,28 +77,9 @@ export function scrubShopOrderPayload(
     const cleaned = redactRecordText(cleanShopText(text));
     return orderToken ? cleaned.replaceAll(orderToken, "[Redacted]") : cleaned;
   };
-
-  function project(child: z.JSONType): z.JSONType {
-    if (typeof child === "string") return redact(child);
-    if (Array.isArray(child)) return child.map(project);
-    if (child && typeof child === "object") return projectRecord(child);
-    return child;
-  }
-
-  function projectRecord(record: ShopRecord): ShopRecord {
-    const entries: [string, z.JSONType][] = [];
-    for (const [key, child] of Object.entries(record)) {
-      const cleanedKey = redact(key);
-      if (
-        isCredentialField(cleanedKey) ||
-        isPrivateOrderLinkField(cleanedKey)
-      ) {
-        continue;
-      }
-      entries.push([cleanedKey, project(child)]);
-    }
-    return Object.fromEntries(entries);
-  }
-
-  return projectRecord(value);
+  return walkShopRecord(
+    value,
+    redact,
+    (key) => isCredentialField(key) || isPrivateOrderLinkField(key),
+  );
 }

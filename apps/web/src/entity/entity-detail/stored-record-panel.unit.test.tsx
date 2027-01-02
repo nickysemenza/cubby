@@ -19,7 +19,7 @@ it("shows omitted JSON beside a keyboard-focusable record", () => {
     "rawPayload",
   );
   const record = screen.getByLabelText("Stored record");
-  expect(record.tagName).toBe("PRE");
+  expect(record.querySelector("pre")).toBeTruthy();
   expect(record.tabIndex).toBe(0);
   record.focus();
   expect(document.activeElement).toBe(record);

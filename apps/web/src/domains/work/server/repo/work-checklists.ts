@@ -42,6 +42,8 @@ type CheckStat = { passed: number; applicable: number };
 
 const scoredChecklistRow = z.object({
   kind: z.string(),
+  evaluatedRecords: z.coerce.number().int().nonnegative(),
+  staleRecords: z.coerce.number().int().nonnegative(),
   openRecords: z.coerce.number().int().nonnegative(),
   checks: z.record(
     z.string(),
@@ -52,10 +54,17 @@ const scoredChecklistRow = z.object({
   ),
 });
 
+type ScoredChecklistStats = {
+  evaluatedRecords: number;
+  staleRecords: number;
+  openRecords: number;
+  checks: Record<string, CheckStat>;
+};
+
 type UsdaService = NonNullable<EntityKernelContext["usdaService"]>;
 
-const USDA_PAGE_SIZE = 100;
-const USDA_MAX_PAGES = 20;
+const USDA_PAGE_SIZE = 500;
+const USDA_MAX_PAGES = 100;
 
 function checkCountsAsLabel(check: DataCheck): string {
   if (dataCheckKind[check] === "defect") return "Problem check, 0 points";
@@ -116,9 +125,7 @@ async function readScoredChecklistStats(
   db: Database,
   memberPartyId: LedgerPartyId,
   entities: readonly ScoredEntity[],
-): Promise<
-  Map<string, { openRecords: number; checks: Record<string, CheckStat> }>
-> {
+): Promise<Map<string, ScoredChecklistStats>> {
   if (entities.length === 0) return new Map();
   const state = entityQualityCheckState.enum;
   const specs = entities.map((kind) => ({
@@ -177,6 +184,7 @@ async function readScoredChecklistStats(
     ),
     entity_open AS (
       SELECT p.kind,
+        coalesce(sum(p.copies), 0)::int AS evaluated_records,
         coalesce(sum(p.copies) FILTER (WHERE EXISTS (
           SELECT 1 FROM jsonb_each_text(p.checks) c
           WHERE c.key = ANY(s.all_keys) AND c.value = ${state.gap}
@@ -184,6 +192,14 @@ async function readScoredChecklistStats(
       FROM effective p
       JOIN specs s ON s.kind = p.kind
       GROUP BY p.kind
+    ),
+    stale_counts AS (
+      SELECT q.kind, count(*)::int AS stale_records
+      FROM "QualitySnapshot" q
+      JOIN specs s ON s.kind = q.kind AND q."rulesVersion" <> s.version
+      JOIN "Entity" e ON e.id = q."entityId" AND e.kind = q.kind
+        AND ${notDeleted("e")} AND ${memberVisibleEntitySql(memberPartyId)}
+      GROUP BY q.kind
     ),
     check_stats AS (
       SELECT f.kind,
@@ -204,10 +220,13 @@ async function readScoredChecklistStats(
       GROUP BY f.kind
     )
     SELECT s.kind,
+      coalesce(o.evaluated_records, 0)::int AS "evaluatedRecords",
+      coalesce(st.stale_records, 0)::int AS "staleRecords",
       coalesce(o.open_records, 0)::int AS "openRecords",
       coalesce(cs.checks, '{}'::jsonb) AS checks
     FROM specs s
     LEFT JOIN entity_open o ON o.kind = s.kind
+    LEFT JOIN stale_counts st ON st.kind = s.kind
     LEFT JOIN check_stats cs ON cs.kind = s.kind`,
     "objects",
   );
@@ -215,7 +234,12 @@ async function readScoredChecklistStats(
   return new Map(
     parsed.map((row) => [
       row.kind,
-      { openRecords: row.openRecords, checks: row.checks },
+      {
+        evaluatedRecords: row.evaluatedRecords,
+        staleRecords: row.staleRecords,
+        openRecords: row.openRecords,
+        checks: row.checks,
+      },
     ]),
   );
 }
@@ -224,6 +248,8 @@ async function readUsdaChecklistStats(usdaService: UsdaService): Promise<{
   available: boolean;
   error: string | null;
   records: number | null;
+  evaluatedRecords: number | null;
+  countsIncomplete: boolean;
   openRecords: number | null;
   checks: Record<string, CheckStat> | null;
 }> {
@@ -233,8 +259,14 @@ async function readUsdaChecklistStats(usdaService: UsdaService): Promise<{
       checkKeys.map((key) => [key, { passed: 0, applicable: 0 }]),
     );
     let totalCount = 0;
+    let evaluatedRecords = 0;
     let openRecords = 0;
-    for (let pageIndex = 0; pageIndex < USDA_MAX_PAGES; pageIndex += 1) {
+    let truncated = false;
+    for (let pageIndex = 0; ; pageIndex += 1) {
+      if (pageIndex >= USDA_MAX_PAGES) {
+        truncated = true;
+        break;
+      }
       const page = await usdaService.listFoods(
         undefined,
         undefined,
@@ -247,6 +279,7 @@ async function readUsdaChecklistStats(usdaService: UsdaService): Promise<{
       if (pageIndex === 0) totalCount = page.count;
       for (const row of page.data) {
         if (!row.dataQuality) continue;
+        evaluatedRecords += 1;
         const gapSet = new Set(row.dataQuality.gaps.map((gap) => gap.check));
         if (gapSet.size > 0) openRecords += 1;
         for (const key of checkKeys) {
@@ -256,19 +289,24 @@ async function readUsdaChecklistStats(usdaService: UsdaService): Promise<{
           if (!gapSet.has(key)) entry.passed += 1;
         }
       }
-      if (
-        (pageIndex + 1) * USDA_PAGE_SIZE >= page.count ||
-        page.data.length === 0
-      ) {
+      if ((pageIndex + 1) * USDA_PAGE_SIZE >= page.count) {
+        break;
+      }
+      if (page.data.length === 0) {
+        truncated = true;
         break;
       }
     }
+    const countsIncomplete =
+      truncated || (totalCount > 0 && evaluatedRecords < totalCount);
     return {
       available: true,
       error: null,
       records: totalCount,
-      openRecords,
-      checks: stats,
+      evaluatedRecords,
+      countsIncomplete,
+      openRecords: countsIncomplete ? null : openRecords,
+      checks: countsIncomplete ? null : stats,
     };
   } catch (error) {
     const message =
@@ -279,6 +317,8 @@ async function readUsdaChecklistStats(usdaService: UsdaService): Promise<{
       available: false,
       error: message,
       records: null,
+      evaluatedRecords: null,
+      countsIncomplete: false,
       openRecords: null,
       checks: null,
     };
@@ -288,10 +328,7 @@ async function readUsdaChecklistStats(usdaService: UsdaService): Promise<{
 function buildChecklistType(
   entity: QualityEntity,
   scoredCounts: Readonly<Record<string, number>> | null,
-  scoredStats: ReadonlyMap<
-    string,
-    { openRecords: number; checks: Record<string, CheckStat> }
-  >,
+  scoredStats: ReadonlyMap<string, ScoredChecklistStats>,
   usdaStats: Awaited<ReturnType<typeof readUsdaChecklistStats>> | null,
 ): WorkChecklistType {
   const scoreRule = isProblemOnlyEntity(entity) ? "100 or blank" : "0 to 100";
@@ -306,21 +343,33 @@ function buildChecklistType(
       scoreRule,
       counts: countByTier(checks),
       records: usdaStats?.records ?? null,
+      evaluatedRecords: usdaStats?.evaluatedRecords ?? null,
+      countsIncomplete: usdaStats?.countsIncomplete ?? false,
       openRecords: usdaStats?.openRecords ?? null,
       available: usdaStats?.available ?? false,
       error: usdaStats?.error ?? null,
       checks,
     };
   }
+  const records = scoredCounts?.[entity] ?? 0;
   const stat = scoredStats.get(entity);
-  const checks = buildCheckDefinitions(entity, stat?.checks ?? {});
+  const evaluatedRecords = Math.min(records, stat?.evaluatedRecords ?? 0);
+  const staleRecords = stat?.staleRecords ?? 0;
+  const countsIncomplete =
+    (records > 0 && evaluatedRecords < records) || staleRecords > 0;
+  const checks = buildCheckDefinitions(
+    entity,
+    countsIncomplete ? null : (stat?.checks ?? {}),
+  );
   return {
     entity,
     label: entityRoster[entity].plural,
     scoreRule,
     counts: countByTier(checks),
-    records: scoredCounts?.[entity] ?? 0,
-    openRecords: stat?.openRecords ?? 0,
+    records,
+    evaluatedRecords,
+    countsIncomplete,
+    openRecords: countsIncomplete ? null : (stat?.openRecords ?? 0),
     available: true,
     error: null,
     checks,

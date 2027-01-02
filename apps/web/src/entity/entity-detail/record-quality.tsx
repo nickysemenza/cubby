@@ -497,60 +497,42 @@ export function recordScoreReason(
     : dataQualityBlankReasonLabel.nothing_to_check;
 }
 
-export function RecordHeaderScore({
-  entity,
-  record,
-  quality,
-  resolution,
-  onOpen,
+export function qualityHealthSummary({
+  problems,
+  missing,
+  exempt,
+  status,
+  score,
 }: {
-  entity: Entity;
-  record: object;
-  quality?: DataQuality | null;
-  resolution?: ReadableFieldEnvelope;
-  onOpen: () => void;
-}) {
-  const assessment = useContext(AssessmentContext);
-  const qualityEnvelope =
-    resolution ??
-    assessment?.resolution ??
-    fieldEnvelopeFor(record, "dataQuality");
-  const problemOnly = isScored(entity) && isProblemOnlyEntity(entity);
-  const runStatus =
-    entity === "run"
-      ? (readRecordField(record, "displayStatus", runDisplayStatus.nullish()) ??
-        readRecordField(record, "status", runDisplayStatus.nullish()))
-      : null;
-  const uncompletedRun =
-    entity === "run" && runStatus != null && runStatus !== "completed";
-  const hideStaleScore =
-    isStaleQualityEnvelope(qualityEnvelope) &&
-    (problemOnly || entity === "run") &&
-    quality?.score != null;
-  const score = uncompletedRun || hideStaleScore ? null : quality?.score;
-  const problems =
-    quality?.gaps.filter(({ kind }) => kind === "defect").length ?? 0;
-  const missing = problemOnly ? 0 : (quality?.missing ?? 0);
+  problems: number;
+  missing: number;
+  exempt: number;
+  status?: DataQuality["status"];
+  score: number | null | undefined;
+}): string {
   const health = [
     problems > 0 ? countLabel(problems, "problem") : null,
     missing > 0 ? `${missing} missing` : null,
-    quality?.exempt ? `${quality.exempt} exempt` : null,
+    exempt > 0 ? `${exempt} exempt` : null,
   ].filter(Boolean);
-  const summary = health.length
-    ? health.join(" · ")
-    : quality?.status === "defect" && score != null
-      ? "Problem"
-      : score != null
-        ? "All checked"
-        : "Checklist";
-  const reason =
-    score == null
-      ? hideStaleScore && !uncompletedRun
-        ? entity === "run"
-          ? runProgressReason(record, "Updating")
-          : "Updating"
-        : recordScoreReason(entity, record, quality)
-      : null;
+  if (health.length > 0) return health.join(" · ");
+  if (status === "defect" && score != null) return "Problem";
+  return score != null ? "All checked" : "Checklist";
+}
+
+export function RecordScoreHeaderButton({
+  score,
+  reason,
+  summary,
+  quality,
+  onOpen,
+}: {
+  score: number | null | undefined;
+  reason: string | null;
+  summary: string;
+  quality?: DataQuality | null;
+  onOpen: () => void;
+}) {
   const segments =
     quality && score != null
       ? segmentsFromQuality({
@@ -586,6 +568,66 @@ export function RecordHeaderScore({
         </span>
       ) : null}
     </button>
+  );
+}
+
+export function RecordHeaderScore({
+  entity,
+  record,
+  quality,
+  resolution,
+  onOpen,
+}: {
+  entity: Entity;
+  record: object;
+  quality?: DataQuality | null;
+  resolution?: ReadableFieldEnvelope;
+  onOpen: () => void;
+}) {
+  const assessment = useContext(AssessmentContext);
+  const qualityEnvelope =
+    resolution ??
+    assessment?.resolution ??
+    fieldEnvelopeFor(record, "dataQuality");
+  const problemOnly = isScored(entity) && isProblemOnlyEntity(entity);
+  const runStatus =
+    entity === "run"
+      ? (readRecordField(record, "displayStatus", runDisplayStatus.nullish()) ??
+        readRecordField(record, "status", runDisplayStatus.nullish()))
+      : null;
+  const uncompletedRun =
+    entity === "run" && runStatus != null && runStatus !== "completed";
+  const hideStaleScore =
+    isStaleQualityEnvelope(qualityEnvelope) &&
+    (problemOnly || entity === "run") &&
+    quality?.score != null;
+  const score = uncompletedRun || hideStaleScore ? null : quality?.score;
+  const problems =
+    quality?.gaps.filter(({ kind }) => kind === "defect").length ?? 0;
+  const missing = problemOnly ? 0 : (quality?.missing ?? 0);
+  const summary = qualityHealthSummary({
+    problems,
+    missing,
+    exempt: quality?.exempt ?? 0,
+    status: quality?.status,
+    score,
+  });
+  const reason =
+    score == null
+      ? hideStaleScore && !uncompletedRun
+        ? entity === "run"
+          ? runProgressReason(record, "Updating")
+          : "Updating"
+        : recordScoreReason(entity, record, quality)
+      : null;
+  return (
+    <RecordScoreHeaderButton
+      score={score}
+      reason={reason}
+      summary={summary}
+      quality={quality}
+      onOpen={onOpen}
+    />
   );
 }
 

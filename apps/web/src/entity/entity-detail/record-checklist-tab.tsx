@@ -8,6 +8,7 @@ import type { FieldExplanationOutput } from "@cubby/schemas/field-explanation";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import type { ReactNode } from "react";
 
 import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
@@ -51,6 +52,66 @@ function checkDetailText(
     quality?.gaps.find((gap) => gap.check === check.check)?.message ||
     check.description ||
     null
+  );
+}
+
+export function ChecklistTabShell({
+  score,
+  blankReasonText,
+  counts,
+  hasChecks,
+  footer,
+  afterFooter,
+  children,
+}: {
+  score: number | null;
+  blankReasonText: string | null;
+  counts: {
+    problem?: number;
+    missing?: number;
+    waiting?: number;
+    passed?: number;
+    exempt?: number;
+  };
+  hasChecks: boolean;
+  footer: ReactNode;
+  afterFooter?: ReactNode;
+  children?: ReactNode;
+}) {
+  const countParts = [
+    counts.problem ? countLabel(counts.problem, "problem") : null,
+    counts.missing ? `${counts.missing} missing` : null,
+    counts.waiting ? `${counts.waiting} waiting` : null,
+    counts.passed ? `${counts.passed} passed` : null,
+    counts.exempt ? `${counts.exempt} exempt` : null,
+  ].filter((part): part is string => part !== null);
+
+  return (
+    <div className="grid max-w-3xl gap-3 text-sm">
+      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+        {score != null ? (
+          <span className="font-mono font-medium text-foreground-strong tabular-nums">
+            {score} of 100
+          </span>
+        ) : (
+          <span className="font-medium text-foreground-strong">
+            {blankReasonText}
+          </span>
+        )}
+        {countParts.length > 0 ? (
+          <span className="text-muted-foreground">
+            {countParts.join(" · ")}
+          </span>
+        ) : null}
+      </div>
+      {hasChecks ? (
+        <ul aria-label="Checklist" className="divide-y divide-hairline-soft">
+          {children}
+        </ul>
+      ) : null}
+      <p className="text-muted-foreground">{footer}</p>
+      {afterFooter}
+    </div>
   );
 }
 
@@ -108,111 +169,98 @@ export function RecordChecklistTab({
   const waitingCount = checks.filter((check) => checkOrder(check) === 1).length;
   const passedCount = checks.filter((check) => checkOrder(check) === 2).length;
   const exemptCount = checks.filter((check) => checkOrder(check) === 3).length;
-  const countParts = [
-    problemCount > 0 ? countLabel(problemCount, "problem") : null,
-    missingCount > 0 ? `${missingCount} missing` : null,
-    waitingCount > 0 ? `${waitingCount} waiting` : null,
-    passedCount > 0 ? `${passedCount} passed` : null,
-    exemptCount > 0 ? `${exemptCount} exempt` : null,
-  ].filter(Boolean);
+
+  const footerText =
+    points > 0 && entity !== "run"
+      ? `${earned} of ${points} points${breakdown?.scoreHalved ? ", halved while an essential check is open" : ""}${breakdown?.scoreCap === 99 ? ". Capped at 99 while a problem or exemption remains" : ""}.`
+      : effectiveScore === 100
+        ? entity === "run"
+          ? "100 of 100 · Every check passed and the saved result was verified."
+          : "100 of 100 · All applicable checks passed."
+        : breakdown?.summary && breakdown.summary !== blankReasonText
+          ? `${blankReasonText} · ${breakdown.summary}`
+          : `${blankReasonText}.`;
 
   return (
-    <div className="grid max-w-3xl gap-3 text-sm">
-      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-        {effectiveScore != null ? (
-          <span className="font-mono font-medium text-foreground-strong tabular-nums">
-            {effectiveScore} of 100
-          </span>
-        ) : (
-          <span className="font-medium text-foreground-strong">
-            {blankReasonText}
-          </span>
-        )}
-        {countParts.length > 0 ? (
-          <span className="text-muted-foreground">
-            {countParts.join(" · ")}
-          </span>
-        ) : null}
-      </div>
-      {checks.length > 0 ? (
-        <ul aria-label="Checklist" className="divide-y divide-hairline-soft">
-          {checks.map((check) => {
-            const order = checkOrder(check);
-            const problem = order === 0 && check.kind === "defect";
-            const next = checkDetailText(check, quality);
-            const placed = assessment?.checks.find(
-              (candidate) => candidate.check === check.check,
-            );
-            return (
-              <li key={check.check} className="grid min-w-0 gap-1 py-2">
-                <div className="flex flex-wrap items-baseline gap-x-2">
-                  {placed && assessment ? (
-                    <QualityIssueLink
-                      check={placed}
-                      anchor={assessment.anchor(placed)}
-                      className="font-medium text-foreground-strong hover:text-link hover:underline"
-                    />
-                  ) : (
-                    <strong className="font-medium text-foreground-strong">
-                      {check.label}
-                    </strong>
-                  )}
-                  <span
-                    className={
-                      problem
-                        ? "text-destructive"
-                        : order === 0
-                          ? "text-warning-ink"
-                          : "text-muted-foreground"
-                    }
-                  >
-                    {problem ? "Problem" : status[order]}
-                  </span>
-                  <span className="text-muted-foreground tabular-nums">
-                    {check.weightLabel} · {check.weight}{" "}
-                    {check.weight === 1 ? "point" : "points"}
-                  </span>
-                  {order < 2 || check.exception ? (
-                    <WhyValue
-                      entity={entity}
-                      id={record.id}
-                      field="dataQuality"
-                      label={check.label}
-                      focusCheck={check.check}
-                      resolution={query.data.envelope}
-                    />
-                  ) : null}
-                </div>
-                {(order < 2 || check.exception) && next ? (
-                  <p className="text-muted-foreground">
-                    <ShortcodeProse>{next}</ShortcodeProse>
-                  </p>
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
-      ) : null}
-      <p className="text-muted-foreground">
-        {points > 0 && entity !== "run"
-          ? `${earned} of ${points} points${breakdown?.scoreHalved ? ", halved while an essential check is open" : ""}${breakdown?.scoreCap === 99 ? ". Capped at 99 while a problem or exemption remains" : ""}.`
-          : effectiveScore === 100
-            ? entity === "run"
-              ? "100 of 100 · Every check passed and the saved result was verified."
-              : "100 of 100 · All applicable checks passed."
-            : breakdown?.summary && breakdown.summary !== blankReasonText
-              ? `${blankReasonText} · ${breakdown.summary}`
-              : `${blankReasonText}.`}
-      </p>
-      {checks.some((check) => check.state === "gap") ? (
-        <Link
-          to="/work"
-          search={{ record: record.id }}
-          className="w-fit text-link hover:underline"
-        >
-          View work for this record
-        </Link>
-      ) : null}
-    </div>
+    <ChecklistTabShell
+      score={effectiveScore}
+      blankReasonText={blankReasonText}
+      counts={{
+        problem: problemCount,
+        missing: missingCount,
+        waiting: waitingCount,
+        passed: passedCount,
+        exempt: exemptCount,
+      }}
+      hasChecks={checks.length > 0}
+      footer={footerText}
+      afterFooter={
+        checks.some((check) => check.state === "gap") ? (
+          <Link
+            to="/work"
+            search={{ record: record.id }}
+            className="w-fit text-link hover:underline"
+          >
+            View work for this record
+          </Link>
+        ) : null
+      }
+    >
+      {checks.map((check) => {
+        const order = checkOrder(check);
+        const problem = order === 0 && check.kind === "defect";
+        const next = checkDetailText(check, quality);
+        const placed = assessment?.checks.find(
+          (candidate) => candidate.check === check.check,
+        );
+        return (
+          <li key={check.check} className="grid min-w-0 gap-1 py-2">
+            <div className="flex flex-wrap items-baseline gap-x-2">
+              {placed && assessment ? (
+                <QualityIssueLink
+                  check={placed}
+                  anchor={assessment.anchor(placed)}
+                  className="font-medium text-foreground-strong hover:text-link hover:underline"
+                />
+              ) : (
+                <strong className="font-medium text-foreground-strong">
+                  {check.label}
+                </strong>
+              )}
+              <span
+                className={
+                  problem
+                    ? "text-destructive"
+                    : order === 0
+                      ? "text-warning-ink"
+                      : "text-muted-foreground"
+                }
+              >
+                {problem ? "Problem" : status[order]}
+              </span>
+              <span className="text-muted-foreground tabular-nums">
+                {check.weightLabel} · {check.weight}{" "}
+                {check.weight === 1 ? "point" : "points"}
+              </span>
+              {order < 2 || check.exception ? (
+                <WhyValue
+                  entity={entity}
+                  id={record.id}
+                  field="dataQuality"
+                  label={check.label}
+                  focusCheck={check.check}
+                  resolution={query.data.envelope}
+                />
+              ) : null}
+            </div>
+            {(order < 2 || check.exception) && next ? (
+              <p className="text-muted-foreground">
+                <ShortcodeProse>{next}</ShortcodeProse>
+              </p>
+            ) : null}
+          </li>
+        );
+      })}
+    </ChecklistTabShell>
   );
 }

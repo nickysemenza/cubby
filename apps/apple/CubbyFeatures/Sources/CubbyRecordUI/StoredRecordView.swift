@@ -41,7 +41,7 @@ package struct StoredRecordProjection: Sendable, Hashable {
     private static let orderPathPattern =
         /(?:^|\/)(?:orders|order[-_]?status|checkouts)\/[^\/?#&]+/.ignoresCase()
     private static let embeddedLinkPattern =
-        /(?:https?:\/\/|\/(?:orders|order[-_]?status|checkouts)\/|\/[^\s"'<>?#]*[?#])[^\s"'<>]*/
+        /(?:https?:\/\/|(?:\/|\b)(?:orders|order[-_]?status|checkouts)\/|\/[^\s"'<>?#]*[?#])[^\s"'<>]*/
         .ignoresCase()
     private static let bearerAuthPattern = /\b(?:Bearer|Basic)\s+[\w.~+\/=-]+/.ignoresCase()
     private static let credentialAssignmentPattern =

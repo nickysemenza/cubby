@@ -6,10 +6,7 @@ import { listEntities, type ListEntity } from "~/entity/model/list-contracts";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { countEntitiesBySql } from "~/server/entity-kernel/count-entities";
-import {
-  isMemberPrivateEntity,
-  memberVisibleTableSql,
-} from "~/server/entity-kernel/repo/member-visible-entity";
+import { memberVisibleTableSql } from "~/server/entity-kernel/repo/member-visible-entity";
 import { loadKernelScaffold } from "~/server/entity-kernel/scaffold-loader";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import { labelSql } from "~/server/generic/entity-graph/repo/record-label";
@@ -82,6 +79,17 @@ async function queryShortcodeSlice(
   };
 }
 
+async function buildShortcodeTitleMatch(
+  entity: ListEntity,
+  table: NonNullable<(typeof SHORTCODE_TABLE)[ListEntity]>,
+  query: string,
+) {
+  const titleExpr = await labelSql(entity, "");
+  const escaped = query.replaceAll(/[\\%_]/g, (match) => `\\${match}`);
+  const pattern = `%${escaped}%`;
+  return sql`(${table.shortcode} ILIKE ${pattern} ESCAPE '\\' OR (${titleExpr})::text ILIKE ${pattern} ESCAPE '\\')`;
+}
+
 /**
  * Member-scoped shortcode slice for private entities (`email`, `vendorAccount`,
  * `shopOrder`, `run`) so All records never exposes another member's private
@@ -107,13 +115,7 @@ export async function findMemberVisibleSlice(
   if (options.exactShortcode) {
     filterWhere = sql`${table.shortcode} = ${options.exactShortcode}`;
   } else if (options.query) {
-    const titleExpr = await labelSql(entity, "");
-    const escaped = options.query.replaceAll(
-      /[\\%_]/g,
-      (match) => `\\${match}`,
-    );
-    const pattern = `%${escaped}%`;
-    filterWhere = sql`(${table.shortcode} ILIKE ${pattern} ESCAPE '\\' OR (${titleExpr})::text ILIKE ${pattern} ESCAPE '\\')`;
+    filterWhere = await buildShortcodeTitleMatch(entity, table, options.query);
   }
   return queryShortcodeSlice(
     db,
@@ -138,26 +140,9 @@ export async function findFallbackShortcodesSlice(
   take: number,
   memberPartyId: LedgerPartyId | null = null,
 ): Promise<{ shortcodes: string[]; totalCount: number }> {
-  if (isMemberPrivateEntity(entity)) {
-    return findMemberVisibleSlice(db, entity, memberPartyId, {
-      query,
-      offset,
-      take,
-    });
-  }
-  const scaffold = await loadKernelScaffold(entity);
-  const table = SHORTCODE_TABLE[entity];
-  if (!scaffold || !table) return { shortcodes: [], totalCount: 0 };
-  const baseWhere = await scaffold.prepareWhere(db, {});
-  const titleExpr = await labelSql(entity, "");
-  const escaped = query.replaceAll(/[\\%_]/g, (match) => `\\${match}`);
-  const pattern = `%${escaped}%`;
-  const textMatch = sql`(${table.shortcode} ILIKE ${pattern} ESCAPE '\\' OR (${titleExpr})::text ILIKE ${pattern} ESCAPE '\\')`;
-  return queryShortcodeSlice(
-    db,
-    entity,
-    and(baseWhere, textMatch),
+  return findMemberVisibleSlice(db, entity, memberPartyId, {
+    query,
     offset,
     take,
-  );
+  });
 }

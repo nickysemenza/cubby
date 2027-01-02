@@ -1,4 +1,5 @@
 import type { UsdaFoodListRow } from "@cubby/schemas/usda";
+import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -12,7 +13,7 @@ import {
 } from "~/domains/work/server/service/work-records";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
-import { aiUsage, auditLog } from "~/server/db/schema";
+import { aiUsage, auditLog, qualitySnapshot } from "~/server/db/schema";
 import { buildKernelContext } from "~/server/entity-kernel/reference-universe.fixtures";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 
@@ -385,5 +386,139 @@ describe("Work Checklists, Receipts, and member visibility", () => {
     expect(sharedForA?.helped.map((record) => record.id)).toContain(
       privateEmailA.shortcode,
     );
+  });
+
+  it("marks checklist counts incomplete when snapshots are outdated instead of reporting 0 open", async () => {
+    const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic Stale Member",
+      userId: ctx.actor.userId,
+    });
+    const productRow = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic French press",
+    });
+    await publishQualityFixtures(ctx.db, "product");
+    await getDb(ctx.db)
+      .update(qualitySnapshot)
+      .set({ rulesVersion: 0 })
+      .where(eq(qualitySnapshot.entityId, productRow.id));
+
+    const usdaService = makeSyntheticUsdaService([]);
+    const checklists = await readMemberWorkChecklists(
+      ctx.db,
+      member.id,
+      usdaService,
+      { entity: "product" },
+    );
+    const productType = checklists.groups
+      .flatMap((group) => group.types)
+      .find((item) => item.entity === "product");
+    expect(productType?.records).toBe(1);
+    expect(productType?.evaluatedRecords).toBe(0);
+    expect(productType?.countsIncomplete).toBe(true);
+    expect(productType?.openRecords).toBeNull();
+    expect(productType?.checks.length).toBeGreaterThan(0);
+    for (const check of productType?.checks ?? []) {
+      expect(check.passed).toBeNull();
+      expect(check.applicable).toBeNull();
+    }
+  });
+
+  it("evaluates all linked USDA foods beyond 2,000 rows and flags incomplete pagination honestly", async () => {
+    const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic USDA Member",
+      userId: ctx.actor.userId,
+    });
+    const cleanQuality = evaluateUsdaFoodQuality({
+      food: {
+        fdc_id: 920000,
+        foodInfo: {
+          data_type: "foundation_food",
+          description: "Synthetic grain",
+        },
+        brandedFoodInfo: null,
+        nutritionInfo: { nutrientsPer100: { energy_kcal: 350 } },
+      },
+      release: "2026-10",
+    });
+    const gapQuality = evaluateUsdaFoodQuality({
+      food: {
+        fdc_id: 922049,
+        foodInfo: {
+          data_type: "foundation_food",
+          description: "Synthetic grain missing release",
+        },
+        brandedFoodInfo: null,
+        nutritionInfo: { nutrientsPer100: { energy_kcal: 350 } },
+      },
+      release: null,
+    });
+    const totalFoods = 2_050;
+    const foods: UsdaFoodListRow[] = Array.from(
+      { length: totalFoods },
+      (_, index) => ({
+        fdc_id: 920000 + index,
+        description: `Synthetic grain ${index}`,
+        foodInfo: {
+          data_type: "foundation_food",
+          description: `Synthetic grain ${index}`,
+        },
+        brandedFoodInfo: null,
+        nutritionInfo: { nutrientsPer100: { energy_kcal: 350 } },
+        legacyFoodInfo: null,
+        portionInfoRaw: [],
+        inferredUnitMappings: [],
+        linkedProducts: [
+          { id: "PRD-SYN1", name: "Synthetic product" } as never,
+        ],
+        dataQuality: index === totalFoods - 1 ? gapQuality : cleanQuality,
+      }),
+    );
+
+    const usdaService = makeSyntheticUsdaService(foods);
+    const checklists = await readMemberWorkChecklists(
+      ctx.db,
+      member.id,
+      usdaService,
+      { entity: "usda-food" },
+    );
+    const usdaType = checklists.groups
+      .flatMap((group) => group.types)
+      .find((item) => item.entity === "usda-food");
+    expect(usdaType?.records).toBe(totalFoods);
+    expect(usdaType?.evaluatedRecords).toBe(totalFoods);
+    expect(usdaType?.countsIncomplete).toBe(false);
+    expect(usdaType?.openRecords).toBe(1);
+    const releaseCheck = usdaType?.checks.find(
+      (check) => check.check === "usda_food_release",
+    );
+    expect(releaseCheck?.applicable).toBe(totalFoods);
+    expect(releaseCheck?.passed).toBe(totalFoods - 1);
+
+    const shortUsdaService: WorkRecordsContext["usdaService"] = {
+      ...makeSyntheticUsdaService(foods.slice(0, 1)),
+      listFoods: vi.fn(async (_name, _dt, _sort, pagination) => ({
+        data: (pagination?.pageIndex ?? 0) === 0 ? foods.slice(0, 1) : [],
+        count: 600,
+      })),
+    };
+    const partialChecklists = await readMemberWorkChecklists(
+      ctx.db,
+      member.id,
+      shortUsdaService,
+      { entity: "usda-food" },
+    );
+    const partialUsda = partialChecklists.groups
+      .flatMap((group) => group.types)
+      .find((item) => item.entity === "usda-food");
+    expect(partialUsda?.records).toBe(600);
+    expect(partialUsda?.evaluatedRecords).toBe(1);
+    expect(partialUsda?.countsIncomplete).toBe(true);
+    expect(partialUsda?.openRecords).toBeNull();
+    for (const check of partialUsda?.checks ?? []) {
+      expect(check.passed).toBeNull();
+      expect(check.applicable).toBeNull();
+    }
   });
 });

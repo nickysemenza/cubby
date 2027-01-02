@@ -293,9 +293,9 @@ struct RecordStoryTests {
         #expect(!json.contains("synthetic-secret"))
         #expect(!json.contains("synthetic-order-tok"))
         #expect(!json.contains("synthetic-path-tok"))
-        #expect(
-            Set(projection.value.objectValue?.keys.map { $0 } ?? []).isSubset(
-                of: raw.objectValue?.keys ?? [:].keys))
+        let projectedKeys = Set(projection.value.objectValue?.keys.map { $0 } ?? [])
+        let rawKeys = Set(raw.objectValue?.keys.map { $0 } ?? [])
+        #expect(projectedKeys.isSubset(of: rawKeys))
 
         let imageProjection = StoredRecordProjection(
             entity: .image,
@@ -324,6 +324,23 @@ struct RecordStoryTests {
 
         let nullOrderUrl = StoredRecordProjection(entity: .purchase, raw: ["orderUrl": nil])
         #expect(nullOrderUrl.value["orderUrl"] == .null)
+    }
+
+    @Test
+    func storedRecordRedactsBareRelativeOrderLinksWithoutManglingOrdinaryWords() {
+        let projection = StoredRecordProjection(
+            entity: .purchase,
+            raw: [
+                "notes":
+                    "Check orders/synthetic-token and order-status/abc-123 and checkouts/xyz-9?foo=1#bar; keep reorders/5 and notes"
+            ])
+        let notes = projection.value["notes"]?.stringValue
+        #expect(
+            notes
+                == "Check [Redacted] and [Redacted] and [Redacted] keep reorders/5 and notes")
+        #expect(notes?.contains("synthetic-token") == false)
+        #expect(notes?.contains("abc-123") == false)
+        #expect(notes?.contains("xyz-9") == false)
     }
 
     @Test

@@ -16,21 +16,16 @@ import {
   type WorkReceiptsInput,
   type WorkReceiptsOutput,
 } from "@cubby/schemas/work-receipts";
-import { and, desc, eq, isNull, or, sql } from "drizzle-orm";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { selectRunSummariesWithUsage } from "~/domains/run/server/repo/run-target";
 import { failedWithoutUsageSql } from "~/server/ai/repo/ai-usage-aggregation";
 import type { Database } from "~/server/db";
-import { vendorAccountLabelSql } from "~/server/db/computed/vendor-account-label";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
-import {
-  aiUsage,
-  run as runTable,
-  vendor,
-  vendorAccount,
-} from "~/server/db/schema";
+import { aiUsage, run as runTable } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { memberVisibleEntitySql } from "~/server/entity-kernel/repo/member-visible-entity";
 import { shortcodeLabels } from "~/server/generic/shortcode/repo/shortcode-labels";
@@ -212,54 +207,19 @@ export async function readMemberWorkReceipts(
 ): Promise<WorkReceiptsOutput> {
   const input = workReceiptsInput.parse(rawInput);
   const limit = input.limit ?? DEFAULT_RECEIPTS_LIMIT;
-  const client = getDb(db);
 
-  const recentRuns = client.$with("recent_work_runs").as(
-    client
-      .select({
-        id: runTable.id,
-        shortcode: runTable.shortcode,
-        vendorAccountId: runTable.vendorAccountId,
-        purpose: runTable.purpose,
-        status: runTable.status,
-        startedAt: runTable.startedAt,
-        endedAt: runTable.endedAt,
-        ordersSeen: runTable.ordersSeen,
-        imported: runTable.imported,
-        updated: runTable.updated,
-        skipped: runTable.skipped,
-        failureCode: runTable.failureCode,
-      })
-      .from(runTable)
-      .where(
-        and(
-          notDeleted(runTable),
-          or(
-            isNull(runTable.ledgerPartyId),
-            eq(runTable.ledgerPartyId, memberPartyId),
-          ),
-        ),
-      )
-      .orderBy(desc(runTable.startedAt), desc(runTable.id))
-      .limit(limit),
-  );
-
-  const runRows = await client
-    .with(recentRuns)
-    .select({
-      id: recentRuns.id,
-      shortcode: recentRuns.shortcode,
-      vendorAccountLabel: sql<string | null>`${vendorAccountLabelSql}`,
-      vendorName: vendor.name,
-      purpose: recentRuns.purpose,
-      status: recentRuns.status,
-      startedAt: recentRuns.startedAt,
-      endedAt: recentRuns.endedAt,
-      ordersSeen: recentRuns.ordersSeen,
-      imported: recentRuns.imported,
-      updated: recentRuns.updated,
-      skipped: recentRuns.skipped,
-      failureCode: recentRuns.failureCode,
+  const runRows = await selectRunSummariesWithUsage(db, {
+    cteName: "recent_work_runs",
+    where: and(
+      notDeleted(runTable),
+      or(
+        isNull(runTable.ledgerPartyId),
+        eq(runTable.ledgerPartyId, memberPartyId),
+      ),
+    ),
+    limit,
+    tieBreakById: true,
+    extraSelect: {
       aiCalls: sql<number>`count(${aiUsage.id})::int`,
       retries: sql<number>`(count(${aiUsage.id}) filter (where ${aiUsage.attempt} > 1))::int`,
       chargedCost: sql<number>`coalesce(sum(${aiUsage.chargedCost}), 0)::float8`,
@@ -267,37 +227,8 @@ export async function readMemberWorkReceipts(
       billingReasons: sql<
         string[]
       >`coalesce(jsonb_agg(distinct ${aiUsage.costEvidence}->>'billingReason') filter (where ${aiUsage.costEvidence}->>'billingReason' is not null), '[]'::jsonb)`,
-    })
-    .from(recentRuns)
-    .leftJoin(
-      vendorAccount,
-      and(
-        eq(vendorAccount.id, recentRuns.vendorAccountId),
-        notDeleted(vendorAccount),
-      ),
-    )
-    .leftJoin(
-      vendor,
-      and(eq(vendor.id, vendorAccount.vendorId), notDeleted(vendor)),
-    )
-    .leftJoin(aiUsage, eq(aiUsage.runId, recentRuns.id))
-    .groupBy(
-      recentRuns.id,
-      recentRuns.shortcode,
-      recentRuns.vendorAccountId,
-      recentRuns.purpose,
-      recentRuns.status,
-      recentRuns.startedAt,
-      recentRuns.endedAt,
-      recentRuns.ordersSeen,
-      recentRuns.imported,
-      recentRuns.updated,
-      recentRuns.skipped,
-      recentRuns.failureCode,
-      vendorAccount.id,
-      vendor.name,
-    )
-    .orderBy(desc(recentRuns.startedAt), desc(recentRuns.id));
+    },
+  });
 
   const helpedByRun = await loadVisibleHelpedRecords(
     db,
@@ -322,7 +253,7 @@ export async function readMemberWorkReceipts(
       ? Math.max(0, row.endedAt.getTime() - row.startedAt.getTime())
       : null;
     return {
-      runId: runShortcode.parse(row.shortcode),
+      runId: runShortcode.parse(row.publicId),
       title: receiptTitle({
         purpose,
         vendorName: row.vendorName,

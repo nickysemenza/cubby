@@ -23,6 +23,8 @@ const sampleChecklists: WorkChecklistsOutput = {
           scoreRule: "0 to 100",
           counts: { essential: 2, core: 1, polish: 0, problem: 0 },
           records: 4,
+          evaluatedRecords: 4,
+          countsIncomplete: false,
           openRecords: 1,
           available: true,
           error: null,
@@ -78,6 +80,8 @@ const sampleChecklists: WorkChecklistsOutput = {
           scoreRule: "100 or blank",
           counts: { essential: 0, core: 0, polish: 0, problem: 2 },
           records: 2,
+          evaluatedRecords: 2,
+          countsIncomplete: false,
           openRecords: 0,
           available: true,
           error: null,
@@ -148,5 +152,72 @@ describe("WorkChecklists", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Runs/i }));
     expect(screen.getByText("None apply")).toBeTruthy();
+  });
+
+  it("renders Updating instead of 0 open or None apply when snapshots are incomplete", async () => {
+    const incompleteChecklists: WorkChecklistsOutput = {
+      observedAt: "2027-01-01T18:00:00.000Z",
+      totalTypes: 1,
+      groups: [
+        {
+          id: "purchases",
+          label: "Purchases",
+          domain: "purchases",
+          types: [
+            {
+              entity: "purchase",
+              label: "Purchases",
+              scoreRule: "0 to 100",
+              counts: { essential: 1, core: 0, polish: 0, problem: 0 },
+              records: 5,
+              evaluatedRecords: 2,
+              countsIncomplete: true,
+              openRecords: null,
+              available: true,
+              error: null,
+              checks: [
+                {
+                  check: "purchase_itemization",
+                  label: "Itemization",
+                  countsAs: "Essential, 3 points",
+                  weight: 3,
+                  kind: "missing",
+                  tier: "essential",
+                  failsWhen: "Purchase has no itemized lines.",
+                  passed: null,
+                  applicable: null,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const harness = createBrowserTestHarness();
+    cleanups.push(
+      overrideOperationDispatch(async (operation) => {
+        if (operation === "workQueue.checklists") {
+          return {
+            ok: true,
+            data: incompleteChecklists as unknown as OperationWireValue,
+          };
+        }
+        throw new Error(`Unexpected operation ${operation}`);
+      }),
+    );
+    render(<WorkChecklists />, { wrapper: harness.wrapper });
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Purchases/i })).toBeTruthy();
+    });
+    expect(screen.getByText("Updating")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /Purchases/i }));
+    expect(
+      screen.getByText("Updating · 2 of 5 checked on current rules."),
+    ).toBeTruthy();
+    expect(screen.getAllByText("Updating")).toHaveLength(2);
+    expect(screen.queryByText("None apply")).toBeNull();
   });
 });

@@ -10,12 +10,14 @@ import {
   type DataQuality,
 } from "@cubby/schemas/data-quality";
 import type { FieldExplanationOutput } from "@cubby/schemas/field-explanation";
-import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery } from "@tanstack/react-query";
 
-import { segmentsFromQuality } from "~/entity/display/quality-segments";
+import { ChecklistTabShell } from "~/entity/entity-detail/record-checklist-tab";
+import {
+  qualityHealthSummary,
+  RecordScoreHeaderButton,
+} from "~/entity/entity-detail/record-quality";
 import { fieldExplanation } from "~/integrations/tanstack-query/generated/domains/fieldExplanation.gen";
-import { SegmentedScoreBar } from "~/ui/machinery/score-contribution";
 import { QueryError } from "~/ui/primitives/error-display";
 
 type Breakdown = NonNullable<FieldExplanationOutput["qualityBreakdown"]>;
@@ -78,59 +80,27 @@ export function UsdaFoodHeaderScore({
   const score = quality?.score ?? null;
   const problems =
     quality?.gaps.filter(({ kind }) => kind === "defect").length ?? 0;
-  const missing = quality?.missing ?? 0;
-  const health = [
-    problems > 0 ? countLabel(problems, "problem") : null,
-    missing > 0 ? `${missing} missing` : null,
-    quality?.exempt ? `${quality.exempt} exempt` : null,
-  ].filter(Boolean);
-  const summary = health.length
-    ? health.join(" · ")
-    : score != null
-      ? "All checked"
-      : "Checklist";
+  const summary = qualityHealthSummary({
+    problems,
+    missing: quality?.missing ?? 0,
+    exempt: quality?.exempt ?? 0,
+    score,
+  });
   const reason =
     score == null
       ? quality?.blankReason
         ? dataQualityBlankReasonLabel[quality.blankReason]
         : dataQualityBlankReasonLabel.not_checked
       : null;
-  const segments =
-    quality && score != null
-      ? segmentsFromQuality({
-          ...quality,
-          earnedWeight: quality.earnedWeight || undefined,
-        })
-      : [];
 
   return (
-    <button
-      type="button"
-      data-record-header-score
-      className="inline-flex min-h-8 w-fit flex-wrap items-center gap-x-2 gap-y-1 rounded-sm text-start text-sm focus-visible:outline-2 focus-visible:outline-ring pointer-coarse:min-h-11"
-      onClick={onOpen}
-      aria-label={`Open Checklist · ${score != null ? `${score} of 100` : reason} · ${summary}`}
-    >
-      {score != null ? (
-        <span className="font-mono text-foreground tabular-nums">
-          {score} of 100
-        </span>
-      ) : (
-        <span>{reason}</span>
-      )}
-      <span className="text-link underline decoration-transparent hover:decoration-current">
-        {summary}
-      </span>
-      {score != null && segments.length > 0 ? (
-        <span aria-hidden className="w-16">
-          <SegmentedScoreBar
-            variant="mini"
-            segments={segments}
-            label={`Score ${score} of 100 by check`}
-          />
-        </span>
-      ) : null}
-    </button>
+    <RecordScoreHeaderButton
+      score={score}
+      reason={reason}
+      summary={summary}
+      quality={quality}
+      onOpen={onOpen}
+    />
   );
 }
 
@@ -187,67 +157,52 @@ export function UsdaFoodChecklistTab({
   const exemptCount = checks.filter(
     (check) => check.state === "excepted",
   ).length;
-  const countParts = [
-    missingCount > 0 ? `${missingCount} missing` : null,
-    passedCount > 0 ? `${passedCount} passed` : null,
-    exemptCount > 0 ? `${exemptCount} exempt` : null,
-  ].filter(Boolean);
+
+  const footerText =
+    points > 0
+      ? `${earned} of ${points} points${scoreHalved ? ", halved while an essential check is open" : ""}.`
+      : effectiveScore === 100
+        ? "100 of 100 · All applicable checks passed."
+        : `${blankReasonText}.`;
 
   return (
-    <div className="grid max-w-3xl gap-3 text-sm">
-      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-        {effectiveScore != null ? (
-          <span className="font-mono font-medium text-foreground-strong tabular-nums">
-            {effectiveScore} of 100
-          </span>
-        ) : (
-          <span className="font-medium text-foreground-strong">
-            {blankReasonText}
-          </span>
-        )}
-        {countParts.length > 0 ? (
-          <span className="text-muted-foreground">
-            {countParts.join(" · ")}
-          </span>
-        ) : null}
-      </div>
-      {checks.length > 0 ? (
-        <ul aria-label="Checklist" className="divide-y divide-hairline-soft">
-          {checks.map((check) => {
-            const missing = check.state === "gap";
-            return (
-              <li key={check.check} className="grid min-w-0 gap-1 py-2">
-                <div className="flex flex-wrap items-baseline gap-x-2">
-                  <strong className="font-medium text-foreground-strong">
-                    {check.label}
-                  </strong>
-                  <span
-                    className={
-                      missing ? "text-warning-ink" : "text-muted-foreground"
-                    }
-                  >
-                    {missing ? "Missing" : "Passed"}
-                  </span>
-                  <span className="text-muted-foreground tabular-nums">
-                    {check.weightLabel} · {check.weight}{" "}
-                    {check.weight === 1 ? "point" : "points"}
-                  </span>
-                </div>
-                {missing && check.description ? (
-                  <p className="text-muted-foreground">{check.description}</p>
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
-      ) : null}
-      <p className="text-muted-foreground">
-        {points > 0
-          ? `${earned} of ${points} points${scoreHalved ? ", halved while an essential check is open" : ""}.`
-          : effectiveScore === 100
-            ? "100 of 100 · All applicable checks passed."
-            : `${blankReasonText}.`}
-      </p>
-    </div>
+    <ChecklistTabShell
+      score={effectiveScore}
+      blankReasonText={blankReasonText}
+      counts={{
+        missing: missingCount,
+        passed: passedCount,
+        exempt: exemptCount,
+      }}
+      hasChecks={checks.length > 0}
+      footer={footerText}
+    >
+      {checks.map((check) => {
+        const missing = check.state === "gap";
+        return (
+          <li key={check.check} className="grid min-w-0 gap-1 py-2">
+            <div className="flex flex-wrap items-baseline gap-x-2">
+              <strong className="font-medium text-foreground-strong">
+                {check.label}
+              </strong>
+              <span
+                className={
+                  missing ? "text-warning-ink" : "text-muted-foreground"
+                }
+              >
+                {missing ? "Missing" : "Passed"}
+              </span>
+              <span className="text-muted-foreground tabular-nums">
+                {check.weightLabel} · {check.weight}{" "}
+                {check.weight === 1 ? "point" : "points"}
+              </span>
+            </div>
+            {missing && check.description ? (
+              <p className="text-muted-foreground">{check.description}</p>
+            ) : null}
+          </li>
+        );
+      })}
+    </ChecklistTabShell>
   );
 }

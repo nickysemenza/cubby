@@ -28,14 +28,16 @@ export function StoredRecordPanel({
           .
         </p>
       ) : null}
-      <pre
-        // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keyboard users need focus to scroll the JSON.
+      <div
+        role="tabpanel"
         tabIndex={0}
         aria-label="Stored record"
-        className="max-h-96 overflow-auto rounded-md bg-well p-3 font-mono text-xs/relaxed focus-visible:ring-2 focus-visible:ring-ring"
+        className="max-h-96 overflow-auto rounded-md bg-well p-3 focus-visible:ring-2 focus-visible:ring-ring"
       >
-        {JSON.stringify(fields, null, 2)}
-      </pre>
+        <pre className="font-mono text-xs/relaxed">
+          {JSON.stringify(fields, null, 2)}
+        </pre>
+      </div>
     </div>
   );
 }

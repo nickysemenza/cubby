@@ -1,7 +1,7 @@
 import { dataCheckMessage } from "@cubby/schemas/data-quality";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
 import type { WorkLedgerPlaceGroup } from "@cubby/schemas/work-ledger";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -87,47 +87,39 @@ export const inventoryVerifiedWorkSource: WorkSource = {
       ["inventory_verified"],
     );
     if (scope.ledger && !scope.record) {
-      const grouped = selectWorkCandidates(db, inventoryVerifiedWorkSource, {
-        entity: "location",
-        id: sql`${location.shortcode}`,
-        name: sql`${location.name}`,
-        key: sql`'inventory-verified-by-place:' || ${location.shortcode}`,
-        reason: sql`count(*)::text || CASE WHEN count(*) = 1 THEN ' stock item to verify in person' ELSE ' stock items to verify in person' END`,
-        reasonKeys: ["inventory_verified"],
-        owners: sql`ARRAY[]::uuid[]`,
-        shared: true,
-      })
-        .from(inventoryEntry)
-        .innerJoin(
-          location,
-          and(eq(location.id, inventoryEntry.locationId), notDeleted(location)),
-        )
-        .leftJoin(readGap.publication, readGap.match)
-        .where(and(liveQualityRow(inventoryEntry), readGap.admission))
-        .groupBy(location.id, location.shortcode, location.name);
-      const missingInputs = selectWorkCandidates(
-        db,
-        inventoryVerifiedWorkSource,
-        {
+      const selectPlaceGroup = (reason: SQL | string, where: SQL | undefined) =>
+        selectWorkCandidates(db, inventoryVerifiedWorkSource, {
           entity: "location",
           id: sql`${location.shortcode}`,
           name: sql`${location.name}`,
           key: sql`'inventory-verified-by-place:' || ${location.shortcode}`,
-          reason: dataCheckMessage.inventory_verified,
+          reason,
           reasonKeys: ["inventory_verified"],
           owners: sql`ARRAY[]::uuid[]`,
           shared: true,
-        },
-      )
-        .from(inventoryEntry)
-        .innerJoin(
-          location,
-          and(eq(location.id, inventoryEntry.locationId), notDeleted(location)),
-        )
-        .leftJoin(readGap.publication, readGap.match)
-        .where(and(liveQualityRow(inventoryEntry), readGap.missingInputs))
-        .groupBy(location.id, location.shortcode, location.name);
-      return { query: grouped, missingInputs };
+        })
+          .from(inventoryEntry)
+          .innerJoin(
+            location,
+            and(
+              eq(location.id, inventoryEntry.locationId),
+              notDeleted(location),
+            ),
+          )
+          .leftJoin(readGap.publication, readGap.match)
+          .where(and(liveQualityRow(inventoryEntry), where))
+          .groupBy(location.id, location.shortcode, location.name);
+
+      return {
+        query: selectPlaceGroup(
+          sql`count(*)::text || CASE WHEN count(*) = 1 THEN ' stock item to verify in person' ELSE ' stock items to verify in person' END`,
+          readGap.admission,
+        ),
+        missingInputs: selectPlaceGroup(
+          dataCheckMessage.inventory_verified,
+          readGap.missingInputs,
+        ),
+      };
     }
     return selectWorkGapCandidates(db, inventoryVerifiedWorkSource, {
       table: inventoryEntry,
