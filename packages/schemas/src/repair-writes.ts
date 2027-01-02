@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { uniqueBy } from "./base-entity";
 import {
   browserPageRef,
   itemizationRef,
@@ -144,10 +145,7 @@ const linkProductsBase = z.strictObject({
     .min(1)
     .max(20)
     .refine(
-      (lines) =>
-        new Set(lines.map((line) => line.expenseShortcode)).size ===
-        lines.length,
-      "Give each item once.",
+      ...uniqueBy((line) => line.expenseShortcode, "Give each item once."),
     ),
 });
 const hasSingleLinkProductsSource = ({

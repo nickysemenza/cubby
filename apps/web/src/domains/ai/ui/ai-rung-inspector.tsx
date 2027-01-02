@@ -47,16 +47,16 @@ import { Stack } from "~/ui/surfaces/stack";
 import {
   BILLING_CHANNEL_LABELS,
   buildLivelineLatencyPoints,
-  buildRungRecentFilter,
   decisionBaseline,
-  extrapolateModelCost,
+  estimateDecisionCost,
+  estimateRunBenchmarkCost,
   formatCompactRate,
   formatCoveredCostCell,
   providerDisplayName,
   type LadderPivotLeafRow,
 } from "./ai-ladders-model";
 
-const PROVIDER_ICONS: Partial<Record<string, Icon>> = {
+export const PROVIDER_ICONS: Partial<Record<string, Icon>> = {
   openai: ProviderOpenaiIcon,
   anthropic: ProviderAnthropicIcon,
   "google-ai-studio": ProviderGoogleIcon,
@@ -76,7 +76,13 @@ function RateValue({ value }: { value: number | null }) {
   return <span title={`Exact: ${formatAiCost(value)} / 1M`}>{compact}</span>;
 }
 
-function statusPillForRung(leaf: LadderPivotLeafRow) {
+export function RungStatusPill({
+  leaf,
+  compact = false,
+}: {
+  leaf: LadderPivotLeafRow;
+  compact?: boolean;
+}) {
   const status = leaf.liveStatus;
   if (status.kind === "historical") {
     return (
@@ -86,6 +92,15 @@ function statusPillForRung(leaf: LadderPivotLeafRow) {
     );
   }
   if (status.kind === "postpaid") {
+    if (compact) {
+      return (
+        <span className="text-2xs whitespace-nowrap text-muted-foreground">
+          {status.billingChannel === "workers_ai_postpaid"
+            ? "Workers AI postpaid"
+            : "BYOK postpaid"}
+        </span>
+      );
+    }
     return (
       <EnumPill
         optionRole="status"
@@ -117,8 +132,10 @@ function statusPillForRung(leaf: LadderPivotLeafRow) {
           icon={<ErrorIcon weight="fill" />}
         >
           {status.until
-            ? `Refused until ${formatInstant(status.until, "monthDayTime")}`
-            : "Refused by provider"}
+            ? `${compact ? "Refused ·" : "Refused until"} ${formatInstant(status.until, "monthDayTime")}`
+            : compact
+              ? "Refused"
+              : "Refused by provider"}
         </EnumPill>
       );
     case "plan_limit":
@@ -135,7 +152,7 @@ function statusPillForRung(leaf: LadderPivotLeafRow) {
           }
         >
           {status.until
-            ? `Usage limit · resets ${formatInstant(status.until, "monthDayTime")}`
+            ? `${compact ? "Limit ·" : "Usage limit · resets"} ${formatInstant(status.until, "monthDayTime")}`
             : "Usage limit"}
         </EnumPill>
       );
@@ -156,10 +173,89 @@ function statusPillForRung(leaf: LadderPivotLeafRow) {
           color="var(--destructive)"
           icon={<ErrorIcon weight="fill" />}
         >
-          Needs reauthorization
+          {compact ? "Reconnect" : "Needs reauthorization"}
         </EnumPill>
       );
   }
+}
+
+export function RungRefusalAction({
+  leaf,
+  retrying,
+  onRetrySource,
+  compact = false,
+  stopPropagation = false,
+}: {
+  leaf: LadderPivotLeafRow;
+  retrying: boolean;
+  onRetrySource: (source: FundingRefusalSource) => void;
+  compact?: boolean;
+  stopPropagation?: boolean;
+}) {
+  const liveStatus = leaf.liveStatus;
+  if (liveStatus.kind !== "funded") return null;
+  if (
+    liveStatus.sourceId !== "plan" &&
+    liveStatus.blocker === "provider_refused"
+  ) {
+    return (
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        disabled={retrying}
+        onClick={(event) => {
+          if (stopPropagation) event.stopPropagation();
+          onRetrySource(liveStatus.sourceId as FundingRefusalSource);
+        }}
+      >
+        {compact ? "Retry" : "Retry now"}
+      </Button>
+    );
+  }
+  if (liveStatus.sourceId === "plan" && liveStatus.blocker === "plan_limit") {
+    return (
+      <Button
+        size="sm"
+        variant="outline"
+        nativeButton={false}
+        onClick={
+          stopPropagation ? (event) => event.stopPropagation() : undefined
+        }
+        render={
+          <a href={CHATGPT_USAGE_URL} target="_blank" rel="noreferrer">
+            {compact ? "Usage" : "Manage usage"}
+          </a>
+        }
+      />
+    );
+  }
+  if (
+    liveStatus.sourceId === "plan" &&
+    (liveStatus.blocker === "disconnected" ||
+      liveStatus.blocker === "needs_reauthorization")
+  ) {
+    return (
+      <Button
+        size="sm"
+        variant="outline"
+        nativeButton={false}
+        onClick={
+          stopPropagation ? (event) => event.stopPropagation() : undefined
+        }
+        render={
+          <Link to="/settings/connections" hash="chatgpt">
+            {liveStatus.blocker === "disconnected" ? "Connect" : "Reconnect"}
+          </Link>
+        }
+      />
+    );
+  }
+  return null;
+}
+
+function statusPillForRung(leaf: LadderPivotLeafRow) {
+  return <RungStatusPill leaf={leaf} />;
 }
 
 function RateCardSection({
@@ -217,40 +313,14 @@ function RateCardSection({
         ]}
       />
       {pricings.map((item) => {
-        const estDecisions =
-          decisions && (item.role === "decision" || item.role === "chat")
-            ? extrapolateModelCost(
-                item,
-                {
-                  inputTokens: decisions.avgInputTokens * 1000,
-                  outputTokens: decisions.avgOutputTokens * 1000,
-                  cacheReadTokens: decisions.avgCacheReadTokens * 1000,
-                  cacheWriteTokens: decisions.avgCacheWriteTokens * 1000,
-                },
-                decisions.avgPromptPerCall,
-              )
-            : null;
+        const estDecisions = estimateDecisionCost(item, decisions);
         const runEstimates =
           item.role === "chat"
             ? overview.benchmarks
-                .map((bench) => {
-                  const avgPromptPerCall =
-                    (bench.inputTokens +
-                      bench.cacheReadTokens +
-                      bench.cacheWriteTokens) /
-                    bench.calls;
-                  const cost = extrapolateModelCost(
-                    item,
-                    {
-                      inputTokens: bench.inputTokens / bench.runs,
-                      outputTokens: bench.outputTokens / bench.runs,
-                      cacheReadTokens: bench.cacheReadTokens / bench.runs,
-                      cacheWriteTokens: bench.cacheWriteTokens / bench.runs,
-                    },
-                    avgPromptPerCall,
-                  );
-                  return { bench, cost };
-                })
+                .map((bench) => ({
+                  bench,
+                  cost: estimateRunBenchmarkCost(item, bench),
+                }))
                 .filter((entry) => entry.cost !== null)
             : [];
 
@@ -351,7 +421,7 @@ export function AiRungInspector({
   onNext?: () => void;
 }) {
   const [live, setLive] = useState(false);
-  const recentFilter = useMemo(() => buildRungRecentFilter(leaf), [leaf]);
+  const recentFilter = useMemo(() => ({ rung: leaf.id }), [leaf.id]);
   const recentQuery = useQuery({
     ...ai.usageRecent.queryOptions({ limit: 50, filters: recentFilter }),
     refetchInterval: live ? 5_000 : false,
@@ -388,61 +458,13 @@ export function AiRungInspector({
   );
 
   const ProviderIcon = PROVIDER_ICONS[leaf.provider];
-  const liveStatus = leaf.liveStatus;
-  const refusalAction = (() => {
-    if (liveStatus.kind !== "funded") return null;
-    if (
-      liveStatus.sourceId !== "plan" &&
-      liveStatus.blocker === "provider_refused"
-    ) {
-      return (
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={retrying}
-          onClick={() =>
-            onRetrySource(liveStatus.sourceId as FundingRefusalSource)
-          }
-        >
-          Retry now
-        </Button>
-      );
-    }
-    if (liveStatus.sourceId === "plan" && liveStatus.blocker === "plan_limit") {
-      return (
-        <Button
-          size="sm"
-          variant="outline"
-          nativeButton={false}
-          render={
-            <a href={CHATGPT_USAGE_URL} target="_blank" rel="noreferrer">
-              Manage usage
-            </a>
-          }
-        />
-      );
-    }
-    if (
-      liveStatus.sourceId === "plan" &&
-      (liveStatus.blocker === "disconnected" ||
-        liveStatus.blocker === "needs_reauthorization")
-    ) {
-      return (
-        <Button
-          size="sm"
-          variant="outline"
-          nativeButton={false}
-          render={
-            <Link to="/settings/connections" hash="chatgpt">
-              {liveStatus.blocker === "disconnected" ? "Connect" : "Reconnect"}
-            </Link>
-          }
-        />
-      );
-    }
-    return null;
-  })();
+  const refusalAction = (
+    <RungRefusalAction
+      leaf={leaf}
+      retrying={retrying}
+      onRetrySource={onRetrySource}
+    />
+  );
 
   const eyebrow = [
     leaf.position

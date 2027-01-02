@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   AI_FUNDING_SOURCES,
   FUNDING_SOURCE_IDS,
+  creditSourceFor,
   type FundingSourceId,
 } from "./funding";
 import {
@@ -77,15 +78,6 @@ function chatRungProvider(sourceId: FundingSourceId): ChatGatewayProvider {
   return "provider" in source ? source.provider : "openai";
 }
 
-function creditSourceForProvider(
-  provider: string,
-): FundingSourceId | undefined {
-  return FUNDING_SOURCE_IDS.find((id) => {
-    const entry = AI_FUNDING_SOURCES[id];
-    return "provider" in entry && entry.provider === provider;
-  });
-}
-
 const INCLUDED_TEXT_SET = new Set<string>(INCLUDED_TEXT_DECISION_MODELS);
 const LAST_INCLUDED_TEXT_MODEL = INCLUDED_TEXT_DECISION_MODELS.at(-1);
 
@@ -146,7 +138,7 @@ export const AI_LADDERS: readonly AiLadderDefinition[] = [
         models: [model],
         billingChannel: isIncluded ? "credit" : "byok_postpaid",
         fundingSourceId: isIncluded
-          ? creditSourceForProvider(config.gatewayProvider)
+          ? creditSourceFor(config.gatewayProvider)
           : undefined,
         ...(model === LAST_INCLUDED_TEXT_MODEL
           ? { includedCap: true as const }

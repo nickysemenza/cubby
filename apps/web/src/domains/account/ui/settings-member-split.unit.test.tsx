@@ -526,13 +526,19 @@ describe("Settings side-by-side household toggle and cross-member editing", () =
   });
 
   it("does not show the member view toggle on browser-local Appearance settings", async () => {
+    let rosterResolved = false;
     const h = await setupHarness(async (operation) => {
-      if (operation === "ledgerParty.memberLogins")
+      if (operation === "ledgerParty.memberLogins") {
+        rosterResolved = true;
         return { ok: true, data: ROSTER };
+      }
       throw new Error(`Unexpected operation: ${operation}`);
     });
 
     render(<SettingsAppearancePage />, { wrapper: h.wrapper });
+    await vi.waitFor(() => {
+      expect(rosterResolved).toBe(true);
+    });
     expect(
       screen.queryByRole("button", { name: "Both members" }),
     ).not.toBeInTheDocument();

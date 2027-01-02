@@ -3,7 +3,6 @@ import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { work } from "~/integrations/tanstack-query/generated/domains/work.gen";
-import { formatInstant, formatRelative } from "~/lib/date-format";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
@@ -18,7 +17,7 @@ import {
   liveGrants,
   useBrowserCompanionOverview,
 } from "./browser-companion-data";
-import { BrowserInstallHint } from "./connected-browsers";
+import { BrowserInstallHint, useWhen } from "./connected-browsers";
 
 /** Order captures held for a person to check, from the Extraction review lane. */
 function useExtractionReview() {
@@ -61,6 +60,7 @@ export function BrowserCompanionStatus({
     </Link>
   );
   const data = overview.data;
+  const when = useWhen();
   const live = data ? liveGrants(data.grants, now ?? mountedAt) : [];
   const lastSeen = live
     .map((grant) => grant.lastSeenAt)
@@ -97,10 +97,7 @@ export function BrowserCompanionStatus({
             )}
             {lastSeen ? (
               <span className="text-xs text-muted-foreground">
-                Last synced{" "}
-                {now === undefined
-                  ? formatInstant(lastSeen, "monthDayTime")
-                  : formatRelative(lastSeen, now)}
+                Last synced {when(lastSeen)}
               </span>
             ) : null}
             {missingAccess ? (

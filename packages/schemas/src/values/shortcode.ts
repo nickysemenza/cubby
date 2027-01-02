@@ -193,7 +193,7 @@ export function parseShortcode(code: string): ParsedShortcode | null {
 
   const canonical = `${SHORTCODE_PREFIX[type]}${normalized.slice(dash + 1)}`;
   const parsed = SHORTCODE_SCHEMA[type].safeParse(canonical);
-  if (!parsed.success || parsed.data !== canonical) return null;
+  if (!parsed.success) return null;
   // The schema is selected by the discriminator used in the returned pair.
   return { type, shortcode: parsed.data } as ParsedShortcode;
 }

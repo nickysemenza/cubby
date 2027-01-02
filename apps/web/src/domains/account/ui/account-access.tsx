@@ -717,7 +717,7 @@ export function NewApiKeyAction({
 }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
-  const isOther = Boolean(target && !target.isSelf);
+  const otherTarget = target && !target.isSelf ? target : undefined;
   const createSelf = useMutation({
     mutationFn: () =>
       unwrapAuth(
@@ -733,9 +733,9 @@ export function NewApiKeyAction({
       onSuccess: () => onCreated(),
     }),
   );
-  const secret = isOther ? createOther.data?.key : createSelf.data?.key;
-  const isPending = isOther ? createOther.isPending : createSelf.isPending;
-  const error = isOther ? createOther.error : createSelf.error;
+  const secret = otherTarget ? createOther.data?.key : createSelf.data?.key;
+  const isPending = otherTarget ? createOther.isPending : createSelf.isPending;
+  const error = otherTarget ? createOther.error : createSelf.error;
   const formId = target
     ? `create-api-key-form-${target.shortcode}`
     : "create-api-key-form";
@@ -761,8 +761,8 @@ export function NewApiKeyAction({
         onOpenChange={close}
         trigger={trigger}
         title={
-          isOther && target
-            ? `Copy ${target.name}'s new key`
+          otherTarget
+            ? `Copy ${otherTarget.name}'s new key`
             : "Copy your new key"
         }
         description="This is the only time the full key is shown. Store it somewhere safe."
@@ -792,11 +792,11 @@ export function NewApiKeyAction({
       onOpenChange={close}
       trigger={trigger}
       title={
-        isOther && target ? `New API key for ${target.name}` : "New API key"
+        otherTarget ? `New API key for ${otherTarget.name}` : "New API key"
       }
       description={
-        isOther && target
-          ? `The key acts as ${target.name} and does not expire.`
+        otherTarget
+          ? `The key acts as ${otherTarget.name} and does not expire.`
           : "The key acts as you and does not expire."
       }
       error={error ? getErrorMessage(error) : undefined}
@@ -814,9 +814,9 @@ export function NewApiKeyAction({
           event.preventDefault();
           const trimmed = name.trim();
           if (!trimmed || isPending) return;
-          if (isOther && target) {
+          if (otherTarget) {
             createOther.mutate({
-              member: target.shortcode,
+              member: otherTarget.shortcode,
               name: trimmed,
             });
           } else {

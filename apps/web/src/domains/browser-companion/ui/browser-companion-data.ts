@@ -1,6 +1,6 @@
 import type { BrowserCompanionGrantSummary } from "@cubby/schemas/browser-companion";
 import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 
 import { browserCompanion } from "~/integrations/tanstack-query/generated/domains/browserCompanion.gen";
 
@@ -23,14 +23,6 @@ export function useBrowserCompanionOverview(member?: LedgerPartyShortcode) {
   return member ? memberOverview : selfOverview;
 }
 
-export function useRevokeBrowserGrant() {
-  return useMutation(browserCompanion.revokeGrant.mutationOptions());
-}
-
-export function useRevokeMemberBrowserGrant() {
-  return useMutation(browserCompanion.revokeMemberGrant.mutationOptions());
-}
-
 const ACTIVE_BROWSER_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 
 export const isRecentlyActiveGrant = (
@@ -47,15 +39,22 @@ export const liveGrants = (
   nowMs: number,
 ) => grants.filter((grant) => isRecentlyActiveGrant(grant, nowMs));
 
-/** Whether a synced live browser grant lacks broad HTTPS host permission. */
-export function grantMissingAllSitesAccess(
+/** Whether a grant includes broad HTTPS host permission across all sites. */
+export function hasAllSitesAccess(
   grant: BrowserCompanionGrantSummary,
 ): boolean {
-  if (grant.revokedAt !== null || grant.lastSeenAt === null) return false;
-  return !grant.grantedOrigins.some(
+  return grant.grantedOrigins.some(
     (origin) =>
       origin === "https://*/*" ||
       origin === "*://*/*" ||
       origin === "<all_urls>",
   );
+}
+
+/** Whether a synced live browser grant lacks broad HTTPS host permission. */
+export function grantMissingAllSitesAccess(
+  grant: BrowserCompanionGrantSummary,
+): boolean {
+  if (grant.revokedAt !== null || grant.lastSeenAt === null) return false;
+  return !hasAllSitesAccess(grant);
 }

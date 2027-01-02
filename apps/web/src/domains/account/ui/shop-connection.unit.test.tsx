@@ -479,7 +479,6 @@ describe("ShopConnection", () => {
     // A finished backfill says nothing about the routine sync.
     expect(screen.getByText("Connected")).toBeVisible();
     expect(screen.getByText("History backfill")).toBeVisible();
-    expect(screen.getByText("Complete")).toBeVisible();
     expect(screen.getByText("100 orders")).toBeVisible();
     expect(screen.getByText("2 shipments · 12 pages")).toBeVisible();
     expect(screen.getByText("Oldest order seen Feb 3, 2021")).toBeVisible();

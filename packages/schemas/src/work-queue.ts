@@ -11,6 +11,7 @@ import { entityRoster } from "./generated/entity-roster.gen";
 import { projectShortcode, runShortcode } from "./identifier-fields";
 import { anyShortcodeSchema } from "./identifier-fields";
 import { nonEmptyTuple } from "./identifiers";
+import { workOutcomeCheck } from "./work-priority";
 import { ledgerPartyRefOut } from "./ledger-party-fields";
 import { productResearchActionInput } from "./product-capture-research";
 import {
@@ -132,11 +133,13 @@ const workQueueGapSchema = z.object({
   message: z.string().min(1),
 });
 
+const anyEntityShortcode = anyShortcodeSchema(nonEmptyTuple(shortcodeEntities));
+
 const workQueueRowSchema = z
   .object({
     key: z.string().min(1),
     entity: z.enum(shortcodeEntities).nullable(),
-    id: anyShortcodeSchema(nonEmptyTuple(shortcodeEntities)).nullable(),
+    id: anyEntityShortcode.nullable(),
     name: z.string(),
     family: workFamily,
     executor: workExecutor,
@@ -349,7 +352,7 @@ const researchReason = z.object({
 
 const workResearchRow = z.object({
   entity: z.enum(shortcodeEntities),
-  id: anyShortcodeSchema(nonEmptyTuple(shortcodeEntities)),
+  id: anyEntityShortcode,
   name: z.string(),
   score: z.int().min(0).max(100).nullable(),
   status: z.enum(["open", "running", "waiting", "needs_member", "resolved"]),
@@ -470,24 +473,21 @@ export const workQueueOutSchema = z.object({
 
 /** One record's rows of the same projection, for its detail strip. */
 export const workQueueRecordInput = z.object({
-  id: anyShortcodeSchema(nonEmptyTuple([...shortcodeEntities])),
+  id: anyEntityShortcode,
 });
 
-const canonicalWorkKey = z
-  .string()
-  .regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/u);
 const cubbyRecordPath = z.string().regex(/^\/(?!\/)[^\s?#]+$/u);
 
 /** Scoped open Work check read for one record; no names, free-form text, unrelated ids or raw URLs. */
 export const workRecordChecksInput = z.strictObject({
-  id: anyShortcodeSchema(nonEmptyTuple([...shortcodeEntities])),
+  id: anyEntityShortcode,
 });
 
 export const workRecordChecksOutput = z.strictObject({
   entity: z.enum(shortcodeEntities),
-  id: anyShortcodeSchema(nonEmptyTuple([...shortcodeEntities])),
+  id: anyEntityShortcode,
   href: cubbyRecordPath.nullable(),
-  checks: z.array(canonicalWorkKey),
+  checks: z.array(workOutcomeCheck),
   counts: z.strictObject({
     checks: count,
     rows: count,
@@ -503,14 +503,14 @@ export const workRecordChecksOutput = z.strictObject({
     incompleteProjectCount: count,
     incompleteDiagnosticSources: z.array(
       z.strictObject({
-        key: canonicalWorkKey,
+        key: workOutcomeCheck,
         state: z.enum(["stale", "unavailable"]),
         pending: z.boolean(),
       }),
     ),
     incompleteSources: z.array(
       z.strictObject({
-        source: canonicalWorkKey,
+        source: workOutcomeCheck,
         count: count.nullable(),
       }),
     ),

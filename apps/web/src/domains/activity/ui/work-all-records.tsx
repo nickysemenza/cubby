@@ -827,6 +827,24 @@ function WorkRecordsSearchForm({
   );
 }
 
+function usdaFoodsListQuery(
+  query: string | undefined,
+  pageIndex: number,
+  linkedProductsOnly: boolean,
+) {
+  return usdaFood.list.queryOptions({
+    filters: {
+      nameFilter: query || undefined,
+      foodsOnly: true,
+      linkedProductsOnly,
+    },
+    sort: query
+      ? [{ orderBy: "relevance", direction: "asc" }]
+      : [{ orderBy: "fdc_id", direction: "asc" }],
+    pagination: { pageIndex, pageSize: WORK_ALL_RECORDS_PAGE_SIZE },
+  });
+}
+
 function UsdaCatalogPanel({
   query,
   pageIndex,
@@ -843,19 +861,7 @@ function UsdaCatalogPanel({
     setDraft(query ?? "");
   }, [query]);
 
-  const catalogQuery = useQuery(
-    usdaFood.list.queryOptions({
-      filters: {
-        nameFilter: query || undefined,
-        foodsOnly: true,
-        linkedProductsOnly: false,
-      },
-      sort: query
-        ? [{ orderBy: "relevance", direction: "asc" }]
-        : [{ orderBy: "fdc_id", direction: "asc" }],
-      pagination: { pageIndex, pageSize: WORK_ALL_RECORDS_PAGE_SIZE },
-    }),
-  );
+  const catalogQuery = useQuery(usdaFoodsListQuery(query, pageIndex, false));
 
   const items = (catalogQuery.data?.items ?? []).map(browseItemFromUsdaRow);
   const totalCount = catalogQuery.data?.meta.totalCount ?? 0;
@@ -1100,17 +1106,7 @@ function useWorkAllRecordsData({
   });
 
   const directUsdaQuery = useQuery({
-    ...usdaFood.list.queryOptions({
-      filters: {
-        nameFilter: query,
-        foodsOnly: true,
-        linkedProductsOnly: true,
-      },
-      sort: query
-        ? [{ orderBy: "relevance", direction: "asc" }]
-        : [{ orderBy: "fdc_id", direction: "asc" }],
-      pagination: { pageIndex, pageSize: WORK_ALL_RECORDS_PAGE_SIZE },
-    }),
+    ...usdaFoodsListQuery(query, pageIndex, true),
     enabled: mode === "direct-usda",
   });
 

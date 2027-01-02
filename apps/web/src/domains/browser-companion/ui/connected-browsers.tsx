@@ -1,8 +1,10 @@
 import type { BrowserCompanionGrantSummary } from "@cubby/schemas/browser-companion";
 import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
 import type { ChromeBridgeStatus } from "@cubby/schemas/values/browser-bridge";
+import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 
+import { browserCompanion } from "~/integrations/tanstack-query/generated/domains/browserCompanion.gen";
 import { copyText } from "~/lib/clipboard";
 import { formatInstant, formatRelative } from "~/lib/date-format";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
@@ -17,9 +19,8 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import {
   grantMissingAllSitesAccess,
+  hasAllSitesAccess,
   isRecentlyActiveGrant,
-  useRevokeBrowserGrant,
-  useRevokeMemberBrowserGrant,
 } from "./browser-companion-data";
 import { useChromeBridgeStatus } from "./chrome-bridge";
 
@@ -27,7 +28,7 @@ const DEFAULT_DEVICE_LABEL = "Chrome";
 const INSTALL_COMMAND =
   "curl -fsSL https://raw.githubusercontent.com/nickysemenza/cubby/main/apps/chrome/updater/install.sh | bash";
 
-function useWhen() {
+export function useWhen() {
   const now = useDisplayNow();
   return (iso: string) =>
     now === undefined
@@ -153,12 +154,7 @@ function GrantRow({
   const revoked = grant.revokedAt !== null;
   const missingAccess = grantMissingAllSitesAccess(grant);
   const sites = grant.grantedOrigins.length;
-  const allSites = grant.grantedOrigins.some(
-    (origin) =>
-      origin === "https://*/*" ||
-      origin === "*://*/*" ||
-      origin === "<all_urls>",
-  );
+  const allSites = hasAllSitesAccess(grant);
   return (
     <li
       aria-label={grant.deviceLabel}
@@ -239,8 +235,12 @@ export function ConnectedBrowserList({
   currentGrantId: string | null;
   member?: LedgerPartyShortcode;
 }) {
-  const revokeSelf = useRevokeBrowserGrant();
-  const revokeMember = useRevokeMemberBrowserGrant();
+  const revokeSelf = useMutation(
+    browserCompanion.revokeGrant.mutationOptions(),
+  );
+  const revokeMember = useMutation(
+    browserCompanion.revokeMemberGrant.mutationOptions(),
+  );
   const revokePending = member ? revokeMember.isPending : revokeSelf.isPending;
   const revokingGrantId = member
     ? revokeMember.variables?.grantId

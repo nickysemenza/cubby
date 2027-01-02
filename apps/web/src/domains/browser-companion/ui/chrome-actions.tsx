@@ -78,6 +78,18 @@ function reportChromeFailure(
   toast.error(res.error);
 }
 
+async function openRun(
+  navigate: ReturnType<typeof useNavigate>,
+  runId: string,
+  fallbackMessage: string,
+) {
+  try {
+    await navigate({ to: runHref(runId) });
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : fallbackMessage);
+  }
+}
+
 /**
  * Product research and enrichment start a Run and open its live view.
  */
@@ -115,15 +127,11 @@ function StartInvestigationButton({
             ? "Started public product research."
             : "Started Chrome product enrichment.",
       );
-      try {
-        await navigate({ to: runHref(data.runId) });
-      } catch (navError) {
-        toast.error(
-          navError instanceof Error
-            ? navError.message
-            : "Could not open the investigation run.",
-        );
-      }
+      await openRun(
+        navigate,
+        data.runId,
+        "Could not open the investigation run.",
+      );
     } catch (error) {
       toast.error(error instanceof Error ? error.message : errorMessage);
     } finally {
@@ -331,15 +339,11 @@ export function ReconciliationDialog({
           ? "Started reconciliation."
           : "Joined the existing reconciliation run.",
       );
-      try {
-        await navigate({ to: runHref(data.runId) });
-      } catch (error) {
-        toast.error(
-          error instanceof Error
-            ? error.message
-            : "Could not open the reconciliation run.",
-        );
-      }
+      await openRun(
+        navigate,
+        data.runId,
+        "Could not open the reconciliation run.",
+      );
     } finally {
       setStarting(false);
     }

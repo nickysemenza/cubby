@@ -23,6 +23,9 @@ import {
  * sees every one, and saving writes them one by one under the money lock. */
 export const SUGGESTED_REVIEW_LIMIT = 100;
 
+const hasDuplicates = (items: readonly string[]) =>
+  new Set(items).size !== items.length;
+
 export const spendingClassificationReviewInput = z
   .discriminatedUnion("action", [
     z
@@ -112,10 +115,7 @@ export const spendingClassificationReviewInput = z
           "Mapped requires a category; inherit and blocked require no category.",
       });
     }
-    if (
-      input.action === "products" &&
-      new Set(input.productIds).size !== input.productIds.length
-    ) {
+    if (input.action === "products" && hasDuplicates(input.productIds)) {
       ctx.addIssue({
         code: "custom",
         path: ["productIds"],
@@ -128,7 +128,7 @@ export const spendingClassificationReviewInput = z
         : input.action === "expenseAssignments"
           ? input.assignments.map((row) => row.expenseId)
           : [];
-    if (new Set(selected).size !== selected.length) {
+    if (hasDuplicates(selected)) {
       ctx.addIssue({
         code: "custom",
         path: [input.action === "expenses" ? "expenseIds" : "assignments"],
@@ -148,8 +148,7 @@ export const spendingClassificationReviewInput = z
     }
     if (
       input.action === "spendingCategoryMerge" &&
-      (new Set(input.mergeIds).size !== input.mergeIds.length ||
-        input.mergeIds.includes(input.keepId))
+      (hasDuplicates(input.mergeIds) || input.mergeIds.includes(input.keepId))
     ) {
       ctx.addIssue({
         code: "custom",

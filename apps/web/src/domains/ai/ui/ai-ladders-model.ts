@@ -4,7 +4,6 @@ import type {
   AiModelPricingItem,
   AiRunUsageBenchmarkRow,
   AiUsageEntry,
-  AiUsageRecentFilters,
   AiUsageSummaryRow,
 } from "@cubby/schemas/ai";
 import type {
@@ -254,35 +253,11 @@ export function modelCosts(
     const chargedKnown = rows.every(
       (row) => row.chargedComplete !== false && !row.chargedUnpricedCount,
     );
-    const estPer1kDecisions =
-      decisions && (rate.role === "decision" || rate.role === "chat")
-        ? extrapolateModelCost(
-            rate,
-            {
-              inputTokens: decisions.avgInputTokens * 1000,
-              outputTokens: decisions.avgOutputTokens * 1000,
-              cacheReadTokens: decisions.avgCacheReadTokens * 1000,
-              cacheWriteTokens: decisions.avgCacheWriteTokens * 1000,
-            },
-            decisions.avgPromptPerCall,
-          )
-        : null;
+    const estPer1kDecisions = estimateDecisionCost(rate, decisions);
     const estByRunPurpose: Partial<Record<RunPurpose, number | null>> = {};
     if (rate.role === "chat") {
       for (const bench of runBenchmarks) {
-        const avgPromptPerCall =
-          (bench.inputTokens + bench.cacheReadTokens + bench.cacheWriteTokens) /
-          bench.calls;
-        estByRunPurpose[bench.purpose] = extrapolateModelCost(
-          rate,
-          {
-            inputTokens: bench.inputTokens / bench.runs,
-            outputTokens: bench.outputTokens / bench.runs,
-            cacheReadTokens: bench.cacheReadTokens / bench.runs,
-            cacheWriteTokens: bench.cacheWriteTokens / bench.runs,
-          },
-          avgPromptPerCall,
-        );
+        estByRunPurpose[bench.purpose] = estimateRunBenchmarkCost(rate, bench);
       }
     }
     return {
@@ -515,6 +490,44 @@ function buildGroup(
  * Every recorded call lands in exactly one leaf rung (or `historical`), so
  * group subtotals always sum to the exact Grand Total.
  */
+export function estimateDecisionCost(
+  rate: AiModelPricingItem,
+  decisions: AiLadderOverview["decisions"],
+): number | null {
+  if (!decisions || (rate.role !== "decision" && rate.role !== "chat")) {
+    return null;
+  }
+  return extrapolateModelCost(
+    rate,
+    {
+      inputTokens: decisions.avgInputTokens * 1000,
+      outputTokens: decisions.avgOutputTokens * 1000,
+      cacheReadTokens: decisions.avgCacheReadTokens * 1000,
+      cacheWriteTokens: decisions.avgCacheWriteTokens * 1000,
+    },
+    decisions.avgPromptPerCall,
+  );
+}
+
+export function estimateRunBenchmarkCost(
+  rate: AiModelPricingItem,
+  bench: AiLadderOverview["benchmarks"][number],
+): number | null {
+  const avgPromptPerCall =
+    (bench.inputTokens + bench.cacheReadTokens + bench.cacheWriteTokens) /
+    bench.calls;
+  return extrapolateModelCost(
+    rate,
+    {
+      inputTokens: bench.inputTokens / bench.runs,
+      outputTokens: bench.outputTokens / bench.runs,
+      cacheReadTokens: bench.cacheReadTokens / bench.runs,
+      cacheWriteTokens: bench.cacheWriteTokens / bench.runs,
+    },
+    avgPromptPerCall,
+  );
+}
+
 export function buildLadderPivot(
   overview: AiLadderOverview,
   mode: PivotGroupMode,
@@ -686,22 +699,6 @@ export function buildLadderPivot(
         ),
       );
     }
-    if (historicalLeaves.length > 0) {
-      groups.push(
-        buildGroup(
-          "historical",
-          "Historical / Retired",
-          historicalLeaves,
-          rowsForChildren(historicalLeaves),
-          bucketIndex,
-          bucketCount,
-          {
-            description: "Retired or unmapped models with usage in this window",
-            isHistorical: true,
-          },
-        ),
-      );
-    }
   } else if (mode === "provider") {
     const providerOrder = [
       ...new Set(activeLeaves.map((leaf) => leaf.provider)),
@@ -718,22 +715,6 @@ export function buildLadderPivot(
           rowsForChildren(children),
           bucketIndex,
           bucketCount,
-        ),
-      );
-    }
-    if (historicalLeaves.length > 0) {
-      groups.push(
-        buildGroup(
-          "historical",
-          "Historical / Retired",
-          historicalLeaves,
-          rowsForChildren(historicalLeaves),
-          bucketIndex,
-          bucketCount,
-          {
-            description: "Retired or unmapped models with usage in this window",
-            isHistorical: true,
-          },
         ),
       );
     }
@@ -760,22 +741,23 @@ export function buildLadderPivot(
         ),
       );
     }
-    if (historicalLeaves.length > 0) {
-      groups.push(
-        buildGroup(
-          "historical",
-          "Historical / Retired",
-          historicalLeaves,
-          rowsForChildren(historicalLeaves),
-          bucketIndex,
-          bucketCount,
-          {
-            description: "Retired or unmapped models with usage in this window",
-            isHistorical: true,
-          },
-        ),
-      );
-    }
+  }
+
+  if (historicalLeaves.length > 0) {
+    groups.push(
+      buildGroup(
+        "historical",
+        "Historical / Retired",
+        historicalLeaves,
+        rowsForChildren(historicalLeaves),
+        bucketIndex,
+        bucketCount,
+        {
+          description: "Retired or unmapped models with usage in this window",
+          isHistorical: true,
+        },
+      ),
+    );
   }
 
   const grandTotals = sumUsageTotals(groups.map((group) => group.totals));
@@ -834,13 +816,6 @@ export function formatCoveredCostCell(
     title,
     fullyUnpriced: false,
   };
-}
-
-/** Server-side filter for `ai.usageRecent` narrowed to one selected ladder rung before SQL LIMIT. */
-export function buildRungRecentFilter(
-  leaf: LadderPivotLeafRow,
-): AiUsageRecentFilters {
-  return { rung: leaf.id };
 }
 
 /**
