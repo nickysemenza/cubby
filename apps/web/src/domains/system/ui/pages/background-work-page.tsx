@@ -1,6 +1,7 @@
 import { getRouteApi, Link } from "@tanstack/react-router";
 
 import { BackgroundWorkPage } from "~/domains/activity/ui/background-work-page";
+import { OrderExportImport } from "~/domains/activity/ui/order-export-import";
 import { MailCoveragePage } from "~/domains/email/ui/mail-coverage";
 import {
   MemberViewToggle,
@@ -152,7 +153,10 @@ export function BackgroundWorkRoutePage() {
             }
           />
         ) : activeView === "reconciliation" ? (
-          <ReconciliationDetailView />
+          <>
+            <ReconciliationDetailView />
+            <OrderExportImport />
+          </>
         ) : activeView === "providers" ? (
           <ProvidersDetailView
             provider={search.provider ?? "shop"}
