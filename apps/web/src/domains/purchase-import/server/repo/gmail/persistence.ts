@@ -1513,6 +1513,44 @@ async function discardOwnedMailContentUpload(
   }
 }
 
+export type StagedOrderMailContentUpload = {
+  key: string;
+  hasRetainedText: boolean;
+  hasRetainedBody: boolean;
+  headers: Record<string, string> | null;
+};
+
+/** Reserve, upload under a locked transaction, and compute retention metadata for OrderMail content. */
+export async function stageOrderMailContentUpload(
+  db: Database,
+  input: {
+    orderMailId: string;
+    content: Parameters<typeof putOrderMailContent>[2];
+    storage: OrderMailContentStorage;
+    existingHeaders?: Record<string, string> | null;
+  },
+): Promise<StagedOrderMailContentUpload> {
+  const attemptId = crypto.randomUUID();
+  const key = orderMailContentKey(input.orderMailId, attemptId);
+  await reserveMailContentUpload(db, { key, attemptId });
+  try {
+    await withTransaction(db, async (tx) => {
+      await lockMailContentUpload(tx, key);
+      await putOrderMailContent(input.storage, key, input.content);
+    });
+    return {
+      key,
+      hasRetainedText: hasRetainedMailText(input.content),
+      hasRetainedBody: hasRetainedMailBody(input.content),
+      headers:
+        input.existingHeaders ?? compactOrderMailHeaders(input.content.headers),
+    };
+  } catch (error) {
+    await discardOwnedMailContentUpload(db, key, input.storage);
+    throw error;
+  }
+}
+
 export async function prepareOrderMailContent(
   db: Database,
   input: {
@@ -1553,27 +1591,17 @@ export async function prepareOrderMailContent(
     labelIds: [...input.mail.labelIds],
   });
   const orderMailId = crypto.randomUUID();
-  const attemptId = crypto.randomUUID();
-  const key = orderMailContentKey(orderMailId, attemptId);
-  await reserveMailContentUpload(db, { key, attemptId });
-  try {
-    await withTransaction(db, async (tx) => {
-      await lockMailContentUpload(tx, key);
-      await putOrderMailContent(storage, key, parsedContent);
-    });
-    return {
-      kind: "uploaded",
-      orderMailId,
-      key,
-      rawChecksum,
-      hasRetainedText: hasRetainedMailText(parsedContent),
-      hasRetainedBody: hasRetainedMailBody(parsedContent),
-      headers: compactOrderMailHeaders(parsedContent.headers),
-    };
-  } catch (error) {
-    await discardOwnedMailContentUpload(db, key, storage);
-    throw error;
-  }
+  const staged = await stageOrderMailContentUpload(db, {
+    orderMailId,
+    content: parsedContent,
+    storage,
+  });
+  return {
+    kind: "uploaded",
+    orderMailId,
+    rawChecksum,
+    ...staged,
+  };
 }
 
 /** Email serializes shell acquisition; retries update its content pointer in place. */

@@ -2124,11 +2124,11 @@ it.each([
     result: { status: "ready" },
   },
   {
-    label: "acquired receipt with an earlier import checkpoint",
+    label: "acquired receipt with importOrder",
     importOrder: true,
-    wakeStatus: "import_pending",
-    delay: 10_000,
-    nextRecheck: 0,
+    wakeStatus: "classification_pending",
+    delay: 20_000,
+    nextRecheck: 1,
     result: {
       status: "import_verified",
       purchaseId: "PUR-2222",

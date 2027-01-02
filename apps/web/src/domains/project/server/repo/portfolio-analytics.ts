@@ -64,6 +64,7 @@ import {
   completionScopeIds,
   completionYearScoped,
 } from "./dashboard-shared";
+import { findScopeRootIds } from "./dashboard-summary";
 import { EMPTY_PROJECT_SUBTREE_ROLLUP } from "./helpers";
 import {
   collectDescendantIds,
@@ -123,25 +124,11 @@ export async function projectPortfolioAnalytics(
   // projects whose parent is not itself in scope — lets a caller total them
   // without re-deriving the hierarchy. The per-project rows stay subtree values,
   // which is what a per-project chart should plot.
-  const parentById = new Map(
-    subtreeLoad.allRows.map((row) => [row.id, row.parentProjectId]),
-  );
-  const inScope = new Set(ids);
+  const scopeRoots = findScopeRootIds(ids, subtreeLoad.allRows);
 
   const costVsEstimate = ids.map((id) => {
     const subtree = subtreeRollups.get(id) ?? EMPTY_PROJECT_SUBTREE_ROLLUP;
-    const seen = new Set<ProjectId>([id]);
-    let parent = parentById.get(id);
-    let isScopeRoot = true;
-    while (parent) {
-      if (inScope.has(parent)) {
-        isScopeRoot = false;
-        break;
-      }
-      if (seen.has(parent)) break;
-      seen.add(parent);
-      parent = parentById.get(parent);
-    }
+    const isScopeRoot = scopeRoots.has(id);
     const coverage = projectEstimateCoverage(subtreeLoad, id);
     const memberIds = [
       id,

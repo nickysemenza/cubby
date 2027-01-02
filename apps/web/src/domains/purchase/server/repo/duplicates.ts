@@ -162,47 +162,89 @@ function isBankOnlyPurchaseSql(alias: string): SQL {
   )`;
 }
 
+/** Linked or accepted Email <-> Purchase evidence from EmailPurchaseLink and SourceOrderObservation. */
+function purchaseEmailLinksSql(
+  filter:
+    | { by: "purchase"; predicate: (alias: string) => SQL }
+    | { by: "email"; emailIdExpr: SQL },
+): SQL {
+  if (filter.by === "email") {
+    return sql`
+      SELECT epl."purchaseId" FROM "EmailPurchaseLink" epl
+      WHERE epl."emailId" = ${filter.emailIdExpr}
+        AND epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
+      UNION
+      SELECT obs."purchaseId" FROM "SourceOrderObservation" obs
+      WHERE obs."emailId" = ${filter.emailIdExpr} AND obs."purchaseId" IS NOT NULL
+    `;
+  }
+  return sql`
+    SELECT epl."purchaseId", epl."emailId"
+    FROM "EmailPurchaseLink" epl
+    WHERE ${filter.predicate("epl")}
+      AND epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
+    UNION
+    SELECT obs."purchaseId", obs."emailId"
+    FROM "SourceOrderObservation" obs
+    WHERE ${filter.predicate("obs")}
+      AND obs."emailId" IS NOT NULL
+  `;
+}
+
+function bankOnlyPositiveChargeTotalSql(alias: string): SQL {
+  const t = sql.identifier(alias);
+  return sql`(
+    SELECT sum(fa."amountMinor")
+    FROM "FinancialTransactionAllocation" fa
+    JOIN "FinancialTransaction" ft
+      ON ft.id = fa."transactionId"
+      AND ${notDeleted("ft")}
+      AND ft.status <> ${financialTransactionStatus.enum.void}
+    WHERE fa."purchaseId" = ${t}.id
+      AND ${notDeleted("fa")}
+      AND fa."amountMinor" > 0
+  )`;
+}
+
+function nonBankPurchaseTotalSql(alias: string): SQL {
+  const t = sql.identifier(alias);
+  return sql`COALESCE(
+    ${t}."statedTotalMinor",
+    (SELECT sum(ex."costMinor") FROM "Expense" ex
+     WHERE ex."purchaseId" = ${t}.id AND ${notDeleted("ex")}
+       AND NOT ex.future AND ex."economicRole" = ${expenseEconomicRoleSchema.enum.vendor}
+       AND ex."costMinor" IS NOT NULL)
+  )`;
+}
+
+function bankOnlyFirstRefundDateSubquerySql(alias: string): SQL {
+  const t = sql.identifier(alias);
+  return sql`(
+    SELECT min(coalesce(ft."transactionDate", ft."postedDate"))
+    FROM "FinancialTransactionAllocation" fa
+    JOIN "FinancialTransaction" ft
+      ON ft.id = fa."transactionId"
+      AND ${notDeleted("ft")}
+      AND ft.status <> ${financialTransactionStatus.enum.void}
+      AND ft.kind = ${financialTransactionKind.enum.refund}
+    WHERE fa."purchaseId" = ${t}.id
+      AND ${notDeleted("fa")}
+      AND fa."amountMinor" < 0
+  )`;
+}
+
 /** SQL twin of `effectivePurchaseTotalMinor`, consistent with `isBankOnly` order evidence. */
 export function effectivePurchaseTotalSql(alias: string): SQL {
-  const t = sql.identifier(alias);
   return sql`CASE
-    WHEN ${isBankOnlyPurchaseSql(alias)} THEN (
-      SELECT sum(fa."amountMinor")
-      FROM "FinancialTransactionAllocation" fa
-      JOIN "FinancialTransaction" ft
-        ON ft.id = fa."transactionId"
-        AND ${notDeleted("ft")}
-        AND ft.status <> ${financialTransactionStatus.enum.void}
-      WHERE fa."purchaseId" = ${t}.id
-        AND ${notDeleted("fa")}
-        AND fa."amountMinor" > 0
-    )
-    ELSE COALESCE(
-      ${t}."statedTotalMinor",
-      (SELECT sum(ex."costMinor") FROM "Expense" ex
-       WHERE ex."purchaseId" = ${t}.id AND ${notDeleted("ex")}
-         AND NOT ex.future AND ex."economicRole" = ${expenseEconomicRoleSchema.enum.vendor}
-         AND ex."costMinor" IS NOT NULL)
-    )
+    WHEN ${isBankOnlyPurchaseSql(alias)} THEN ${bankOnlyPositiveChargeTotalSql(alias)}
+    ELSE ${nonBankPurchaseTotalSql(alias)}
   END`;
 }
 
 /** Earliest refund date (`transactionDate ?? postedDate`) for a bank-only Purchase, or NULL. */
 export function firstBankRefundDateSql(alias: string): SQL {
-  const t = sql.identifier(alias);
   return sql`CASE
-    WHEN ${isBankOnlyPurchaseSql(alias)} THEN (
-      SELECT min(coalesce(ft."transactionDate", ft."postedDate"))
-      FROM "FinancialTransactionAllocation" fa
-      JOIN "FinancialTransaction" ft
-        ON ft.id = fa."transactionId"
-        AND ${notDeleted("ft")}
-        AND ft.status <> ${financialTransactionStatus.enum.void}
-        AND ft.kind = ${financialTransactionKind.enum.refund}
-      WHERE fa."purchaseId" = ${t}.id
-        AND ${notDeleted("fa")}
-        AND fa."amountMinor" < 0
-    )
+    WHEN ${isBankOnlyPurchaseSql(alias)} THEN ${bankOnlyFirstRefundDateSubquerySql(alias)}
     ELSE NULL::date
   END`;
 }
@@ -260,15 +302,11 @@ export function buildPurchaseCandidatePairsSql(
     anchor_mail_links AS MATERIALIZED (
       SELECT DISTINCT src."purchaseId", src."emailId"
       FROM (
-        SELECT epl."purchaseId", epl."emailId"
-        FROM "EmailPurchaseLink" epl
-        WHERE epl."purchaseId" IN (SELECT id FROM anchors)
-          AND epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
-        UNION
-        SELECT obs."purchaseId", obs."emailId"
-        FROM "SourceOrderObservation" obs
-        WHERE obs."purchaseId" IN (SELECT id FROM anchors)
-          AND obs."emailId" IS NOT NULL
+        ${purchaseEmailLinksSql({
+          by: "purchase",
+          predicate: (alias) =>
+            sql`${sql.identifier(alias)}."purchaseId" IN (SELECT id FROM anchors)`,
+        })}
       ) src
       JOIN "Email" e ON e.id = src."emailId" AND ${notDeleted("e")}
     ),
@@ -322,12 +360,7 @@ export function buildPurchaseCandidatePairsSql(
         AND jsonb_typeof(e."orderKeys") = 'array'
         AND ${emailHasNormalizedOrderKeySql("e", sql`a.norm_order_id`)}
       JOIN LATERAL (
-        SELECT epl."purchaseId" FROM "EmailPurchaseLink" epl
-        WHERE epl."emailId" = e.id
-          AND epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
-        UNION
-        SELECT obs."purchaseId" FROM "SourceOrderObservation" obs
-        WHERE obs."emailId" = e.id AND obs."purchaseId" IS NOT NULL
+        ${purchaseEmailLinksSql({ by: "email", emailIdExpr: sql`e.id` })}
       ) lnk ON true
       JOIN "Purchase" b ON b.id = lnk."purchaseId" AND ${activeGuard("b")}
       WHERE a.norm_order_id <> ''
@@ -350,12 +383,7 @@ export function buildPurchaseCandidatePairsSql(
         AND jsonb_typeof(e."orderKeys") = 'array'
         AND ${emailHasNormalizedOrderKeySql("e", sql`amk.order_key`)}
       JOIN LATERAL (
-        SELECT epl."purchaseId" FROM "EmailPurchaseLink" epl
-        WHERE epl."emailId" = e.id
-          AND epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
-        UNION
-        SELECT obs."purchaseId" FROM "SourceOrderObservation" obs
-        WHERE obs."emailId" = e.id AND obs."purchaseId" IS NOT NULL
+        ${purchaseEmailLinksSql({ by: "email", emailIdExpr: sql`e.id` })}
       ) lnk ON true
       JOIN "Purchase" b ON b.id = lnk."purchaseId" AND ${activeGuard("b")}
       WHERE ${pairOrder(sql`amk."purchaseId"`, sql`b.id`)}
@@ -391,12 +419,7 @@ export function buildPurchaseCandidatePairsSql(
         ON ${shipmentTrackingComparisonKeySql(sql`etr."normalizedNumber"`)} = at.tracking_num
       JOIN "Email" e ON e.id = etr."emailId" AND ${notDeleted("e")}
       JOIN LATERAL (
-        SELECT epl."purchaseId" FROM "EmailPurchaseLink" epl
-        WHERE epl."emailId" = e.id
-          AND epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
-        UNION
-        SELECT obs."purchaseId" FROM "SourceOrderObservation" obs
-        WHERE obs."emailId" = e.id AND obs."purchaseId" IS NOT NULL
+        ${purchaseEmailLinksSql({ by: "email", emailIdExpr: sql`e.id` })}
       ) lnk ON true
       JOIN "Purchase" b ON b.id = lnk."purchaseId" AND ${activeGuard("b")}
       WHERE ${pairOrder(sql`at."purchaseId"`, sql`b.id`)}
@@ -488,16 +511,6 @@ export function buildPurchaseSplitChargeGroupsSql(
 ): SQL {
   const activeGuard = (alias: string) =>
     sql`${notDeleted(alias)} AND ${sql.identifier(alias)}."lifecycleDisposition" <> ${purchaseLifecycleDisposition.enum.cancelled}`;
-  const orderTotal = (alias: string) => {
-    const t = sql.identifier(alias);
-    return sql`COALESCE(
-      ${t}."statedTotalMinor",
-      (SELECT sum(ex."costMinor") FROM "Expense" ex
-       WHERE ex."purchaseId" = ${t}.id AND ${notDeleted("ex")}
-         AND NOT ex.future AND ex."economicRole" = ${expenseEconomicRoleSchema.enum.vendor}
-         AND ex."costMinor" IS NOT NULL)
-    )`;
-  };
 
   const targetAnchorPredicate = includeDonorAnchors
     ? sql`(
@@ -520,7 +533,7 @@ export function buildPurchaseSplitChargeGroupsSql(
         p.id,
         p."vendorId",
         p.date,
-        ${orderTotal("p")} AS target_total,
+        ${nonBankPurchaseTotalSql("p")} AS target_total,
         COALESCE(
           (SELECT sum(ppe."amountMinor") FROM "PurchasePaymentEvidence" ppe
            WHERE ppe."purchaseId" = p.id
@@ -547,25 +560,8 @@ export function buildPurchaseSplitChargeGroupsSql(
         o.target_total,
         o.stored_value_minor,
         d.id AS donor_id,
-        (SELECT sum(fa."amountMinor")
-         FROM "FinancialTransactionAllocation" fa
-         JOIN "FinancialTransaction" ft
-           ON ft.id = fa."transactionId"
-           AND ${notDeleted("ft")}
-           AND ft.status <> ${financialTransactionStatus.enum.void}
-         WHERE fa."purchaseId" = d.id
-           AND ${notDeleted("fa")}
-           AND fa."amountMinor" > 0) AS donor_total,
-        (SELECT min(coalesce(ft."transactionDate", ft."postedDate"))
-         FROM "FinancialTransactionAllocation" fa
-         JOIN "FinancialTransaction" ft
-           ON ft.id = fa."transactionId"
-           AND ${notDeleted("ft")}
-           AND ft.status <> ${financialTransactionStatus.enum.void}
-           AND ft.kind = ${financialTransactionKind.enum.refund}
-         WHERE fa."purchaseId" = d.id
-           AND ${notDeleted("fa")}
-           AND fa."amountMinor" < 0) AS donor_first_refund_date
+        ${bankOnlyPositiveChargeTotalSql("d")} AS donor_total,
+        ${bankOnlyFirstRefundDateSubquerySql("d")} AS donor_first_refund_date
       FROM eligible_targets o
       JOIN "Purchase" d
         ON ${activeGuard("d")}
@@ -573,13 +569,7 @@ export function buildPurchaseSplitChargeGroupsSql(
         AND d.id <> o.id
         AND d."orderId" IS NULL
         AND d.date BETWEEN o.date - ${PURCHASE_SPLIT_CHARGE_BEFORE_DAYS}::int AND o.date + ${PURCHASE_SPLIT_CHARGE_AFTER_DAYS}::int
-        AND ${hasLiveAllocationSql("d")}
-        AND NOT EXISTS (
-          SELECT 1 FROM "Expense" ex
-          WHERE ex."purchaseId" = d.id AND ${notDeleted("ex")}
-            AND ex."lineBasis" = ${expenseLineBasisSchema.enum.item_line}
-        )
-        AND NOT ${hasPurchaseOrderEvidenceSql("d")}
+        AND ${isBankOnlyPurchaseSql("d")}
     )
     SELECT DISTINCT
       d1.target_id::text AS target_id,
@@ -798,18 +788,14 @@ async function hydratePurchaseRecords(
       tracking_numbers: string[] | null;
     }>(sql`
       WITH linked AS (
-        SELECT epl."purchaseId" AS purchase_id, epl."emailId" AS email_id
-        FROM "EmailPurchaseLink" epl
-        WHERE epl."purchaseId" = ANY(${uuidArrayParam(purchaseIds)})
-          AND epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
-        UNION
-        SELECT obs."purchaseId" AS purchase_id, obs."emailId" AS email_id
-        FROM "SourceOrderObservation" obs
-        WHERE obs."purchaseId" = ANY(${uuidArrayParam(purchaseIds)})
-          AND obs."emailId" IS NOT NULL
+        ${purchaseEmailLinksSql({
+          by: "purchase",
+          predicate: (alias) =>
+            sql`${sql.identifier(alias)}."purchaseId" = ANY(${uuidArrayParam(purchaseIds)})`,
+        })}
       )
       SELECT
-        l.purchase_id::text AS purchase_id,
+        l."purchaseId"::text AS purchase_id,
         e."ledgerPartyId"::text AS ledger_party_id,
         CASE WHEN jsonb_typeof(e."orderKeys") = 'array'
           THEN ARRAY(SELECT jsonb_array_elements_text(e."orderKeys"))
@@ -821,7 +807,7 @@ async function hydratePurchaseRecords(
           WHERE etr."emailId" = e.id
         ) AS tracking_numbers
       FROM linked l
-      JOIN "Email" e ON e.id = l.email_id AND ${notDeleted("e")}
+      JOIN "Email" e ON e.id = l."emailId" AND ${notDeleted("e")}
     `),
     q
       .select({
@@ -1341,12 +1327,7 @@ export async function countLikelyCrossStorePurchasePairs(
         AND jsonb_typeof(e."orderKeys") = 'array'
         AND ${emailHasNormalizedOrderKeySql("e", sql`a.norm_order_id`)}
       JOIN LATERAL (
-        SELECT epl."purchaseId" FROM "EmailPurchaseLink" epl
-        WHERE epl."emailId" = e.id
-          AND epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
-        UNION
-        SELECT obs."purchaseId" FROM "SourceOrderObservation" obs
-        WHERE obs."emailId" = e.id AND obs."purchaseId" IS NOT NULL
+        ${purchaseEmailLinksSql({ by: "email", emailIdExpr: sql`e.id` })}
       ) lnk ON true
       JOIN scoped b ON b.id = lnk."purchaseId"
         AND b."vendorId" <> a."vendorId"

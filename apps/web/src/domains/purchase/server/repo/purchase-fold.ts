@@ -477,24 +477,6 @@ export const foldChargeInto = async (
   actor: ActorContext,
   options: PurchaseFoldOptions = {},
 ): Promise<void> => {
-  const live = await tx
-    .select({ id: purchase.id })
-    .from(purchase)
-    .where(
-      and(inArray(purchase.id, [deadId, survivorId]), notDeleted(purchase)),
-    );
-  if (live.length !== 2)
-    throw new Error("Purchase fold requires two live records");
-  await foldChargeContents(tx, deadId, survivorId, actor, options);
-};
-
-const foldChargeContents = async (
-  tx: DrizzleTransaction,
-  deadId: PurchaseId,
-  survivorId: PurchaseId,
-  actor: ActorContext,
-  options: PurchaseFoldOptions = {},
-): Promise<void> => {
   await acquireMoneyLock(tx);
   // Implicit folds from Expense corrections must read notes after concurrent edits commit.
   await lockAndValidateForDelete(

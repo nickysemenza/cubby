@@ -5,23 +5,20 @@ import { emailMemberClassificationSql } from "~/domains/email/server/repo/email-
 import { writeEmailStateWhere } from "~/domains/email/server/repo/email-state-mutations";
 import { clearMissingOriginalResearchForEmail } from "~/domains/email/server/repo/missing-original-disposition";
 import {
-  discardMailContentUpload,
   finalizeMailContentUpload,
   lockMailContentUpload,
-  reserveMailContentUpload,
 } from "~/domains/mail/server/repo/mail-attachment-uploads";
 import {
-  compactOrderMailHeaders,
-  hasRetainedMailBody,
-  hasRetainedMailText,
-  orderMailContentKey,
   productionOrderMailContentStorage,
-  putOrderMailContent,
   type OrderMailContentStorage,
 } from "~/domains/mail/server/repo/order-mail-content-storage";
 import { resolveOrderMailContent } from "~/domains/mail/server/repo/retained-mail";
 import { retainedEmailImportContentCondition } from "~/domains/purchase-import/server/repo/email-content";
-import { deleteRetiredContentKey } from "~/domains/purchase-import/server/repo/gmail/persistence";
+import {
+  deleteRetiredContentKey,
+  stageOrderMailContentUpload,
+  type StagedOrderMailContentUpload,
+} from "~/domains/purchase-import/server/repo/gmail/persistence";
 import type { Database } from "~/server/db";
 import {
   databaseForTransaction,
@@ -64,13 +61,6 @@ export async function hasRetainedOrderMailContent(
   return original !== undefined;
 }
 
-type StagedRestoredOrderMailBody = {
-  key: string;
-  hasRetainedText: boolean;
-  hasRetainedBody: boolean;
-  headers: Record<string, string> | null;
-};
-
 /** Stage restored body bytes in R2 before entering the publication transaction. */
 export async function prepareRestoredOrderMailBody(
   db: Database,
@@ -81,7 +71,7 @@ export async function prepareRestoredOrderMailBody(
     bodyHtml: string | null;
     storage?: OrderMailContentStorage;
   },
-): Promise<StagedRestoredOrderMailBody | null> {
+): Promise<StagedOrderMailContentUpload | null> {
   if (isTransaction(getDb(db))) {
     throw new Error("Restored body preparation requires a root database");
   }
@@ -107,24 +97,12 @@ export async function prepareRestoredOrderMailBody(
     bodyText: input.bodyText,
     bodyHtml: input.bodyHtml,
   };
-  const attemptId = crypto.randomUUID();
-  const key = orderMailContentKey(input.orderMailId, attemptId);
-  await reserveMailContentUpload(db, { key, attemptId });
-  try {
-    await withTransaction(db, async (tx) => {
-      await lockMailContentUpload(tx, key);
-      await putOrderMailContent(storage, key, merged);
-    });
-    return {
-      key,
-      hasRetainedText: hasRetainedMailText(merged),
-      hasRetainedBody: hasRetainedMailBody(merged),
-      headers: existing.headers ?? compactOrderMailHeaders(merged.headers),
-    };
-  } catch (error) {
-    await discardMailContentUpload(db, key, storage).catch(() => undefined);
-    throw error;
-  }
+  return stageOrderMailContentUpload(db, {
+    orderMailId: input.orderMailId,
+    content: merged,
+    storage,
+    existingHeaders: existing.headers,
+  });
 }
 
 /** Fill absent body bytes for the locked, unchanged original and keep its identity. */
@@ -134,7 +112,7 @@ export async function restoreMissingOrderMailBody(
     emailId: EmailId;
     orderMailId: string;
     checksum: string;
-    staged: StagedRestoredOrderMailBody;
+    staged: StagedOrderMailContentUpload;
     storage?: OrderMailContentStorage;
   },
 ) {

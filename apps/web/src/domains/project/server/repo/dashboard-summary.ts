@@ -360,21 +360,8 @@ export async function projectDashboardSummary(
   // worth keeping.
   // `allRows` already carries every live project's parentProjectId — the single
   // query the subtree load makes — so this costs no extra round trip.
-  const parentById = new Map(
-    allRows.map((row) => [row.id, row.parentProjectId]),
-  );
-  const inScope = new Set(ids);
-  const scopeRoots = ids.filter((id) => {
-    const seen = new Set<ProjectId>([id]);
-    let parent = parentById.get(id);
-    while (parent != null) {
-      if (inScope.has(parent)) return false;
-      if (seen.has(parent)) return true;
-      seen.add(parent);
-      parent = parentById.get(parent);
-    }
-    return true;
-  });
+  const scopeRootSet = findScopeRootIds(ids, allRows);
+  const scopeRoots = ids.filter((id) => scopeRootSet.has(id));
   const totalMoney = (value: (id: ProjectId) => number) =>
     dollars(sumBy(scopeRoots, (id) => cents(value(id))));
   const actualSpend = totalMoney((id) => subtreeOf(id).actualSpent);
@@ -487,4 +474,35 @@ export async function projectDashboardSummary(
     },
     completedCount,
   };
+}
+
+/**
+ * Projects in `ids` whose ancestor chain contains no other project in `ids`.
+ * Cycle-guarded so corrupt parent loops never spin.
+ */
+export function findScopeRootIds(
+  ids: readonly ProjectId[],
+  allRows: ReadonlyArray<{ id: ProjectId; parentProjectId: ProjectId | null }>,
+): Set<ProjectId> {
+  const parentById = new Map(
+    allRows.map((row) => [row.id, row.parentProjectId]),
+  );
+  const inScope = new Set(ids);
+  const roots = new Set<ProjectId>();
+  for (const id of ids) {
+    const seen = new Set<ProjectId>([id]);
+    let parent = parentById.get(id);
+    let isRoot = true;
+    while (parent != null) {
+      if (seen.has(parent)) break;
+      if (inScope.has(parent)) {
+        isRoot = false;
+        break;
+      }
+      seen.add(parent);
+      parent = parentById.get(parent);
+    }
+    if (isRoot) roots.add(id);
+  }
+  return roots;
 }

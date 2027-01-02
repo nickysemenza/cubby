@@ -4336,48 +4336,36 @@ async function admitNewestPendingEmails(
       const groupOf = new Map(
         groups.flatMap((group) => group.map((row) => [row.id, group[0]!.id])),
       );
-      const admitOrSplit = async (items: readonly (typeof rows)[number][]) => {
-        checkPassPageTime(claim);
-        if (!(await hasMailImportRunCapacity(db)))
-          throw new MailImportCapacityReachedError();
-        try {
-          await admitMailImport(
-            db,
-            {
-              ledgerPartyId: target.ledgerPartyId,
-              userId: target.userId,
-              mailboxId: target.mailboxId,
-              automatic: true,
-              selection: "backlog",
-              messageIds: items.map(({ id }) => id),
-            },
-            claim,
-          );
-        } catch (error) {
-          if (error instanceof MailImportCapacityReachedError) throw error;
-          rethrowPassPageControl(error);
-          if (items.length === 1) {
+      await admitBatchesWithSplit(
+        packAdmissionBatches(groups, PENDING_ADMISSION_BATCH_SIZE),
+        {
+          groupOf: (row) => groupOf.get(row.id) ?? row.id,
+          beforeAttempt: async () => {
+            checkPassPageTime(claim);
+            if (!(await hasMailImportRunCapacity(db)))
+              throw new MailImportCapacityReachedError();
+          },
+          admitItems: async (items) => {
+            await admitMailImport(
+              db,
+              {
+                ledgerPartyId: target.ledgerPartyId,
+                userId: target.userId,
+                mailboxId: target.mailboxId,
+                automatic: true,
+                selection: "backlog",
+                messageIds: items.map(({ id }) => id),
+              },
+              claim,
+            );
+          },
+          onSingletonError: (item, error) => {
             errors.push(error);
-            skipped.add(items[0]!.emailId);
+            skipped.add(item.emailId);
             progress.cursor = { ...position, skipped: [...skipped] };
-            return;
-          }
-          const split = new Map<string, (typeof rows)[number][]>();
-          for (const row of items) {
-            const group = groupOf.get(row.id) ?? row.id;
-            split.set(group, [...(split.get(group) ?? []), row]);
-          }
-          for (const part of split.size > 1
-            ? [...split.values()]
-            : items.map((row) => [row]))
-            await admitOrSplit(part);
-        }
-      };
-      for (const batch of packAdmissionBatches(
-        groups,
-        PENDING_ADMISSION_BATCH_SIZE,
-      ))
-        await admitOrSplit(batch);
+          },
+        },
+      );
     }
     const last = page.at(-1);
     if (!last || page.length < PENDING_PAGE_SIZE) {
@@ -4392,6 +4380,43 @@ async function admitNewestPendingEmails(
       done: false,
     };
   }
+}
+
+/**
+ * Admits rows in batches. A failed batch retries group by group, then row by
+ * row so one failing item never blocks the rest.
+ */
+async function admitBatchesWithSplit<Row>(
+  batches: readonly (readonly Row[])[],
+  options: {
+    groupOf: (row: Row) => string;
+    beforeAttempt?: () => Promise<void>;
+    admitItems: (items: readonly Row[]) => Promise<void>;
+    onSingletonError: (item: Row, error: unknown) => void;
+  },
+): Promise<void> {
+  const admitOrSplit = async (items: readonly Row[]): Promise<void> => {
+    await options.beforeAttempt?.();
+    try {
+      await options.admitItems(items);
+    } catch (error) {
+      if (error instanceof MailImportCapacityReachedError) throw error;
+      rethrowPassPageControl(error);
+      if (items.length === 1) {
+        options.onSingletonError(items[0]!, error);
+        return;
+      }
+      const split = new Map<string, Row[]>();
+      for (const row of items) {
+        const group = options.groupOf(row);
+        split.set(group, [...(split.get(group) ?? []), row]);
+      }
+      const parts =
+        split.size > 1 ? [...split.values()] : items.map((row) => [row]);
+      for (const part of parts) await admitOrSplit(part);
+    }
+  };
+  for (const batch of batches) await admitOrSplit(batch);
 }
 
 /** What one page's batches share: what they finished, and what failed. */
@@ -4424,38 +4449,26 @@ function batchAdmission({
     const remaining = rows.filter(
       (row) => !timedOut.has(row.id) && !finished.has(key(row)),
     );
-    const groupsOf = (items: readonly Row[]) => {
-      const groups = new Map<string, Row[]>();
-      for (const row of items)
-        groups.set(groupOf(row), [...(groups.get(groupOf(row)) ?? []), row]);
-      return [...groups.values()];
-    };
+    const groups = new Map<string, Row[]>();
+    for (const row of remaining)
+      groups.set(groupOf(row), [...(groups.get(groupOf(row)) ?? []), row]);
     // A resumed page keeps its frozen boundary. Its individual publications
     // can still shrink without losing the unprocessed suffix.
     const batches = packAdmissionBatches(
-      groupsOf(remaining),
+      [...groups.values()],
       MAIL_IMPORT_SOURCE_CAP,
     );
-    const admitOrSplit = async (items: readonly Row[]): Promise<void> => {
-      try {
+    await admitBatchesWithSplit(batches, {
+      groupOf,
+      admitItems: async (items) => {
         await admitItems(items);
         for (const row of items) finished.add(key(row));
-      } catch (error) {
-        if (error instanceof MailImportCapacityReachedError) throw error;
-        rethrowPassPageControl(error);
-        if (items.length === 1) {
-          recordItemError(items[0]!.id, error);
-          finished.add(key(items[0]!));
-          return;
-        }
-        const groups = groupsOf(items);
-        for (const part of groups.length > 1
-          ? groups
-          : items.map((row) => [row]))
-          await admitOrSplit(part);
-      }
-    };
-    for (const items of batches) await admitOrSplit(items);
+      },
+      onSingletonError: (item, error) => {
+        recordItemError(item.id, error);
+        finished.add(key(item));
+      },
+    });
   };
 }
 

@@ -71,19 +71,25 @@ export async function releaseHeldCaptureDecisions(
   );
 }
 
+export function decisionActorFields(actor: ActorContext) {
+  return {
+    actorKind:
+      actor.channel === "system"
+        ? ("system" as const)
+        : actor.agentId
+          ? ("agent" as const)
+          : ("member" as const),
+    actorId: actor.agentId ?? actor.userId,
+  };
+}
+
 export async function insertCaptureDecisions(
   tx: Database,
   actor: ActorContext,
   entries: readonly CaptureDecisionInput[],
 ) {
   if (entries.length === 0) return;
-  const actorKind =
-    actor.channel === "system"
-      ? ("system" as const)
-      : actor.agentId
-        ? ("agent" as const)
-        : ("member" as const);
-  const actorId = actor.agentId ?? actor.userId;
+  const { actorKind, actorId } = decisionActorFields(actor);
   await repositoryQueries(tx)
     .insert(decision)
     .values(

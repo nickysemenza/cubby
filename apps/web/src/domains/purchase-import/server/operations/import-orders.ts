@@ -596,6 +596,24 @@ const mailSourceCacheKey = (
 ) =>
   `${source.kind}\0${source.externalKey}\0${source.checksum}\0${evidenceChecksum}`;
 
+async function loadPreTxMailCache<
+  S extends { kind: string; externalKey: string; checksum: string },
+>(
+  entries: ReadonlyArray<{ source: S; evidenceChecksum: string }>,
+  load: (source: S, evidenceChecksum: string) => Promise<RetainedMail | null>,
+  onLoaded?: (mail: RetainedMail) => void,
+): Promise<Map<string, RetainedMail | null>> {
+  const preTxMail = new Map<string, RetainedMail | null>();
+  for (const entry of entries) {
+    const key = mailSourceCacheKey(entry.source, entry.evidenceChecksum);
+    if (preTxMail.has(key)) continue;
+    const mail = await load(entry.source, entry.evidenceChecksum);
+    preTxMail.set(key, mail);
+    if (mail) onLoaded?.(mail);
+  }
+  return preTxMail;
+}
+
 /**
  * Re-verify a retained Email's live DB row, checksum, attachment checksum and
  * roster membership under the write transaction, reusing pre-TX R2 content when
@@ -1247,30 +1265,76 @@ function stableMerchandiseIdentity(line: ExtractedPurchaseLine) {
   return lineExternalIdentity(line, "");
 }
 
+type AutoProductCandidate = {
+  productId: string;
+  proofTier?: "proven" | "inferred" | "candidate" | "none" | null | undefined;
+  convergenceTier?:
+    | "auto_merge"
+    | "review_queue"
+    | "distinct_variant"
+    | "none"
+    | null
+    | undefined;
+  exactIdentifierMatch?: boolean | null | undefined;
+  exactNameMatch?: boolean | null | undefined;
+  matchReason?: string | null | undefined;
+};
+
+/**
+ * Partition ranked product candidates into proven matches vs review-blocking
+ * rivals so `automaticProductChoice` and `bookConnectedOrder` share one policy.
+ */
+export function classifyAutoProductCandidates<T extends AutoProductCandidate>(
+  candidates: readonly T[],
+  options?: { treatUntieredAsRival?: boolean },
+): {
+  proven: T[];
+  uniqueProven: T | null;
+  hasRival: boolean;
+} {
+  const treatUntieredAsRival = options?.treatUntieredAsRival ?? true;
+  const proven = candidates.filter(
+    (candidate) =>
+      candidate.proofTier === "proven" &&
+      candidate.convergenceTier !== "distinct_variant",
+  );
+  const hasRival = candidates.some(
+    (candidate) =>
+      !proven.includes(candidate) &&
+      (candidate.convergenceTier === "review_queue" ||
+        candidate.proofTier === "inferred" ||
+        Boolean(candidate.exactIdentifierMatch) ||
+        Boolean(candidate.exactNameMatch) ||
+        Boolean(candidate.matchReason) ||
+        (treatUntieredAsRival && candidate.convergenceTier === undefined)),
+  );
+  return {
+    proven,
+    uniqueProven: proven.length === 1 ? proven[0]! : null,
+    hasRival,
+  };
+}
+
 /**
  * The resolution Cubby may take without a member. Only a unique `proven`
  * candidate binds (weaker inferred/candidate rivals do not block it). A
  * keyed line mints `new` only when nothing proven or reviewable exists; a
  * SKU-less line never mints, so an unproven line waits for review.
  */
-function automaticProductChoice(
+export function automaticProductChoice(
   line: ExtractedPurchaseLine,
   candidates: ReturnType<typeof rankProductCandidates>,
   lines: readonly ExtractedPurchaseLine[],
   allowNew = true,
 ): PreparedLineChoice["resolution"] | null {
-  const proven = candidates.filter(
-    (candidate) =>
-      candidate.proofTier === "proven" &&
-      candidate.convergenceTier !== "distinct_variant",
-  );
-  const provenChoice =
-    proven.length === 1
-      ? {
-          kind: "existing" as const,
-          productId: parseShortcodeFor("product", proven[0]!.productId),
-        }
-      : null;
+  const { proven, uniqueProven, hasRival } =
+    classifyAutoProductCandidates(candidates);
+  const provenChoice = uniqueProven
+    ? {
+        kind: "existing" as const,
+        productId: parseShortcodeFor("product", uniqueProven.productId),
+      }
+    : null;
   const identity = stableMerchandiseIdentity(line);
   if (!identity) return canBindProvenGoods(line) ? provenChoice : null;
   const title = line.title.toLowerCase();
@@ -1292,16 +1356,7 @@ function automaticProductChoice(
   if (provenChoice) return provenChoice;
   if (!allowNew || proven.length > 1 || isAmbiguousReceiptTitle(line.title))
     return null;
-  const hasReviewCandidate = candidates.some(
-    (candidate) =>
-      candidate.convergenceTier === "review_queue" ||
-      candidate.proofTier === "inferred" ||
-      candidate.exactIdentifierMatch ||
-      candidate.exactNameMatch ||
-      Boolean(candidate.matchReason) ||
-      candidate.convergenceTier === undefined,
-  );
-  return hasReviewCandidate ? null : { kind: "new" };
+  return hasRival ? null : { kind: "new" };
 }
 
 async function priorOrderCaptures(
@@ -1709,32 +1764,21 @@ export async function bookConnectedOrder(
       return [];
     // Only a unique proven match binds; a bare shared identifier or a fuzzy
     // match is review evidence, and a keyed line mints only with no rival.
-    const proven = line.candidates.filter(
-      (hit) =>
-        hit.proofTier === "proven" &&
-        hit.convergenceTier !== "distinct_variant",
+    const { proven, uniqueProven, hasRival } = classifyAutoProductCandidates(
+      line.candidates,
+      { treatUntieredAsRival: false },
     );
-    const rivals = line.candidates.filter(
-      (hit) =>
-        hit.proofTier !== "proven" &&
-        (hit.exactIdentifierMatch ||
-          hit.exactNameMatch ||
-          hit.convergenceTier === "review_queue" ||
-          hit.proofTier === "inferred" ||
-          Boolean(hit.matchReason)),
-    );
-    const resolution =
-      proven.length === 1
-        ? { kind: "existing" as const, productId: proven[0]!.productId }
-        : proven.length > 1 ||
-            rivals.length > 0 ||
-            !line.identifiers.sku ||
-            isAmbiguousReceiptTitle(line.title)
-          ? {
-              kind: "unresolved" as const,
-              reason: "Shop did not establish a unique proven catalog match.",
-            }
-          : { kind: "new" as const };
+    const resolution = uniqueProven
+      ? { kind: "existing" as const, productId: uniqueProven.productId }
+      : proven.length > 1 ||
+          hasRival ||
+          !line.identifiers.sku ||
+          isAmbiguousReceiptTitle(line.title)
+        ? {
+            kind: "unresolved" as const,
+            reason: "Shop did not establish a unique proven catalog match.",
+          }
+        : { kind: "new" as const };
     return [
       {
         stableOrderId: order.stableOrderId,
@@ -1831,21 +1875,12 @@ async function prepareInRun(
       if (prior) return prior;
       // Invalid keys or altered originals never reach paid source judgments.
       // The writer repeats these checks under its transaction after admission.
-      const preTxMail = new Map<string, RetainedMail | null>();
-      if (scope.purpose === "mail_import")
-        for (const order of input.orders) {
-          const key = mailSourceCacheKey(order.source, order.evidenceChecksum);
-          if (!preTxMail.has(key))
-            preTxMail.set(
-              key,
-              await readUnchangedMailSource(
-                db,
-                scope,
-                order.source,
-                order.evidenceChecksum,
-              ),
-            );
-        }
+      const preTxMail =
+        scope.purpose === "mail_import"
+          ? await loadPreTxMailCache(input.orders, (source, evidenceChecksum) =>
+              readUnchangedMailSource(db, scope, source, evidenceChecksum),
+            )
+          : new Map<string, RetainedMail | null>();
       const needsPreLockInference =
         scope.purpose === "mail_import" ||
         (!inferred &&
@@ -2631,28 +2666,25 @@ async function commitInRun(
       >();
       /** Each Email's compact HTML text, for the purchaser check. */
       const purchaserHtml = new Map<string, string | null>();
-      const preTxMail = new Map<string, RetainedMail | null>();
       const preTxUniqueMails = new Map<string, RetainedMail>();
-      for (const { order } of preTxStored) {
-        const source = {
-          kind: importSourceKind.parse(order.sourceKind),
-          externalKey: order.sourceExternalKey,
-          checksum: order.sourceChecksum,
-        };
-        const key = mailSourceCacheKey(source, order.evidenceChecksum);
-        if (preTxMail.has(key)) continue;
-        const mail = await retainedMailSource(
-          db,
-          scope,
-          source,
-          order.evidenceChecksum,
-        );
-        preTxMail.set(key, mail);
-        if (mail && !preTxUniqueMails.has(mail.id)) {
-          preTxUniqueMails.set(mail.id, mail);
-          purchaserHtml.set(mail.id, mailJudgmentEvidence(mail).htmlText);
-        }
-      }
+      const preTxMail = await loadPreTxMailCache(
+        preTxStored.map(({ order }) => ({
+          source: {
+            kind: importSourceKind.parse(order.sourceKind),
+            externalKey: order.sourceExternalKey,
+            checksum: order.sourceChecksum,
+          },
+          evidenceChecksum: order.evidenceChecksum,
+        })),
+        (source, evidenceChecksum) =>
+          retainedMailSource(db, scope, source, evidenceChecksum),
+        (mail) => {
+          if (!preTxUniqueMails.has(mail.id)) {
+            preTxUniqueMails.set(mail.id, mail);
+            purchaserHtml.set(mail.id, mailJudgmentEvidence(mail).htmlText);
+          }
+        },
+      );
       const uniqueMails = [...preTxUniqueMails.values()];
       // A sealed repair can read only its selected original. Use that
       // mailbox's owner for recipient proof while keeping the Run actor.

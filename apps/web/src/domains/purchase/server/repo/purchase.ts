@@ -1521,19 +1521,49 @@ export const createPurchase = defineMutationWriter({
   },
 });
 
+type OptionalShortcodeEntity =
+  | "product"
+  | "project"
+  | "outing"
+  | "spendingCategory"
+  | "vendorAccount"
+  | "financialAccount";
+
 /** Optional shortcodes resolved in one statement, in input order. */
-const resolveOptional = async <
-  E extends "product" | "project" | "outing" | "spendingCategory",
->(
+async function resolveOptional<E extends OptionalShortcodeEntity>(
   db: Database | DrizzleTransaction,
   entity: E,
   codes: readonly (string | null | undefined)[],
-) => {
-  const present = codes.filter((code): code is string => Boolean(code));
+  mode: "preserveUndefined",
+): Promise<
+  Array<
+    Awaited<ReturnType<typeof resolveAllOrThrow<E>>>[number] | null | undefined
+  >
+>;
+async function resolveOptional<E extends OptionalShortcodeEntity>(
+  db: Database | DrizzleTransaction,
+  entity: E,
+  codes: readonly (string | null | undefined)[],
+  mode?: "nullOnMissing",
+): Promise<
+  Array<Awaited<ReturnType<typeof resolveAllOrThrow<E>>>[number] | null>
+>;
+async function resolveOptional<E extends OptionalShortcodeEntity>(
+  db: Database | DrizzleTransaction,
+  entity: E,
+  codes: readonly (string | null | undefined)[],
+  mode: "nullOnMissing" | "preserveUndefined" = "nullOnMissing",
+) {
+  const present =
+    mode === "preserveUndefined"
+      ? codes.filter((code): code is string => code != null)
+      : codes.filter((code): code is string => Boolean(code));
   const ids = await resolveAllOrThrow(db, entity, present);
   let index = 0;
-  return codes.map((code) => (code ? ids[index++]! : null));
-};
+  return mode === "preserveUndefined"
+    ? codes.map((code) => (code == null ? code : ids[index++]!))
+    : codes.map((code) => (code ? ids[index++]! : null));
+}
 
 type PurchaseReferences = {
   vendorId: VendorId;
@@ -2384,29 +2414,11 @@ async function writeIndependentPurchaseUpdates(
     "purchase",
     edits.map(({ id }) => id),
   );
-  const resolveReferences = async <
-    E extends
-      | "vendorAccount"
-      | "project"
-      | "outing"
-      | "spendingCategory"
-      | "financialAccount",
-  >(
-    entity: E,
-    codes: readonly (string | null | undefined)[],
-  ) => {
-    const ids = await resolveAllOrThrow(
-      tx,
-      entity,
-      codes.filter((code) => code != null),
-    );
-    let index = 0;
-    return codes.map((code) => (code == null ? code : ids[index++]!));
-  };
-
-  const accounts = await resolveReferences(
+  const accounts = await resolveOptional(
+    tx,
     "vendorAccount",
     edits.map(({ data }) => data.vendorAccountId),
+    "preserveUndefined",
   );
   await assertVendorAccountsMatchVendors(
     tx,
@@ -2423,21 +2435,29 @@ async function writeIndependentPurchaseUpdates(
     tx,
     edits.map(({ data }) => data.purchaserOverrideId),
   );
-  const projects = await resolveReferences(
+  const projects = await resolveOptional(
+    tx,
     "project",
     edits.map(({ data }) => data.defaultProjectId),
+    "preserveUndefined",
   );
-  const outings = await resolveReferences(
+  const outings = await resolveOptional(
+    tx,
     "outing",
     edits.map(({ data }) => data.defaultOutingId),
+    "preserveUndefined",
   );
-  const pointsAccounts = await resolveReferences(
+  const pointsAccounts = await resolveOptional(
+    tx,
     "financialAccount",
     edits.map(({ data }) => data.pointsAccountId),
+    "preserveUndefined",
   );
-  const categories = await resolveReferences(
+  const categories = await resolveOptional(
+    tx,
     "spendingCategory",
     edits.map(({ data }) => data.spendingCategoryId),
+    "preserveUndefined",
   );
   await assertAssignableSpendingCategories(tx, categories);
 
