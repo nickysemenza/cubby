@@ -361,6 +361,36 @@ struct ClientQueryTests {
         #expect(calls.withLock { $0 } == 0)
     }
 
+    @Test func searchGroupedNormalizesQueryLimitAndEntityKinds() async throws {
+        let emptyPayload = Data(
+            #"{"groups":[],"countsByKind":{},"cappedKinds":[],"diagnostics":{"totalMs":0,"readPolicy":"cached","returnedCount":0,"stages":[]}}"#
+                .utf8)
+        let (request, body) = try await captureBody(returning: emptyPayload) { client in
+            _ = try await client.searchGrouped(
+                "  synthetic  ", kinds: [.product, .location], limit: 999)
+        }
+        #expect(request.url?.path == "/api/operations/search.grouped")
+        #expect(body["query"] == "synthetic")
+        #expect(body["limit"] == .number(Double(SearchHit.maxLimit)))
+        #expect(body["entityKinds"] == ["product", "location"])
+    }
+
+    @Test func listRejectsUnsupportedNativePresentationVersion() async throws {
+        defer { QueryStub.handler.withLock { $0 = nil } }
+        QueryStub.handler.withLock { handler in
+            handler = { _ in
+                let payload = Data(
+                    #"{"items":[],"meta":{"pageIndex":0,"pageSize":1,"totalCount":0,"hasNextPage":false,"presentation":{"version":99,"surface":"native"}}}"#
+                        .utf8)
+                return (200, payload)
+            }
+        }
+        await #expect(throws: (any Error).self) {
+            _ = try await makeClient().list(
+                EntityCatalog[.price], pageSize: 1, nativePresentation: true)
+        }
+    }
+
     @MainActor @Test func mergeModelDropsStaleResponseAcrossABAKeepIDRace() async throws {
         defer { MergeRaceStub.handler.withLock { $0 = nil } }
         let firstAGate = Gate()

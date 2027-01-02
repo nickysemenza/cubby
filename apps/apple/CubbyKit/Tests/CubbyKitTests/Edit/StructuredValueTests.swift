@@ -404,9 +404,30 @@ struct StructuredValueTests {
         #expect(StructuredValue.rowTitle(row, schema: mapping) == "1 cup = 120 g")
         let range = StructuredValue.setting(2, at: ["a", "upperValue"], in: row)
         #expect(StructuredValue.rowTitle(range, schema: mapping) == "1–2 cup = 120 g")
+        let fractional = StructuredValue.setting(
+            1.5, at: ["a", "value"], in: StructuredValue.setting(120.5, at: ["b", "value"], in: row))
+        #expect(StructuredValue.rowTitle(fractional, schema: mapping) == "1.5 cup = 120.5 g")
         // Half-filled, the pair falls back to the row's typed text.
         let unfilled = StructuredValue.setting(.null, at: ["b", "value"], in: row)
         #expect(StructuredValue.rowTitle(unfilled, schema: mapping) == "manual")
+    }
+
+    @Test func settingExistingRejectsOutOfBoundsArrayAndScalarNodes() {
+        let body: JSONValue = ["changes": [["amount": ["value": 1]]], "scalar": "text"]
+        let updated = StructuredValue.settingExisting(
+            .number(2.5), at: ["changes", "0", "amount", "value"][...], in: body)
+        #expect(
+            updated.map { StructuredValue.value(at: ["changes", "0", "amount", "value"], in: $0) }
+                == .number(2.5))
+        #expect(
+            StructuredValue.settingExisting(.number(2), at: ["changes", "5", "value"][...], in: body)
+                == nil)
+        #expect(
+            StructuredValue.settingExisting(.string("x"), at: ["scalar", "nested"][...], in: body)
+                == nil)
+        #expect(
+            StructuredValue.settingExisting(.string("x"), at: ["missing", "nested"][...], in: body)
+                == nil)
     }
 
     @Test func collectionCopyIsNamedFromTheFieldLabel() {

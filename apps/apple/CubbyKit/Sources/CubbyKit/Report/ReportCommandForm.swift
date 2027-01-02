@@ -144,29 +144,15 @@ public struct ReportCommandForm: Equatable, Sendable {
             } else {
                 throw ReportActionError.incompleteAnswers
             }
-            result = try setting(
-                result, path: (bindings[field.key] ?? field.key).split(separator: ".")[...], value: value)
-        }
-        return result
-    }
-
-    private static func setting(_ body: JSONValue, path: ArraySlice<Substring>, value: JSONValue) throws
-        -> JSONValue
-    {
-        guard let key = path.first else { return value }
-        let rest = path.dropFirst()
-        switch body {
-        case .object(var fields):
-            fields[String(key)] = try setting(fields[String(key)] ?? .null, path: rest, value: value)
-            return .object(fields)
-        case .array(var values):
-            guard let index = Int(key), values.indices.contains(index) else {
+            guard
+                let updated = StructuredValue.settingExisting(
+                    value, at: (bindings[field.key] ?? field.key).split(separator: ".")[...], in: result)
+            else {
                 throw ReportActionError.incompleteAnswers
             }
-            values[index] = try setting(values[index], path: rest, value: value)
-            return .array(values)
-        default: throw ReportActionError.incompleteAnswers
+            result = updated
         }
+        return result
     }
 
 }

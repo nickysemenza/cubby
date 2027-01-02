@@ -10,11 +10,13 @@ public struct EntityDisplayMedia: Hashable, Sendable {
     public let gallery: [DisplayImageSummary]
     public let hasExplicitCover: Bool
 
+    private struct ResolvedExplicitCover {
+        let mode: EntityImageCoverMode
+        let image: DisplayImageSummary?
+        let rawImage: JSONValue?
+    }
+
     public init(from raw: JSONValue) {
-        let decodedCover = raw.recordValue("displayCover").flatMap { value -> DisplayCoverField? in
-            guard value != .null else { return nil }
-            return try? value.decoded(DisplayCoverField.self)
-        }
         let decodedImages: [DisplayImageSummary] =
             raw.recordValue("displayImages").flatMap { value -> [DisplayImageSummary]? in
                 guard value != .null else { return nil }
@@ -25,25 +27,59 @@ public struct EntityDisplayMedia: Hashable, Sendable {
             } ?? []
 
         self.gallery = decodedImages
-        if let decodedCover {
+        if let explicit = Self.decodeExplicitCover(from: raw) {
             self.hasExplicitCover = true
-            let mode = decodedCover.coverMode ?? (decodedCover.image?.pinned == true ? .pinned : .auto)
-            self.coverMode = mode
-            self.cover = mode == .none ? nil : decodedCover.image
-        } else if let rawCover = raw.recordValue("displayCover"), rawCover != .null {
-            self.hasExplicitCover = true
-            let mode = rawCover["coverMode"]?.stringValue.map(EntityImageCoverMode.init(rawValue:)) ?? .auto
-            self.coverMode = mode
-            if mode == .none || rawCover["image"] == .null {
-                self.cover = nil
-            } else {
-                self.cover = rawCover["image"].flatMap { try? $0.decoded(DisplayImageSummary.self) }
-            }
+            self.coverMode = explicit.mode
+            self.cover = explicit.image
         } else {
             self.hasExplicitCover = false
             self.coverMode = .auto
             self.cover = decodedImages.first
         }
+    }
+
+    /// Fast-path preferred cover URL for list rows and tree nodes without decoding the full gallery.
+    /// Respects explicit `displayCover` (`coverMode == .none` or `image: null`) and preserves the
+    /// raw dictionary fallback (`representations.preferred ?? url`) for partial JSON fixtures.
+    static func coverURL(from raw: JSONValue) -> URL? {
+        if let explicit = decodeExplicitCover(from: raw) {
+            if let image = explicit.image { return image.preferredURL }
+            guard explicit.mode != .none, let rawImage = explicit.rawImage else { return nil }
+            return rawPreferredURL(of: rawImage)
+        }
+        guard let first = raw.recordValue("displayImages")?.arrayValue?.first else { return nil }
+        if let summary = try? first.decoded(DisplayImageSummary.self) {
+            return summary.preferredURL
+        }
+        return rawPreferredURL(of: first)
+    }
+
+    private static func decodeExplicitCover(from raw: JSONValue) -> ResolvedExplicitCover? {
+        guard let rawCover = raw.recordValue("displayCover"), rawCover != .null else { return nil }
+        if let decoded = try? rawCover.decoded(DisplayCoverField.self) {
+            let mode = decoded.coverMode ?? (decoded.image?.pinned == true ? .pinned : .auto)
+            return ResolvedExplicitCover(
+                mode: mode,
+                image: mode == .none ? nil : decoded.image,
+                rawImage: nil)
+        }
+        let mode =
+            rawCover["coverMode"]?.stringValue.map(EntityImageCoverMode.init(rawValue:)) ?? .auto
+        if mode == .none || rawCover["image"] == .null {
+            return ResolvedExplicitCover(mode: mode, image: nil, rawImage: nil)
+        }
+        let rawImage = rawCover["image"]
+        return ResolvedExplicitCover(
+            mode: mode,
+            image: rawImage.flatMap { try? $0.decoded(DisplayImageSummary.self) },
+            rawImage: rawImage)
+    }
+
+    private static func rawPreferredURL(of rawImage: JSONValue) -> URL? {
+        let value =
+            rawImage["representations"]?["preferred"]?.stringValue
+            ?? rawImage["url"]?.stringValue
+        return value.flatMap(URL.init(string:))
     }
 
     /// True when the record explicitly disabled its cover (`coverMode == .none`).

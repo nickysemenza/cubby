@@ -258,48 +258,81 @@ public final class ReportBatchModel: PolledReadOwner {
         }
     }
 
+    private struct FetchedBatchState {
+        let presentations: [ReportSlot: ReportPresentation]
+        let settings: [ReportSlot: ReportSetting?]
+        let failures: [ReportSlot: any Error]
+        let fresh: [ReportPresentation]
+    }
+
+    private func fetchChunks(
+        for targetSlots: [ReportSlot],
+        setting requestSetting: ReportSetting?,
+        preservingExisting: Bool
+    ) async throws -> FetchedBatchState {
+        var next = preservingExisting ? presentations : [:]
+        var nextSettings = preservingExisting ? presentationSettings : [:]
+        var nextFailures = preservingExisting ? slotFailures : [:]
+        var fresh: [ReportPresentation] = []
+        if preservingExisting {
+            for slot in targetSlots { nextFailures.removeValue(forKey: slot) }
+        }
+        for chunk in RunReportBatch.chunked(targetSlots) {
+            let output = try await service.reportsWithFailures(
+                slots: chunk, id: id, setting: requestSetting)
+            try Task.checkCancellation()
+            for (slot, report) in output.reports {
+                let presentation = ReportPresentation(report)
+                next[slot] = presentation
+                nextSettings[slot] = requestSetting
+                fresh.append(presentation)
+            }
+            for failure in output.failures {
+                nextFailures[failure.slot] = failure
+                if !preservingExisting, next[failure.slot] == nil, let prior = presentations[failure.slot] {
+                    // Keep a previously loaded presentation visible behind a failed refresh.
+                    next[failure.slot] = prior
+                    nextSettings[failure.slot] = presentationSettings[failure.slot] ?? nil
+                }
+            }
+        }
+        return FetchedBatchState(
+            presentations: next,
+            settings: nextSettings,
+            failures: nextFailures,
+            fresh: fresh)
+    }
+
+    private func commitFetchedState(
+        _ fetched: FetchedBatchState,
+        sentAt: ContinuousClock.Instant,
+        isLive: Bool
+    ) {
+        presentations = fetched.presentations
+        presentationSettings = fetched.settings
+        slotFailures = fetched.failures
+        live = isLive
+        if !fetched.fresh.isEmpty {
+            if let status = fetched.fresh.compactMap(\.status).first {
+                self.status = status
+                if poll.isStale(status, shown: shownStatus) { onRecordStale?() }
+            }
+            readAt = sentAt
+        }
+        revision += 1
+        if live {
+            poll.startPolling(skipInitialRefresh: true)
+        }
+    }
+
     public func refresh() async {
         await poll.refresh { [self] in
             let sentAt = ContinuousClock.now
             let requestSetting = setting
             let requestMutationRevision = currentMutationRevision?()
             do {
-                var next: [ReportSlot: ReportPresentation] = [:]
-                var nextSettings: [ReportSlot: ReportSetting?] = [:]
-                var nextFailures: [ReportSlot: any Error] = [:]
-                var fresh: [ReportPresentation] = []
-                for chunk in RunReportBatch.chunked(slots) {
-                    let output = try await service.reportsWithFailures(
-                        slots: chunk, id: id, setting: requestSetting)
-                    try Task.checkCancellation()
-                    for (slot, report) in output.reports {
-                        let presentation = ReportPresentation(report)
-                        next[slot] = presentation
-                        nextSettings[slot] = requestSetting
-                        fresh.append(presentation)
-                    }
-                    for failure in output.failures {
-                        nextFailures[failure.slot] = failure
-                        // Keep a previously loaded presentation visible behind a failed refresh.
-                        if next[failure.slot] == nil, let prior = presentations[failure.slot] {
-                            next[failure.slot] = prior
-                            nextSettings[failure.slot] = presentationSettings[failure.slot] ?? nil
-                        }
-                    }
-                }
-                presentations = next
-                presentationSettings = nextSettings
-                slotFailures = nextFailures
-                // Derive liveness and status solely from reports returned in this response;
-                // a failed slot's carried-over presentation never keeps a finished run polling.
-                live = fresh.contains { $0.live }
-                if !fresh.isEmpty {
-                    if let status = fresh.compactMap(\.status).first {
-                        self.status = status
-                        if poll.isStale(status, shown: shownStatus) { onRecordStale?() }
-                    }
-                    readAt = sentAt
-                }
+                let fetched = try await fetchChunks(
+                    for: slots, setting: requestSetting, preservingExisting: false)
                 loadFailure = nil
                 if let requestMutationRevision {
                     loadedMutationRevision = requestMutationRevision
@@ -308,10 +341,10 @@ public final class ReportBatchModel: PolledReadOwner {
                         requestMutationRevision)
                 }
                 isLoaded = true
-                revision += 1
-                if live {
-                    poll.startPolling(skipInitialRefresh: true)
-                }
+                // Derive liveness and status solely from reports returned in this response;
+                // a failed slot's carried-over presentation never keeps a finished run polling.
+                commitFetchedState(
+                    fetched, sentAt: sentAt, isLive: fetched.fresh.contains { $0.live })
             } catch {
                 guard !Task.isCancelled, !error.isCancellation else { return }
                 loadFailure = error
@@ -332,40 +365,12 @@ public final class ReportBatchModel: PolledReadOwner {
             let sentAt = ContinuousClock.now
             let requestSetting = setting
             do {
-                var next = presentations
-                var nextSettings = presentationSettings
-                var nextFailures = slotFailures
-                var fresh: [ReportPresentation] = []
-                for slot in wanted { nextFailures.removeValue(forKey: slot) }
-                for chunk in RunReportBatch.chunked(wanted) {
-                    let output = try await service.reportsWithFailures(
-                        slots: chunk, id: id, setting: requestSetting)
-                    try Task.checkCancellation()
-                    for (slot, report) in output.reports {
-                        let presentation = ReportPresentation(report)
-                        next[slot] = presentation
-                        nextSettings[slot] = requestSetting
-                        fresh.append(presentation)
-                    }
-                    for failure in output.failures {
-                        nextFailures[failure.slot] = failure
-                    }
+                let fetched = try await fetchChunks(
+                    for: wanted, setting: requestSetting, preservingExisting: true)
+                let isLive = fetched.presentations.contains {
+                    fetched.failures[$0.key] == nil && $0.value.live
                 }
-                presentations = next
-                presentationSettings = nextSettings
-                slotFailures = nextFailures
-                live = next.contains { nextFailures[$0.key] == nil && $0.value.live }
-                if !fresh.isEmpty {
-                    if let status = fresh.compactMap(\.status).first {
-                        self.status = status
-                        if poll.isStale(status, shown: shownStatus) { onRecordStale?() }
-                    }
-                    readAt = sentAt
-                }
-                revision += 1
-                if live {
-                    poll.startPolling(skipInitialRefresh: true)
-                }
+                commitFetchedState(fetched, sentAt: sentAt, isLive: isLive)
             } catch {
                 guard !Task.isCancelled, !error.isCancellation else { return }
                 for slot in wanted {

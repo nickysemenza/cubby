@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 @testable import CubbyKit
@@ -82,5 +83,47 @@ struct JSONValuePathTests {
     @Test func emptyTextIsAbsent() {
         let blank: JSONValue = ["label": ""]
         #expect(blank.pathText("label") == nil)
+    }
+
+    @Test func formatsWholeNumbersAndDropsBinaryFractionNoise() {
+        let numbers: JSONValue = [
+            "whole": .number(2026),
+            "negZero": .number(-0.0),
+            "noise": .number(0.1 + 0.2),
+            "tiny": .number(1e-5),
+            "gtin": .number(123_456_789_012),
+        ]
+        #expect(numbers.pathText("whole") == "2026")
+        #expect(numbers.pathText("negZero") == "0")
+        #expect(numbers.pathText("noise") == "0.3")
+        #expect(numbers.pathText("tiny") == "0.00001")
+        #expect(numbers.pathText("gtin") == "123456789012")
+    }
+
+    @Test func displayCoverURLRespectsExplicitCoverAndPartialFallback() {
+        let partialCover: JSONValue = [
+            "displayCover": [
+                "coverMode": "auto",
+                "image": [
+                    "id": "IMG-PARTIAL",
+                    "url": "https://images.example/original.jpg",
+                    "representations": ["preferred": "https://images.example/cutout.png"],
+                ],
+            ],
+            "displayImages": [["id": "IMG-FALLBACK", "url": "https://images.example/fallback.jpg"]],
+        ]
+        #expect(partialCover.displayCoverURL?.absoluteString == "https://images.example/cutout.png")
+
+        let explicitNullImage: JSONValue = [
+            "displayCover": ["coverMode": "auto", "image": .null],
+            "displayImages": [["id": "IMG-FALLBACK", "url": "https://images.example/fallback.jpg"]],
+        ]
+        #expect(explicitNullImage.displayCoverURL == nil)
+
+        let disabledCover: JSONValue = [
+            "displayCover": ["coverMode": "none", "image": ["url": "https://images.example/ignored.jpg"]],
+            "displayImages": [["id": "IMG-FALLBACK", "url": "https://images.example/fallback.jpg"]],
+        ]
+        #expect(disabledCover.displayCoverURL == nil)
     }
 }

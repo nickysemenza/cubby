@@ -186,14 +186,51 @@ public enum StructuredValue {
     /// any other step is an object key, created (with its parents) when absent.
     public static func setting(_ new: JSONValue, at path: ArraySlice<String>, in root: JSONValue) -> JSONValue
     {
+        setValue(new, at: path, in: root, createMissingContainers: true) ?? new
+    }
+
+    /// `root` with the value at `path` replaced only when every intermediate node is an `.object`
+    /// or an in-bounds `.array` index; returns `nil` on out-of-bounds indices or scalar nodes.
+    static func settingExisting<Step: StringProtocol>(
+        _ new: JSONValue, at path: ArraySlice<Step>, in root: JSONValue
+    ) -> JSONValue? {
+        setValue(new, at: path, in: root, createMissingContainers: false)
+    }
+
+    private static func setValue<Step: StringProtocol>(
+        _ new: JSONValue,
+        at path: ArraySlice<Step>,
+        in root: JSONValue,
+        createMissingContainers: Bool
+    ) -> JSONValue? {
         guard let step = path.first else { return new }
         let rest = path.dropFirst()
-        if case .array(var items) = root, let index = Int(step), items.indices.contains(index) {
-            items[index] = setting(new, at: rest, in: items[index])
+        switch root {
+        case .array(var items):
+            guard let index = Int(step), items.indices.contains(index) else { break }
+            guard
+                let updated = setValue(
+                    new, at: rest, in: items[index],
+                    createMissingContainers: createMissingContainers)
+            else { return nil }
+            items[index] = updated
             return .array(items)
+        case .object(var object):
+            let key = String(step)
+            guard
+                let updated = setValue(
+                    new, at: rest, in: object[key] ?? .null,
+                    createMissingContainers: createMissingContainers)
+            else { return nil }
+            object[key] = updated
+            return .object(object)
+        default:
+            break
         }
-        var object = root.objectValue ?? [:]
-        object[step] = setting(new, at: rest, in: object[step] ?? .null)
+        guard createMissingContainers else { return nil }
+        var object: [String: JSONValue] = [:]
+        object[String(step)] =
+            setValue(new, at: rest, in: .null, createMissingContainers: true) ?? new
         return .object(object)
     }
 
@@ -279,11 +316,10 @@ public enum StructuredValue {
     /// An amount as `1 cup` or `1–2 cup`, once it has a quantity.
     private static func amountText(_ value: JSONValue?) -> String? {
         guard let quantity = value?["value"]?.doubleValue else { return nil }
-        func number(_ number: Double) -> String {
-            number == number.rounded() && abs(number) < 1e15 ? String(Int(number)) : String(number)
-        }
         let upper = value?["upperValue"]?.doubleValue
-        let amount = upper.map { "\(number(quantity))–\(number($0))" } ?? number(quantity)
+        let amount =
+            upper.map { "\(ValueFormat.number(quantity))–\(ValueFormat.number($0))" }
+            ?? ValueFormat.number(quantity)
         let unit = value?["unit"]?.stringValue?.trimmingCharacters(in: .whitespaces) ?? ""
         return unit.isEmpty ? amount : "\(amount) \(unit)"
     }

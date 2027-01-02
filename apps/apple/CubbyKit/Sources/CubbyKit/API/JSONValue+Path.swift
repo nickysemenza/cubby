@@ -23,32 +23,7 @@ extension JSONValue {
     /// Respects explicit `displayCover` (`coverMode == .none` or `image: null`) without
     /// falling back to `displayImages`.
     public var displayCoverURL: URL? {
-        if let rawCover = recordValue("displayCover"), rawCover != .null {
-            if let cover = try? rawCover.decoded(DisplayCoverField.self) {
-                guard cover.coverMode != EntityImageCoverMode.none, let image = cover.image else {
-                    return nil
-                }
-                return image.preferredURL
-            }
-            if rawCover["coverMode"]?.stringValue == "none" || rawCover["image"] == .null {
-                return nil
-            }
-            if let image = rawCover["image"] {
-                let value =
-                    image["representations"]?["preferred"]?.stringValue
-                    ?? image["url"]?.stringValue
-                return value.flatMap(URL.init(string:))
-            }
-            return nil
-        }
-        guard let first = recordValue("displayImages")?.arrayValue?.first else { return nil }
-        if let summary = try? first.decoded(DisplayImageSummary.self) {
-            return summary.preferredURL
-        }
-        let value =
-            first["representations"]?["preferred"]?.stringValue
-            ?? first["url"]?.stringValue
-        return value.flatMap(URL.init(string:))
+        EntityDisplayMedia.coverURL(from: self)
     }
 
     /// Evaluates a manifest `display.labelPath` / `readPath` against this row: dotted keys, `[n]`
@@ -70,10 +45,7 @@ extension JSONValue {
         case .number(let number):
             // Whole numbers stay ungrouped: this text also matches policy values, GTINs and years.
             // Fractions drop binary noise and exponent spelling ("0.30000000000000004", "1e-05").
-            text =
-                number == number.rounded() && abs(number) < 1e15
-                ? String(Int(number))
-                : number.formatted(Self.fractionStyle)
+            text = number == 0 ? "0" : number.formatted(Self.fractionStyle)
         case .bool(let flag): text = flag ? "true" : "false"
         case .array(let items):
             text = items.compactMap { $0.pathText("") }.joined(separator: ", ")
