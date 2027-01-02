@@ -14,10 +14,7 @@ import { recipeDetailFields } from "~/entity/display/detail-field-renderers/reci
 import type { ListRenderer } from "~/entity/display/list-renderer-types";
 import { recipeListRenderers } from "~/entity/display/list-renderers/recipe";
 import { RecipeEditRedirect } from "~/entity/entity-detail/detail-edit-overrides";
-import {
-  type AnyEntityWebPlugin,
-  defineEntityWebPlugin,
-} from "~/entity/plugin-types";
+import { defineEntityWebPlugin } from "~/entity/plugin-types";
 import { implemented } from "~/entity/presentation-coverage";
 import {
   RecipeSourceLink,
@@ -62,42 +59,38 @@ const recipeSourceRenderer: ListRenderer<"recipe"> = (helper) =>
     );
   });
 
-export const plugin: AnyEntityWebPlugin = {
-  ...defineEntityWebPlugin("recipe")({
-    detailSlots: {
-      workflow: detailSlot(() => named(slots(), "RecipeWorkflow")),
-      nutrition: detailSlot<"recipe">(
-        () => named(slots(), "RecipeNutrition"),
-        undefined,
-        () => named(slots(), "RecipeFoodHistory"),
-      ),
-    },
-    headerAction: headerAction<"recipe">(() => named(slots(), "RecipeActions")),
-    detailEditOverride: RecipeEditRedirect,
-    useReportSetting: useRecipeReportSetting,
-    detailFieldRenderers: {
-      "recipe-source": implemented(recipeDetailFields["recipe-source"]),
-    },
-    listRenderers: {
-      "recipe-source": implemented(recipeSourceRenderer),
-      "estimate-cost": implemented(recipeListRenderers["estimate-cost"]),
-      "estimate-kcal": implemented(recipeListRenderers["estimate-kcal"]),
-    },
-    entityActions: [
-      defineEntityAction({
-        verb: "duplicate",
-        entities: ["recipe"],
-        arity: "single",
-        surfaces: ["row", "inspector", "detail"],
-        group: "primary",
-        priority: 100,
-        ...recipeActions((m) => m.useDuplicateRecipeEntityAction),
-      }),
-    ],
-  }),
-  // Registered ahead of the recipe manifest's `insights` list slot view; fold
-  // back into defineEntityWebPlugin("recipe") once the manifest declares it.
+export const plugin = defineEntityWebPlugin("recipe")({
+  detailSlots: {
+    workflow: detailSlot(() => named(slots(), "RecipeWorkflow")),
+    nutrition: detailSlot<"recipe">(
+      () => named(slots(), "RecipeNutrition"),
+      undefined,
+      () => named(slots(), "RecipeFoodHistory"),
+    ),
+  },
   listSlots: {
     insights: recipeList("insights"),
   },
-};
+  headerAction: headerAction<"recipe">(() => named(slots(), "RecipeActions")),
+  detailEditOverride: RecipeEditRedirect,
+  useReportSetting: useRecipeReportSetting,
+  detailFieldRenderers: {
+    "recipe-source": implemented(recipeDetailFields["recipe-source"]),
+  },
+  listRenderers: {
+    "recipe-source": implemented(recipeSourceRenderer),
+    "estimate-cost": implemented(recipeListRenderers["estimate-cost"]),
+    "estimate-kcal": implemented(recipeListRenderers["estimate-kcal"]),
+  },
+  entityActions: [
+    defineEntityAction({
+      verb: "duplicate",
+      entities: ["recipe"],
+      arity: "single",
+      surfaces: ["row", "inspector", "detail"],
+      group: "primary",
+      priority: 100,
+      ...recipeActions((m) => m.useDuplicateRecipeEntityAction),
+    }),
+  ],
+});

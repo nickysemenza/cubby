@@ -35,7 +35,7 @@ function IngredientUsageSection() {
   );
 }
 
-export function RecipeInsights() {
+function RecipeInsights() {
   return (
     <Stack gap="md">
       <RecipeCoverage />

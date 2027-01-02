@@ -661,6 +661,7 @@ export const nativeCoverage = {
       "project.overview",
       "project.schedule",
       "planting.schedule",
+      "recipe.insights",
       "task.agenda",
     ]),
   },

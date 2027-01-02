@@ -369,6 +369,15 @@ const entity = defineEntity(
         ],
       },
       list: {
+        views: [
+          "table",
+          {
+            kind: "slot",
+            id: "insights",
+            label: "Insights",
+          },
+        ],
+        viewSwitcher: true,
         embeddedColumns: [
           "servings",
           "tags",

@@ -104,16 +104,16 @@ export function WardrobePage() {
   const loadMore = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const submitted = draft.trim();
+  const pageOptions = {
+    pageParamSchema: z.string().nullable(),
+    initialPageParam: null as string | null,
+    page: (input: { q?: string; color?: Color }, cursor: string | null) =>
+      cursor ? { ...input, cursor } : input,
+    getNextPageParam: (lastPage: { nextCursor: string | null }) =>
+      lastPage.nextCursor ?? undefined,
+  };
   const query = useInfiniteQuery(
-    inventory.wardrobe.infiniteQueryOptions(
-      { q, color },
-      {
-        pageParamSchema: z.string().nullable(),
-        initialPageParam: null,
-        page: (input, cursor) => ({ ...input, cursor: cursor ?? undefined }),
-        getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
-      },
-    ),
+    inventory.wardrobe.infiniteQueryOptions({ q, color }, pageOptions),
   );
   const result = query.data?.pages[0];
   const items = query.data?.pages.flatMap((page) => page.items) ?? [];

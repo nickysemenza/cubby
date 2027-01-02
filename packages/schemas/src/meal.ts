@@ -532,7 +532,7 @@ export type ShoppingListOut = z.infer<typeof shoppingListOut>;
 
 export const mealStockInput = z.object({ mealId: mealShortcode });
 
-export const mealStockItem = shoppingListItem
+const mealStockItem = shoppingListItem
   .pick({ basisUnit: true, presentation: true })
   .extend({
     key: z.string(),

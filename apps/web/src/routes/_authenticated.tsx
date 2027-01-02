@@ -28,11 +28,11 @@ export const Route = createFileRoute("/_authenticated")({
       params.get("owner") === "@me"
     ) {
       const text = params.get("searchQuery");
-      // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
-      throw redirect({
+      redirect({
         to: "/wardrobe",
         search: text ? { q: text } : {},
         replace: true,
+        throw: true,
       });
     }
   },

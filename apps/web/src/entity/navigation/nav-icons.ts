@@ -2,6 +2,7 @@ import type { NavIconName } from "@cubby/schemas/sidebar-manifest";
 
 import type { Icon } from "~/ui/icon";
 import { ActivityIcon } from "~/ui/icons/activity.gen";
+import { ApparelIcon } from "~/ui/icons/apparel.gen";
 import { CalendarIcon } from "~/ui/icons/calendar.gen";
 import { CashFlowIcon } from "~/ui/icons/cash-flow.gen";
 import { ContributionsIcon } from "~/ui/icons/contributions.gen";
@@ -29,6 +30,7 @@ import { WorkIcon } from "~/ui/icons/work.gen";
 /** Glyph components for the icon names the navigation manifest declares. */
 export const navIcons: Record<NavIconName, Icon> = {
   activity: ActivityIcon,
+  apparel: ApparelIcon,
   calendar: CalendarIcon,
   cashFlow: CashFlowIcon,
   contributions: ContributionsIcon,
