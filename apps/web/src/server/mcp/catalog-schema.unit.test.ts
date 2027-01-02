@@ -757,6 +757,9 @@ describe("MCP catalog schemas", () => {
       // A WriteReceipt has no shortcode; entity.undo_merge takes the receipt
       // UUID returned by entity_read.latest_undoable_merge or the audit entry.
       "entity.undo_merge.receiptId",
+      // Research handoff actions take the connected Chrome device UUID returned
+      // by workQueue.research for existing native and web callers.
+      "activity.research_action.deviceId",
     ]);
     const freeTextIds = new Set([
       "orderId",

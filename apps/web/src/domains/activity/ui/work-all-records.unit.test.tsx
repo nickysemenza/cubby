@@ -541,6 +541,7 @@ describe("WorkAllRecords UI", () => {
     expect(onOpenInQueue).toHaveBeenCalledWith({
       entity: "purchase",
       id: purchaseId,
+      item: `record:${purchaseId}:purchase_primary_evidence:purchase_primary_evidence`,
     });
 
     // Escape closes the peek inspector.

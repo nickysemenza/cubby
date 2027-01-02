@@ -578,7 +578,18 @@ export async function loadDuplicatePurchaseCandidates(
 export async function dismissStaleDuplicatePurchaseQuestions(
   db: Database,
 ): Promise<number> {
-  const dismissed = await repositoryQueries(db)
+  const q = repositoryQueries(db);
+  const openRows = await q
+    .select({ id: needsYouQuestion.id })
+    .from(needsYouQuestion)
+    .where(
+      and(
+        eq(needsYouQuestion.clusterKey, "purchaseDuplicate"),
+        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+      ),
+    );
+  if (openRows.length === 0) return 0;
+  const dismissed = await q
     .update(needsYouQuestion)
     .set({
       status: needsYouQuestionStatus.enum.dismissed,
@@ -586,7 +597,10 @@ export async function dismissStaleDuplicatePurchaseQuestions(
     })
     .where(
       and(
-        eq(needsYouQuestion.clusterKey, "purchaseDuplicate"),
+        inArray(
+          needsYouQuestion.id,
+          openRows.map((row) => row.id),
+        ),
         eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
       ),
     )

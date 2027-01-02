@@ -101,7 +101,7 @@ export function WorkRoutePage() {
           {nativeWorkspace && (
             <nav
               aria-label="Work views"
-              className="mb-3 flex flex-wrap gap-1 border-b border-hairline-soft pb-2"
+              className="mb-3 flex flex-wrap gap-1 border-b border-hairline-soft pt-2 pb-2"
             >
               <Link
                 to="/work"
@@ -163,9 +163,9 @@ export function WorkRoutePage() {
                   }),
                 })
               }
-              onOpenInQueue={({ id }) =>
+              onOpenInQueue={({ id, item }) =>
                 void navigate({
-                  search: { record: id },
+                  search: { record: id, ...(item ? { item } : {}) },
                 })
               }
             />

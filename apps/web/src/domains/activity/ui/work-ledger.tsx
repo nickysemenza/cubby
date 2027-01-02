@@ -111,7 +111,7 @@ const workColumns = [
   {
     key: "next",
     label: "Next",
-    className: "w-[6.5rem] @[40rem]/queue:w-32",
+    className: "w-[7.75rem] @[40rem]/queue:w-36",
     sort: "next",
   },
 ] as const satisfies readonly {
@@ -471,15 +471,17 @@ function useLedgerSelection({
           ? -1
           : 0;
       if (!step || shown.length === 0) return false;
-      if (
-        event.key.startsWith("Arrow") &&
-        !(
-          event.target instanceof Element &&
-          event.target.closest("[data-work-position]")
-        )
-      )
-        return false;
-      const current = shown.findIndex((entry) => entry.key === selected?.key);
+      const focused =
+        event.target instanceof Element
+          ? event.target.closest<HTMLElement>("[data-work-position]")
+          : null;
+      if (event.key.startsWith("Arrow") && !focused) return false;
+      const focusedPosition = focused?.dataset.workPosition;
+      const parsedPosition =
+        focusedPosition !== undefined ? Number(focusedPosition) : Number.NaN;
+      const current = Number.isInteger(parsedPosition)
+        ? parsedPosition
+        : shown.findIndex((entry) => entry.key === selected?.key);
       const index = Math.max(0, Math.min(shown.length - 1, current + step));
       const target = shown[index];
       if (!target) return false;
@@ -945,11 +947,6 @@ function LedgerRows({
               ? "bg-fill-2"
               : "hover:bg-fill-1",
           )
-        }
-        rowProps={(entry) =>
-          selection.selected?.key === entry.key
-            ? { "data-state": "selected" }
-            : undefined
         }
       />
       {shown.length === 0 && (

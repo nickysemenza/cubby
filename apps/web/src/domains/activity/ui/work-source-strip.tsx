@@ -9,11 +9,23 @@ import { WorkEntryStatus } from "./work-casebook";
 import { type WorkEntry } from "./work-ledger-model";
 import { WorkSourcePause } from "./work-source-pause";
 
+function failedGoalSource(entry: WorkEntry) {
+  if (entry.kind !== "goal") return undefined;
+  return (
+    entry.goal.sources.find(
+      (source) => source.state === "failed" || source.state === "unknown",
+    ) ?? entry.goal.sources.find((source) => source.blocker !== null)
+  );
+}
+
 function sourceSeverity(entry: WorkEntry): number {
   if (entry.kind === "goal") {
     if (entry.goal.state === "failed" || entry.goal.state === "unknown")
       return 0;
-    if (entry.goal.blocker) return 1;
+    const child = failedGoalSource(entry);
+    if (child && (child.state === "failed" || child.state === "unknown"))
+      return 0;
+    if (entry.goal.blocker || child?.blocker) return 1;
     if (entry.goal.state === "paused" || entry.goal.state === "off") return 2;
     if (entry.goal.state === "running") return 3;
     if (entry.goal.state === "waiting") return 4;
@@ -31,10 +43,33 @@ function isSourceWarning(entry: WorkEntry | undefined): boolean {
     return (
       entry.goal.state === "failed" ||
       entry.goal.state === "unknown" ||
-      entry.goal.blocker !== null
+      entry.goal.blocker !== null ||
+      failedGoalSource(entry) !== undefined
     );
   }
   return entry.kind === "schedule" && entry.job.outcome === "failed";
+}
+
+function sourceChipSubtitle(
+  status: WorkEntry | undefined,
+  count: number | undefined,
+  coverage: boolean,
+): string {
+  if (status?.kind === "goal") {
+    if (status.goal.state === "failed" || status.goal.state === "unknown") {
+      return status.goal.stateLabel;
+    }
+    const child = failedGoalSource(status);
+    if (child) return child.stateLabel;
+  }
+  return (
+    status?.stateLabel ??
+    (count
+      ? (status?.next ?? "Work available")
+      : coverage
+        ? "No loaded work"
+        : "Status unavailable")
+  );
 }
 
 export function WorkSourceStrip({
@@ -56,7 +91,16 @@ export function WorkSourceStrip({
   for (const entry of entries) {
     counts.set(entry.resource, (counts.get(entry.resource) ?? 0) + 1);
   }
-  const names = new Set(["Mail", "Chrome", "Shop", ...counts.keys()]);
+  const warningSources = sources
+    .filter((source) => isSourceWarning(source))
+    .map((source) => source.resource);
+  const names = new Set([
+    "Mail",
+    "Chrome",
+    "Shop",
+    ...counts.keys(),
+    ...warningSources,
+  ]);
   const selected = sources.filter((source) => source.resource === resource);
   return (
     <div className="grid min-w-0 gap-2">
@@ -71,13 +115,7 @@ export function WorkSourceStrip({
           const status = current[0];
           const warning = isSourceWarning(status);
           const count = counts.get(name);
-          const subtitle =
-            status?.stateLabel ??
-            (count
-              ? (status?.next ?? "Work available")
-              : coverage
-                ? "No loaded work"
-                : "Status unavailable");
+          const subtitle = sourceChipSubtitle(status, count, coverage);
           return (
             <button
               key={name}

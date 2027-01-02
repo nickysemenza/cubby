@@ -225,9 +225,7 @@ async function openOrderCardsPage(
   maxOrders: number,
   stopAtMs: number | null,
 ) {
-  const groups = (
-    await findUnsettledOrdersWithBankDuplicatesDetailed(db)
-  ).filter((group) => group.isEmpty);
+  const groups = await findUnsettledOrdersWithBankDuplicatesDetailed(db);
   const cardKey = (group: (typeof groups)[number]) =>
     groupedDuplicateDedupeKey(group.orderUuid, group.item.reviewDigest);
   const current = await existingNeedsYouDedupeKeys(
@@ -255,7 +253,7 @@ async function openOrderCardsPage(
       const opened = await openGroupedDuplicateSettlementReview(
         db,
         group.orderUuid,
-        { group, emptyOnly: true },
+        { group },
       );
       if (opened.kind === "review_opened" && opened.opened)
         questionsOpened += 1;

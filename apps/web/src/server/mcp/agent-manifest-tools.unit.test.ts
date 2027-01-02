@@ -29,12 +29,14 @@ describe("household action catalog", () => {
       "get_live_order",
       "order_payload",
       "search_live_orders",
+      "source_pause_review",
       "status",
     ]);
     const shop = MCP_TOOL_BINDINGS.shop;
     expect(shop).toMatchObject({ readOnly: false, openWorld: true });
     expect(Object.keys(shop.actions).sort()).toEqual([
       "link_purchase",
+      "set_source_pause",
       "sync_now",
     ]);
     expect(

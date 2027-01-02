@@ -4,8 +4,15 @@ import { dataTypeEnum } from "@cubby/schemas/usda-food";
 import { mapRecord } from "@cubby/schemas/values/record";
 import { z } from "zod";
 
+import { ENTITY_ROOT_TAGS, type CacheTag } from "~/contracts/cache-policy";
 import { defineContract, query } from "~/contracts/define";
 import { listEntities, type ListEntity } from "~/entity/model/list-contracts";
+
+const WORK_RECORDS_TAGS: readonly CacheTag[] = [
+  ...ENTITY_ROOT_TAGS,
+  ["usdaFood"],
+  ["workRecords"],
+];
 
 export const workRecordEntities = [...listEntities, "usda-food"] as const;
 export const workRecordEntitySchema = z.enum(workRecordEntities);
@@ -168,13 +175,13 @@ export const workRecordsContract = defineContract(
       note: "Per-type visible record counts verified against each owning generic list plus linked USDA foods",
       input: z.strictObject({}),
       output: workRecordCountsOut,
-      cache: { tags: [["workRecords"]], profile: "browse" },
+      cache: { tags: WORK_RECORDS_TAGS, profile: "browse" },
     }),
     browse: query({
       note: "Paginated cross-type or fallback search read for Work → All records, delegating row projections to owning entity lists and linked USDA foods",
       input: workRecordBrowseInput,
       output: workRecordBrowseOut,
-      cache: { tags: [["workRecords"]], profile: "browse" },
+      cache: { tags: WORK_RECORDS_TAGS, profile: "browse" },
     }),
   },
   { exposure: "view" },

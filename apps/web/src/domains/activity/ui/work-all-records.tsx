@@ -11,7 +11,7 @@ import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import { useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 
 import type {
   WorkRecordBrowseItem,
@@ -95,7 +95,11 @@ export type WorkAllRecordsProps = {
   /** Update URL search params (`replace` for keystrokes/paging). */
   onSearch: (patch: Partial<WorkAllRecordsSearch>, replace?: boolean) => void;
   /** Jump from a peeked record's open Work item into the Queue tab. */
-  onOpenInQueue?: (target: { entity: ListEntity; id: string }) => void;
+  onOpenInQueue?: (target: {
+    entity: ListEntity;
+    id: string;
+    item?: string;
+  }) => void;
   /** Report the verified total record count (e.g. for the parent's tab badge). */
   onTotalCountChange?: (total: number | undefined) => void;
 };
@@ -468,7 +472,11 @@ function RecordPeekPanel({
   id: string;
   rowItem: WorkRecordBrowseItem | undefined;
   onClose: () => void;
-  onOpenInQueue?: (target: { entity: ListEntity; id: string }) => void;
+  onOpenInQueue?: (target: {
+    entity: ListEntity;
+    id: string;
+    item?: string;
+  }) => void;
 }) {
   const headingRef = useRef<HTMLHeadingElement>(null);
   const isUsda = entity === "usda-food";
@@ -634,7 +642,13 @@ function RecordPeekPanel({
                   {onOpenInQueue ? (
                     <button
                       type="button"
-                      onClick={() => onOpenInQueue({ entity: listEntity, id })}
+                      onClick={() =>
+                        onOpenInQueue({
+                          entity: listEntity,
+                          id,
+                          item: `record:${task.key}:${task.check}`,
+                        })
+                      }
                       className="flex w-full items-start justify-between gap-2 rounded-control px-1 py-1 text-left text-xs hover:bg-fill-1 max-sm:min-h-11"
                     >
                       <span className="min-w-0">
@@ -653,7 +667,10 @@ function RecordPeekPanel({
                   ) : (
                     <Link
                       to="/work"
-                      search={{ record: id }}
+                      search={{
+                        record: id,
+                        item: `record:${task.key}:${task.check}`,
+                      }}
                       className="flex w-full items-start justify-between gap-2 rounded-control px-1 py-1 text-xs hover:bg-fill-1 max-sm:min-h-11"
                     >
                       <span className="min-w-0">
@@ -978,8 +995,542 @@ function UsdaCatalogPanel({
   );
 }
 
+function collectAllRecordsWarnings(
+  browseWarnings: readonly string[] | undefined,
+  countsData: WorkRecordCountsOut | undefined,
+  selectedType: WorkAllRecordsEntity | undefined,
+): string[] {
+  if (browseWarnings?.length) return [...browseWarnings];
+  if (
+    countsData &&
+    !countsData.usdaLinked.available &&
+    (!selectedType || selectedType === "usda-food")
+  ) {
+    return [
+      countsData.usdaLinked.error ??
+        "Linked USDA foods are unavailable right now.",
+    ];
+  }
+  return [];
+}
+
+function useWorkAllRecordsData({
+  selectedType,
+  query,
+  pageIndex,
+  subView,
+  countsData,
+}: {
+  selectedType: WorkAllRecordsEntity | undefined;
+  query: string | undefined;
+  pageIndex: number;
+  subView: WorkAllRecordsSubView;
+  countsData: WorkRecordCountsOut | undefined;
+}) {
+  const directListEntity =
+    subView === "records" && selectedType && isListEntity(selectedType)
+      ? selectedType
+      : undefined;
+  const directFilters = directListEntity
+    ? directListSearchFilter(directListEntity, query)
+    : null;
+  const mode: "direct-entity" | "direct-usda" | "browse" | "none" =
+    subView !== "records"
+      ? "none"
+      : directListEntity && directFilters !== null
+        ? "direct-entity"
+        : selectedType === "usda-food"
+          ? "direct-usda"
+          : "browse";
+
+  const directListPlan =
+    mode === "direct-entity" && directListEntity && directFilters !== null
+      ? entityListFor(directListEntity).selectedListQueryPlan({
+          filters: directFilters,
+          fields: listProjectionFields(directListEntity),
+          pagination: { pageIndex, pageSize: WORK_ALL_RECORDS_PAGE_SIZE },
+          includeCount: true,
+          includeTotals: false,
+          includeSummaries: false,
+          includeActions: false,
+        })
+      : null;
+
+  const directEntityQuery = useQuery({
+    queryKey: directListPlan?.queryKey ?? ["work-all-records", "entity-noop"],
+    queryFn: ({ signal }) => directListPlan!.execute(signal),
+    meta: directListPlan?.meta,
+    enabled: Boolean(directListPlan),
+  });
+
+  const directUsdaQuery = useQuery({
+    ...usdaFood.list.queryOptions({
+      filters: {
+        nameFilter: query,
+        foodsOnly: true,
+        linkedProductsOnly: true,
+      },
+      sort: query
+        ? [{ orderBy: "relevance", direction: "asc" }]
+        : [{ orderBy: "fdc_id", direction: "asc" }],
+      pagination: { pageIndex, pageSize: WORK_ALL_RECORDS_PAGE_SIZE },
+    }),
+    enabled: mode === "direct-usda",
+  });
+
+  const browseQuery = useQuery({
+    ...workRecords.browse.queryOptions({
+      type: selectedType,
+      query,
+      pageIndex,
+      pageSize: WORK_ALL_RECORDS_PAGE_SIZE,
+    }),
+    enabled: mode === "browse",
+  });
+
+  const partialWarnings = collectAllRecordsWarnings(
+    browseQuery.data?.partialWarnings,
+    countsData,
+    selectedType,
+  );
+
+  if (mode === "direct-entity" && directListEntity) {
+    return {
+      activeQuery: directEntityQuery,
+      items: (directEntityQuery.data?.items ?? []).map((row) =>
+        browseItemFromEntityRow(
+          directListEntity,
+          row as Record<string, unknown>,
+        ),
+      ),
+      totalCount: directEntityQuery.data?.meta.totalCount ?? 0,
+      hasNextPage: directEntityQuery.data?.meta.hasNextPage ?? false,
+      partialWarnings,
+    };
+  }
+  if (mode === "direct-usda") {
+    return {
+      activeQuery: directUsdaQuery,
+      items: (directUsdaQuery.data?.items ?? []).map(browseItemFromUsdaRow),
+      totalCount: directUsdaQuery.data?.meta.totalCount ?? 0,
+      hasNextPage: directUsdaQuery.data?.meta.hasNextPage ?? false,
+      partialWarnings,
+    };
+  }
+  return {
+    activeQuery: browseQuery,
+    items: browseQuery.data?.items ?? [],
+    totalCount: browseQuery.data?.totalCount ?? 0,
+    hasNextPage: browseQuery.data?.hasNextPage ?? false,
+    partialWarnings,
+  };
+}
+
+function buildRecordTypeOptions(countsData: WorkRecordCountsOut | undefined) {
+  return [
+    {
+      value: "all",
+      label: countsData
+        ? `All types (${formatCount(countsData.totalKnown)})`
+        : "All types",
+    },
+    ...WORK_RECORD_ORDER.map((entity) => {
+      const count =
+        entity === "usda-food"
+          ? countsData?.usdaLinked.available
+            ? countsData.usdaLinked.count
+            : null
+          : countsData?.counts[entity];
+      const suffix =
+        entity === "usda-food" && countsData && !countsData.usdaLinked.available
+          ? " (unavailable)"
+          : count !== undefined && count !== null
+            ? ` (${formatCount(count)})`
+            : "";
+      return {
+        value: entity,
+        label: `${workRecordTypeLabel(entity)}${suffix}`,
+      };
+    }),
+  ];
+}
+
+function WorkAllRecordsToolbar({
+  selectedType,
+  query,
+  draftQuery,
+  setDraftQuery,
+  checklistCount,
+  checklistOpen,
+  setChecklistOpen,
+  countsData,
+  selectType,
+  onSearch,
+}: {
+  selectedType: WorkAllRecordsEntity | undefined;
+  query: string | undefined;
+  draftQuery: string;
+  setDraftQuery: (next: string) => void;
+  checklistCount: number;
+  checklistOpen: boolean;
+  setChecklistOpen: (next: (open: boolean) => boolean) => void;
+  countsData: WorkRecordCountsOut | undefined;
+  selectType: (nextType: WorkAllRecordsEntity | undefined) => void;
+  onSearch: SearchPatch;
+}) {
+  const pickerOptions = buildRecordTypeOptions(countsData);
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <search
+        aria-label="Search All records"
+        className="min-w-0 flex-auto basis-56 sm:max-w-xs"
+      >
+        <form
+          className="flex min-w-0 items-center gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            onSearch(
+              {
+                recordQuery: draftQuery.trim().slice(0, 200) || undefined,
+                recordPage: undefined,
+                peekRecord: undefined,
+              },
+              true,
+            );
+          }}
+        >
+          <SearchField
+            label="Find a record"
+            placeholder={
+              selectedType
+                ? `Find ${workRecordTypeLabel(selectedType).toLowerCase()}`
+                : "Find a record"
+            }
+            value={draftQuery}
+            onChange={setDraftQuery}
+            onClear={() => {
+              setDraftQuery("");
+              onSearch(
+                {
+                  recordQuery: undefined,
+                  recordPage: undefined,
+                  peekRecord: undefined,
+                },
+                true,
+              );
+            }}
+            className="min-w-0 flex-1"
+            hotkey
+          />
+          <Button
+            type="submit"
+            variant="outline"
+            size="sm"
+            className="max-sm:min-h-11"
+          >
+            Search
+          </Button>
+        </form>
+      </search>
+
+      <div className="w-full sm:w-52 lg:hidden">
+        <Picker
+          mode="choose"
+          label="Record type"
+          options={pickerOptions}
+          value={selectedType ?? "all"}
+          onValueChange={(value) => {
+            if (!value || value === "all") {
+              selectType(undefined);
+              return;
+            }
+            const next = WORK_RECORD_ORDER.find(
+              (candidate) => candidate === value,
+            );
+            if (next) selectType(next);
+          }}
+        />
+      </div>
+
+      {selectedType && checklistCount > 0 && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-expanded={checklistOpen}
+          onClick={() => setChecklistOpen((open) => !open)}
+          className="max-sm:min-h-11"
+        >
+          {checklistOpen ? (
+            <ChevronDownIcon aria-hidden className="size-3.5" />
+          ) : (
+            <ChevronRightIcon aria-hidden className="size-3.5" />
+          )}
+          {entityPluralLabel(selectedType)} checklist,{" "}
+          {countLabel(checklistCount, "check")}
+        </Button>
+      )}
+
+      {(selectedType || query) && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={() => {
+            setDraftQuery("");
+            onSearch({
+              recordType: undefined,
+              recordQuery: undefined,
+              recordPage: undefined,
+              peekRecord: undefined,
+            });
+          }}
+          className="text-link max-sm:min-h-11"
+        >
+          Clear
+        </Button>
+      )}
+
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={() =>
+          onSearch({
+            recordsView: "usda",
+            recordQuery: undefined,
+            recordPage: undefined,
+            peekRecord: undefined,
+          })
+        }
+        className="max-sm:min-h-11 sm:ml-auto"
+      >
+        <UsdaFoodIcon aria-hidden className="size-3.5 text-domain-cook" />
+        USDA catalog
+      </Button>
+    </div>
+  );
+}
+
+function WorkAllRecordsTable({
+  items,
+  isLoading,
+  query,
+  selectedType,
+  peek,
+  pageIndex,
+  totalCount,
+  hasNextPage,
+  rowRefs,
+  setActiveIndex,
+  setDraftQuery,
+  onSearch,
+}: {
+  items: readonly WorkRecordBrowseItem[];
+  isLoading: boolean;
+  query: string | undefined;
+  selectedType: WorkAllRecordsEntity | undefined;
+  peek: ReturnType<typeof parsePeekRecord>;
+  pageIndex: number;
+  totalCount: number;
+  hasNextPage: boolean;
+  rowRefs: RefObject<Array<HTMLButtonElement | null>>;
+  setActiveIndex: (index: number) => void;
+  setDraftQuery: (next: string) => void;
+  onSearch: SearchPatch;
+}) {
+  if (isLoading) {
+    return (
+      <div className="grid gap-2 p-3">
+        <Skeleton className="h-9 w-full" />
+        <Skeleton className="h-9 w-full" />
+        <Skeleton className="h-9 w-full" />
+        <Skeleton className="h-9 w-full" />
+      </div>
+    );
+  }
+  if (items.length === 0) {
+    return (
+      <div className="grid justify-items-start gap-2 p-6 text-sm">
+        <p className="text-muted-foreground">
+          {query
+            ? `No record matches “${query}”.`
+            : selectedType === "usda-food"
+              ? "No USDA foods are linked to a product yet. Search the USDA catalog to browse all foods."
+              : selectedType
+                ? `No ${workRecordTypeLabel(selectedType).toLowerCase()} yet.`
+                : "No records yet."}
+        </p>
+        <div className="flex flex-wrap gap-2">
+          {query && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setDraftQuery("");
+                onSearch({
+                  recordQuery: undefined,
+                  recordPage: undefined,
+                });
+              }}
+            >
+              Clear search
+            </Button>
+          )}
+          {selectedType === "usda-food" && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                onSearch({
+                  recordsView: "usda",
+                  recordQuery: undefined,
+                  recordPage: undefined,
+                })
+              }
+            >
+              <UsdaFoodIcon aria-hidden className="size-3.5" />
+              Open USDA catalog
+            </Button>
+          )}
+        </div>
+      </div>
+    );
+  }
+  return (
+    <>
+      <StaticTable
+        rows={items}
+        rowKey={(item) => `${item.entity}:${item.id}`}
+        rowClassName={(item) =>
+          peek?.entity === item.entity && peek.id === item.id
+            ? "bg-fill-2"
+            : "hover:bg-fill-1"
+        }
+        columns={[
+          {
+            id: "record",
+            header: "Record",
+            cellClassName: "max-w-72 min-w-0",
+            cell: (item, index) => {
+              const selected =
+                peek?.entity === item.entity && peek.id === item.id;
+              return (
+                <button
+                  ref={(element) => {
+                    rowRefs.current[index] = element;
+                  }}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => {
+                    setActiveIndex(index);
+                    onSearch({
+                      peekRecord: selected
+                        ? undefined
+                        : formatPeekRecord(item.entity, item.id),
+                    });
+                  }}
+                  className="flex w-full min-w-0 items-start gap-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:min-h-11 max-sm:items-center"
+                >
+                  <EntityIcon
+                    entity={item.entity}
+                    className="mt-0.5 size-4 shrink-0"
+                    aria-hidden
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span
+                      className="block truncate font-medium text-foreground-strong"
+                      title={item.name}
+                    >
+                      {item.name}
+                    </span>
+                    <span className="block truncate text-xs text-muted-foreground">
+                      {entityRoster[item.entity].singular}
+                    </span>
+                  </span>
+                </button>
+              );
+            },
+          },
+          {
+            id: "keyFact",
+            header: "Key fact",
+            cellClassName: "max-w-40 text-xs text-muted-foreground",
+            cell: (item) => {
+              const keyFact = keyFactDisplay(item);
+              return keyFact ? (
+                <span
+                  className={cn(
+                    "block truncate tabular-nums",
+                    item.keyFactNegative && "text-positive",
+                  )}
+                  title={keyFact}
+                >
+                  {keyFact}
+                </span>
+              ) : (
+                <span aria-hidden>—</span>
+              );
+            },
+          },
+          {
+            id: "score",
+            header: "Score",
+            align: "right",
+            numeric: true,
+            cell: (item) => <ScoreCell item={item} />,
+          },
+          {
+            id: "checks",
+            header: "Checks",
+            cell: (item) => <ChecksBadge item={item} />,
+          },
+          {
+            id: "work",
+            header: "Work",
+            headClassName: "pr-3",
+            cellClassName: "pr-3 text-xs whitespace-nowrap",
+            cell: (item) => {
+              const work = recordWorkSummary(item);
+              return (
+                <span
+                  className={
+                    work.active
+                      ? "font-medium text-foreground"
+                      : "text-muted-foreground"
+                  }
+                >
+                  {work.label}
+                </span>
+              );
+            },
+          },
+        ]}
+      />
+      <PaginationBar
+        pageIndex={pageIndex}
+        pageSize={WORK_ALL_RECORDS_PAGE_SIZE}
+        totalCount={totalCount}
+        itemCount={items.length}
+        hasNextPage={hasNextPage}
+        onPageChange={(next) =>
+          onSearch(
+            {
+              recordPage: next === 0 ? undefined : next,
+              peekRecord: undefined,
+            },
+            true,
+          )
+        }
+      />
+    </>
+  );
+}
+
 /**
- * Work → All records view (PR 2).
+ * Work → All records view.
  *
  * Browses and searches all 39 visible record types (including healthy records
  * and linked USDA foods) with per-type counts verified against each owning
@@ -1014,127 +1565,25 @@ export function WorkAllRecords({
     setActiveIndex(-1);
   }, [selectedType, subView]);
 
-  // 1) Verified per-type counts for all 39 types (single round trip).
   const countsQuery = useQuery(workRecords.counts.queryOptions({}));
   const totalKnown = countsQuery.data?.totalKnown;
   useEffect(() => {
     onTotalCountChange?.(totalKnown);
   }, [onTotalCountChange, totalKnown]);
 
-  // 2) Route the active records read through the owning generic list API
-  // wherever possible (single-type `entity.list` with narrow projection, or
-  // `usdaFood.list` with `linkedProductsOnly: true`), falling back to
-  // `workRecords.browse` only for cross-type All types or the 7 entities
-  // without a native text filter.
-  const directListEntity =
-    subView === "records" && selectedType && isListEntity(selectedType)
-      ? selectedType
-      : undefined;
-  const directFilters = directListEntity
-    ? directListSearchFilter(directListEntity, query)
-    : null;
-  const useDirectEntityList = Boolean(
-    directListEntity && directFilters !== null,
-  );
-  const useDirectUsdaLinked =
-    subView === "records" && selectedType === "usda-food";
-  const useWorkBrowse =
-    subView === "records" && !useDirectEntityList && !useDirectUsdaLinked;
-
-  const directListPlan =
-    useDirectEntityList && directListEntity && directFilters !== null
-      ? entityListFor(directListEntity).selectedListQueryPlan({
-          filters: directFilters,
-          fields: listProjectionFields(directListEntity),
-          pagination: { pageIndex, pageSize: WORK_ALL_RECORDS_PAGE_SIZE },
-          includeCount: true,
-          includeTotals: false,
-          includeSummaries: false,
-          includeActions: false,
-        })
-      : null;
-
-  const directEntityQuery = useQuery({
-    queryKey: directListPlan?.queryKey ?? ["work-all-records", "entity-noop"],
-    queryFn: ({ signal }) => directListPlan!.execute(signal),
-    meta: directListPlan?.meta,
-    enabled: Boolean(useDirectEntityList && directListPlan),
-  });
-
-  const directUsdaQuery = useQuery({
-    ...usdaFood.list.queryOptions({
-      filters: {
-        nameFilter: query,
-        foodsOnly: true,
-        linkedProductsOnly: true,
-      },
-      sort: query
-        ? [{ orderBy: "relevance", direction: "asc" }]
-        : [{ orderBy: "fdc_id", direction: "asc" }],
-      pagination: { pageIndex, pageSize: WORK_ALL_RECORDS_PAGE_SIZE },
-    }),
-    enabled: useDirectUsdaLinked,
-  });
-
-  const browseQuery = useQuery({
-    ...workRecords.browse.queryOptions({
-      type: selectedType,
+  const { activeQuery, items, totalCount, hasNextPage, partialWarnings } =
+    useWorkAllRecordsData({
+      selectedType,
       query,
       pageIndex,
-      pageSize: WORK_ALL_RECORDS_PAGE_SIZE,
-    }),
-    enabled: useWorkBrowse,
-  });
-
-  const activeQuery = useDirectEntityList
-    ? directEntityQuery
-    : useDirectUsdaLinked
-      ? directUsdaQuery
-      : browseQuery;
-
-  const items: WorkRecordBrowseItem[] =
-    useDirectEntityList && directListEntity
-      ? (directEntityQuery.data?.items ?? []).map((row) =>
-          browseItemFromEntityRow(
-            directListEntity,
-            row as Record<string, unknown>,
-          ),
-        )
-      : useDirectUsdaLinked
-        ? (directUsdaQuery.data?.items ?? []).map(browseItemFromUsdaRow)
-        : (browseQuery.data?.items ?? []);
-
-  const totalCount = useDirectEntityList
-    ? (directEntityQuery.data?.meta.totalCount ?? 0)
-    : useDirectUsdaLinked
-      ? (directUsdaQuery.data?.meta.totalCount ?? 0)
-      : (browseQuery.data?.totalCount ?? 0);
-
-  const hasNextPage = useDirectEntityList
-    ? (directEntityQuery.data?.meta.hasNextPage ?? false)
-    : useDirectUsdaLinked
-      ? (directUsdaQuery.data?.meta.hasNextPage ?? false)
-      : (browseQuery.data?.hasNextPage ?? false);
-
-  const partialWarnings: string[] = [];
-  if (browseQuery.data?.partialWarnings.length) {
-    partialWarnings.push(...browseQuery.data.partialWarnings);
-  } else if (
-    countsQuery.data &&
-    !countsQuery.data.usdaLinked.available &&
-    (!selectedType || selectedType === "usda-food")
-  ) {
-    partialWarnings.push(
-      countsQuery.data.usdaLinked.error ??
-        "Linked USDA foods are unavailable right now.",
-    );
-  }
+      subView,
+      countsData: countsQuery.data,
+    });
 
   const peekedItem = peek
     ? items.find((item) => item.entity === peek.entity && item.id === peek.id)
     : undefined;
 
-  // Keyboard shortcuts: J/K step rows, Escape closes peek or clears search.
   useScopedHotkeys(
     (event) => {
       if (event.key === "j" || event.key === "J") {
@@ -1189,35 +1638,6 @@ export function WorkAllRecords({
       ? dataChecksByEntity[selectedType].options.length
       : 0;
 
-  const pickerOptions = [
-    {
-      value: "all",
-      label: countsQuery.data
-        ? `All types (${formatCount(countsQuery.data.totalKnown)})`
-        : "All types",
-    },
-    ...WORK_RECORD_ORDER.map((entity) => {
-      const count =
-        entity === "usda-food"
-          ? countsQuery.data?.usdaLinked.available
-            ? countsQuery.data.usdaLinked.count
-            : null
-          : countsQuery.data?.counts[entity];
-      const suffix =
-        entity === "usda-food" &&
-        countsQuery.data &&
-        !countsQuery.data.usdaLinked.available
-          ? " (unavailable)"
-          : count !== undefined && count !== null
-            ? ` (${formatCount(count)})`
-            : "";
-      return {
-        value: entity,
-        label: `${workRecordTypeLabel(entity)}${suffix}`,
-      };
-    }),
-  ];
-
   const selectType = (nextType: WorkAllRecordsEntity | undefined) => {
     onSearch({
       recordType: nextType,
@@ -1236,138 +1656,19 @@ export function WorkAllRecords({
       />
 
       <div className="grid min-w-0 content-start gap-3">
-        {/* Toolbar */}
-        <div className="flex flex-wrap items-center gap-2">
-          <search
-            aria-label="Search All records"
-            className="min-w-0 flex-auto basis-56 sm:max-w-xs"
-          >
-            <form
-              className="flex min-w-0 items-center gap-2"
-              onSubmit={(event) => {
-                event.preventDefault();
-                onSearch(
-                  {
-                    recordQuery: draftQuery.trim().slice(0, 200) || undefined,
-                    recordPage: undefined,
-                    peekRecord: undefined,
-                  },
-                  true,
-                );
-              }}
-            >
-              <SearchField
-                label="Find a record"
-                placeholder={
-                  selectedType
-                    ? `Find ${workRecordTypeLabel(selectedType).toLowerCase()}`
-                    : "Find a record"
-                }
-                value={draftQuery}
-                onChange={setDraftQuery}
-                onClear={() => {
-                  setDraftQuery("");
-                  onSearch(
-                    {
-                      recordQuery: undefined,
-                      recordPage: undefined,
-                      peekRecord: undefined,
-                    },
-                    true,
-                  );
-                }}
-                className="min-w-0 flex-1"
-                hotkey
-              />
-              <Button
-                type="submit"
-                variant="outline"
-                size="sm"
-                className="max-sm:min-h-11"
-              >
-                Search
-              </Button>
-            </form>
-          </search>
+        <WorkAllRecordsToolbar
+          selectedType={selectedType}
+          query={query}
+          draftQuery={draftQuery}
+          setDraftQuery={setDraftQuery}
+          checklistCount={checklistCount}
+          checklistOpen={checklistOpen}
+          setChecklistOpen={setChecklistOpen}
+          countsData={countsQuery.data}
+          selectType={selectType}
+          onSearch={onSearch}
+        />
 
-          <div className="w-full sm:w-52 lg:hidden">
-            <Picker
-              mode="choose"
-              label="Record type"
-              options={pickerOptions}
-              value={selectedType ?? "all"}
-              onValueChange={(value) => {
-                if (!value || value === "all") {
-                  selectType(undefined);
-                  return;
-                }
-                const next = WORK_RECORD_ORDER.find(
-                  (candidate) => candidate === value,
-                );
-                if (next) selectType(next);
-              }}
-            />
-          </div>
-
-          {selectedType && checklistCount > 0 && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              aria-expanded={checklistOpen}
-              onClick={() => setChecklistOpen((open) => !open)}
-              className="max-sm:min-h-11"
-            >
-              {checklistOpen ? (
-                <ChevronDownIcon aria-hidden className="size-3.5" />
-              ) : (
-                <ChevronRightIcon aria-hidden className="size-3.5" />
-              )}
-              {entityPluralLabel(selectedType)} checklist,{" "}
-              {countLabel(checklistCount, "check")}
-            </Button>
-          )}
-
-          {(selectedType || query) && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                setDraftQuery("");
-                onSearch({
-                  recordType: undefined,
-                  recordQuery: undefined,
-                  recordPage: undefined,
-                  peekRecord: undefined,
-                });
-              }}
-              className="text-link max-sm:min-h-11"
-            >
-              Clear
-            </Button>
-          )}
-
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() =>
-              onSearch({
-                recordsView: "usda",
-                recordQuery: undefined,
-                recordPage: undefined,
-                peekRecord: undefined,
-              })
-            }
-            className="max-sm:min-h-11 sm:ml-auto"
-          >
-            <UsdaFoodIcon aria-hidden className="size-3.5 text-domain-cook" />
-            USDA catalog
-          </Button>
-        </div>
-
-        {/* Coverage / source availability notice */}
         {countsQuery.isError && (
           <QueryError query={countsQuery} title="Record counts" />
         )}
@@ -1387,7 +1688,6 @@ export function WorkAllRecords({
           <TypeChecklistTable entity={selectedType} />
         )}
 
-        {/* Main table + Record Peek split */}
         {activeQuery.isError ? (
           <QueryError
             query={activeQuery}
@@ -1408,184 +1708,19 @@ export function WorkAllRecords({
                 peek && "max-sm:hidden",
               )}
             >
-              {activeQuery.isLoading ? (
-                <div className="grid gap-2 p-3">
-                  <Skeleton className="h-9 w-full" />
-                  <Skeleton className="h-9 w-full" />
-                  <Skeleton className="h-9 w-full" />
-                  <Skeleton className="h-9 w-full" />
-                </div>
-              ) : items.length === 0 ? (
-                <div className="grid justify-items-start gap-2 p-6 text-sm">
-                  <p className="text-muted-foreground">
-                    {query
-                      ? `No record matches “${query}”.`
-                      : selectedType === "usda-food"
-                        ? "No USDA foods are linked to a product yet. Search the USDA catalog to browse all foods."
-                        : selectedType
-                          ? `No ${workRecordTypeLabel(selectedType).toLowerCase()} yet.`
-                          : "No records yet."}
-                  </p>
-                  <div className="flex flex-wrap gap-2">
-                    {query && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => {
-                          setDraftQuery("");
-                          onSearch({
-                            recordQuery: undefined,
-                            recordPage: undefined,
-                          });
-                        }}
-                      >
-                        Clear search
-                      </Button>
-                    )}
-                    {selectedType === "usda-food" && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() =>
-                          onSearch({
-                            recordsView: "usda",
-                            recordQuery: undefined,
-                            recordPage: undefined,
-                          })
-                        }
-                      >
-                        <UsdaFoodIcon aria-hidden className="size-3.5" />
-                        Open USDA catalog
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <StaticTable
-                  rows={items}
-                  rowKey={(item) => `${item.entity}:${item.id}`}
-                  rowClassName={(item) =>
-                    peek?.entity === item.entity && peek.id === item.id
-                      ? "bg-fill-2"
-                      : "hover:bg-fill-1"
-                  }
-                  columns={[
-                    {
-                      id: "record",
-                      header: "Record",
-                      cell: (item, index) => {
-                        const selected =
-                          peek?.entity === item.entity && peek.id === item.id;
-                        return (
-                          <button
-                            ref={(element) => {
-                              rowRefs.current[index] = element;
-                            }}
-                            type="button"
-                            aria-pressed={selected}
-                            onClick={() => {
-                              setActiveIndex(index);
-                              onSearch({
-                                peekRecord: selected
-                                  ? undefined
-                                  : formatPeekRecord(item.entity, item.id),
-                              });
-                            }}
-                            className="flex w-full min-w-0 items-start gap-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:min-h-11 max-sm:items-center"
-                          >
-                            <EntityIcon
-                              entity={item.entity}
-                              className="mt-0.5 size-4 shrink-0"
-                              aria-hidden
-                            />
-                            <span className="min-w-0 flex-1">
-                              <span
-                                className="block truncate font-medium text-foreground-strong"
-                                title={item.name}
-                              >
-                                {item.name}
-                              </span>
-                              <span className="block truncate text-xs text-muted-foreground">
-                                {entityRoster[item.entity].singular}
-                              </span>
-                            </span>
-                          </button>
-                        );
-                      },
-                    },
-                    {
-                      id: "keyFact",
-                      header: "Key fact",
-                      cellClassName: "max-w-52 text-xs text-muted-foreground",
-                      cell: (item) => {
-                        const keyFact = keyFactDisplay(item);
-                        return keyFact ? (
-                          <span
-                            className={cn(
-                              "block truncate tabular-nums",
-                              item.keyFactNegative && "text-positive",
-                            )}
-                            title={keyFact}
-                          >
-                            {keyFact}
-                          </span>
-                        ) : (
-                          <span aria-hidden>—</span>
-                        );
-                      },
-                    },
-                    {
-                      id: "score",
-                      header: "Score",
-                      align: "right",
-                      numeric: true,
-                      cell: (item) => <ScoreCell item={item} />,
-                    },
-                    {
-                      id: "checks",
-                      header: "Checks",
-                      cell: (item) => <ChecksBadge item={item} />,
-                    },
-                    {
-                      id: "work",
-                      header: "Work",
-                      cellClassName: "text-xs whitespace-nowrap",
-                      cell: (item) => {
-                        const work = recordWorkSummary(item);
-                        return (
-                          <span
-                            className={
-                              work.active
-                                ? "font-medium text-foreground"
-                                : "text-muted-foreground"
-                            }
-                          >
-                            {work.label}
-                          </span>
-                        );
-                      },
-                    },
-                  ]}
-                />
-              )}
-
-              <PaginationBar
+              <WorkAllRecordsTable
+                items={items}
+                isLoading={activeQuery.isLoading}
+                query={query}
+                selectedType={selectedType}
+                peek={peek}
                 pageIndex={pageIndex}
-                pageSize={WORK_ALL_RECORDS_PAGE_SIZE}
                 totalCount={totalCount}
-                itemCount={items.length}
                 hasNextPage={hasNextPage}
-                onPageChange={(next) =>
-                  onSearch(
-                    {
-                      recordPage: next === 0 ? undefined : next,
-                      peekRecord: undefined,
-                    },
-                    true,
-                  )
-                }
+                rowRefs={rowRefs}
+                setActiveIndex={setActiveIndex}
+                setDraftQuery={setDraftQuery}
+                onSearch={onSearch}
               />
             </div>
 

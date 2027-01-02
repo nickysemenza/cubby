@@ -30,7 +30,10 @@ import { listOperations } from "~/server/entity-kernel/list-operations";
 import { loadKernelScaffold } from "~/server/entity-kernel/scaffold-loader";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import { labelSql } from "~/server/generic/entity-graph/repo/record-label";
-import { findLexicalSearchCandidates } from "~/server/generic/search/service/search.service";
+import {
+  countLexicalSearchCandidates,
+  findLexicalSearchCandidates,
+} from "~/server/generic/search/service/search.service";
 import { createLogger } from "~/server/observability/log";
 
 const log = createLogger("workRecords");
@@ -50,9 +53,6 @@ const NATIVE_TEXT_FILTER_KEY: Partial<Record<ListEntity, string>> = {
   shopOrder: "search",
   artist: "search",
 };
-
-const MAX_FALLBACK_MATCHES_PER_ENTITY = 50;
-const MAX_LEXICAL_CANDIDATES = 200;
 
 export type WorkRecordsContext = EntityKernelContext & {
   usdaService: NonNullable<EntityKernelContext["usdaService"]>;
@@ -340,29 +340,58 @@ async function readLinkedUsdaSlice(
  * `place`, `outing`, `inventorySet`, `price`). Returns only matched shortcodes
  * so row projection still goes through `listOperations(entity).listFields`.
  */
-async function findFallbackShortcodes(
+async function findFallbackShortcodesSlice(
   db: Database,
   entity: ListEntity,
   query: string,
-  limit: number,
-): Promise<string[]> {
+  offset: number,
+  take: number,
+): Promise<{ shortcodes: string[]; totalCount: number }> {
   const scaffold = await loadKernelScaffold(entity);
   const table = SHORTCODE_TABLE[entity];
-  if (!scaffold || !table) return [];
+  if (!scaffold || !table) return { shortcodes: [], totalCount: 0 };
   const baseWhere = await scaffold.prepareWhere(db, {});
   const titleExpr = await labelSql(entity, "");
   const escaped = query.replaceAll(/[\\%_]/g, (match) => `\\${match}`);
   const pattern = `%${escaped}%`;
   const textMatch = sql`(${table.shortcode} ILIKE ${pattern} ESCAPE '\\' OR (${titleExpr})::text ILIKE ${pattern} ESCAPE '\\')`;
   const where = baseWhere ? and(baseWhere, textMatch) : textMatch;
-  const rows = await getDb(db).execute<{ shortcode: string }>(sql`
-    SELECT ${table.shortcode} AS shortcode
+  if (take <= 0) {
+    const countRows = await getDb(db).execute<{ total: number }>(sql`
+      SELECT count(*)::int AS total
+      FROM ${table}
+      WHERE ${where}
+    `);
+    return {
+      shortcodes: [],
+      totalCount: Number(countRows.rows[0]?.total ?? 0),
+    };
+  }
+  const rows = await getDb(db).execute<{ shortcode: string; total: number }>(
+    sql`
+      SELECT ${table.shortcode} AS shortcode, count(*) OVER ()::int AS total
+      FROM ${table}
+      WHERE ${where}
+      ORDER BY ${table.shortcode} ASC
+      LIMIT ${take} OFFSET ${offset}
+    `,
+  );
+  if (rows.rows.length > 0) {
+    return {
+      shortcodes: rows.rows.map((row) => row.shortcode),
+      totalCount: Number(rows.rows[0]?.total ?? 0),
+    };
+  }
+  if (offset === 0) return { shortcodes: [], totalCount: 0 };
+  const countRows = await getDb(db).execute<{ total: number }>(sql`
+    SELECT count(*)::int AS total
     FROM ${table}
     WHERE ${where}
-    ORDER BY ${table.shortcode} ASC
-    LIMIT ${limit}
   `);
-  return rows.rows.map((row) => row.shortcode);
+  return {
+    shortcodes: [],
+    totalCount: Number(countRows.rows[0]?.total ?? 0),
+  };
 }
 
 async function hydrateByShortcodes(
@@ -426,19 +455,19 @@ async function searchSingleListEntity(
       [nativeKey]: query,
     });
   }
-  const matchedCodes = await findFallbackShortcodes(
+  const offset = pageIndex * pageSize;
+  const { shortcodes, totalCount } = await findFallbackShortcodesSlice(
     context.db,
     entity,
     query,
-    Math.min(200, (pageIndex + 1) * pageSize + 1),
+    offset,
+    pageSize,
   );
-  const offset = pageIndex * pageSize;
-  const pageCodes = matchedCodes.slice(offset, offset + pageSize);
   const items = await hydrateByShortcodes(
     context,
-    pageCodes.map((id) => ({ entity, id })),
+    shortcodes.map((id) => ({ entity, id })),
   );
-  return { items, totalCount: matchedCodes.length };
+  return { items, totalCount };
 }
 
 const browseInputSchema = z.object({
@@ -586,140 +615,190 @@ export async function browseWorkRecords(
     };
   }
 
-  // 2) General text search across searchable entities (1 indexed query),
-  // non-searchable entities with live rows, and linked USDA foods.
+  // 2) General text search across searchable entities (indexed lexical count +
+  // offset), non-searchable entities with live rows, and linked USDA foods.
+  // Compute exact counts per bucket first so totals stay stable across pages
+  // and only buckets overlapping `[pageStart, pageEnd)` are hydrated.
   const summary = await readWorkRecordCounts(context, now);
   const nonSearchableEntities = listEntities.filter(
     (entity) =>
       !SEARCHABLE_SET.has(entity) && (summary.counts[entity] ?? 0) > 0,
   );
-  const lexicalLimit = Math.min(
-    MAX_LEXICAL_CANDIDATES,
-    (pageIndex + 1) * pageSize + 50,
+  const listEntitySet = new Set<string>(listEntities);
+  const searchableListKinds = searchableEntities.filter((entity) =>
+    listEntitySet.has(entity),
   );
 
-  const [lexicalCandidates, nonSearchableResults, usdaResult] =
-    await Promise.all([
-      findLexicalSearchCandidates(
-        context.db,
-        { query, limit: lexicalLimit },
-        MAX_LEXICAL_CANDIDATES,
-      ),
-      mapConcurrently(nonSearchableEntities, 3, async (entity) => {
-        const nativeKey = NATIVE_TEXT_FILTER_KEY[entity];
-        if (nativeKey) {
-          const result = await readEntitySlice(
-            context,
-            entity,
-            0,
-            MAX_FALLBACK_MATCHES_PER_ENTITY,
-            { [nativeKey]: query },
-          );
-          return result.items;
-        }
-        const codes = await findFallbackShortcodes(
-          context.db,
-          entity,
-          query,
-          MAX_FALLBACK_MATCHES_PER_ENTITY,
-        );
-        return hydrateByShortcodes(
+  const [lexicalTotal, nonSearchableCounts, usdaTotal] = await Promise.all([
+    countLexicalSearchCandidates(context.db, {
+      query,
+      entityKinds: searchableListKinds,
+    }),
+    mapConcurrently(nonSearchableEntities, 3, async (entity) => {
+      const nativeKey = NATIVE_TEXT_FILTER_KEY[entity];
+      if (nativeKey) {
+        const operations = await listOperations(entity);
+        const page = await operations.listFields(
           context,
-          codes.map((id) => ({ entity, id })),
+          {
+            filters: { [nativeKey]: query },
+            pagination: { pageIndex: 0, pageSize: 1 },
+            includeCount: true,
+            includeTotals: false,
+            includeSummaries: false,
+            includeActions: false,
+          },
+          ["id"],
         );
-      }),
-      summary.usdaLinked.available
-        ? summary.usdaLinked.count && summary.usdaLinked.count > 0
-          ? readLinkedUsdaSlice(
-              context,
-              0,
-              MAX_FALLBACK_MATCHES_PER_ENTITY,
+        return { entity, count: page.meta.totalCount ?? 0 };
+      }
+      const { totalCount } = await findFallbackShortcodesSlice(
+        context.db,
+        entity,
+        query,
+        0,
+        0,
+      );
+      return { entity, count: totalCount };
+    }),
+    summary.usdaLinked.available
+      ? summary.usdaLinked.count && summary.usdaLinked.count > 0
+        ? context.usdaService
+            .listFoods(
               query,
-            ).catch((error) => {
+              undefined,
+              { orderBy: "relevance", direction: "asc" },
+              { pageIndex: 0, pageSize: 1 },
+              true,
+              undefined,
+              true,
+            )
+            .then((result) => result.count)
+            .catch((error) => {
               log.warn("Linked USDA search failed", { error });
               partialWarnings.push(
                 "Linked USDA foods could not be searched right now.",
               );
-              return { items: [] as WorkRecordBrowseItem[], totalCount: 0 };
+              return 0;
             })
-          : Promise.resolve({
-              items: [] as WorkRecordBrowseItem[],
-              totalCount: 0,
-            })
-        : Promise.resolve(
-            (() => {
-              partialWarnings.push(
-                "Linked USDA foods are unavailable right now; local records are shown below.",
-              );
-              return { items: [] as WorkRecordBrowseItem[], totalCount: 0 };
-            })(),
-          ),
-    ]);
+        : Promise.resolve(0)
+      : Promise.resolve(
+          (() => {
+            partialWarnings.push(
+              "Linked USDA foods are unavailable right now; local records are shown below.",
+            );
+            return 0;
+          })(),
+        ),
+  ]);
 
-  // Build ordered candidate entries so only the current page's lexical hits
-  // get hydrated through `listOperations(entity).listFields`.
-  type CandidateEntry =
-    | { kind: "lexical"; entity: ListEntity; id: string }
-    | { kind: "hydrated"; item: WorkRecordBrowseItem };
+  type SearchBucket =
+    | { kind: "lexical"; count: number }
+    | { kind: "nonSearchable"; entity: ListEntity; count: number }
+    | { kind: "usda"; count: number };
 
-  const seen = new Set<string>();
-  const combined: CandidateEntry[] = [];
+  const buckets: SearchBucket[] = [
+    ...(lexicalTotal > 0
+      ? [{ kind: "lexical" as const, count: lexicalTotal }]
+      : []),
+    ...nonSearchableCounts
+      .filter(({ count }) => count > 0)
+      .map(({ entity, count }) => ({
+        kind: "nonSearchable" as const,
+        entity,
+        count,
+      })),
+    ...(usdaTotal > 0 ? [{ kind: "usda" as const, count: usdaTotal }] : []),
+  ];
 
-  for (const hit of lexicalCandidates) {
-    const entity = listEntities.find(
-      (candidate) => candidate === hit.entityKind,
-    );
-    if (!entity) continue;
-    const key = `${entity}:${hit.id}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    combined.push({ kind: "lexical", entity, id: hit.id });
-  }
-  for (const group of nonSearchableResults) {
-    for (const item of group) {
-      const key = `${item.entity}:${item.id}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      combined.push({ kind: "hydrated", item });
-    }
-  }
-  for (const item of usdaResult.items) {
-    const key = `${item.entity}:${item.id}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    combined.push({ kind: "hydrated", item });
-  }
-
+  const totalCount = buckets.reduce((sum, bucket) => sum + bucket.count, 0);
   const pageStart = pageIndex * pageSize;
-  const pageSlice = combined.slice(pageStart, pageStart + pageSize);
-  const lexicalRefs = pageSlice
-    .filter(
-      (entry): entry is Extract<CandidateEntry, { kind: "lexical" }> =>
-        entry.kind === "lexical",
-    )
-    .map(({ entity, id }) => ({ entity, id }));
-  const hydratedLexical = await hydrateByShortcodes(context, lexicalRefs);
-  const hydratedMap = new Map(
-    hydratedLexical.map((item) => [`${item.entity}:${item.id}`, item]),
-  );
+  const pageEnd = pageStart + pageSize;
+  let cursor = 0;
+  const slices: Array<{
+    bucket: SearchBucket;
+    offset: number;
+    take: number;
+  }> = [];
 
-  const items: WorkRecordBrowseItem[] = [];
-  for (const entry of pageSlice) {
-    if (entry.kind === "hydrated") {
-      items.push(entry.item);
-    } else {
-      const item = hydratedMap.get(`${entry.entity}:${entry.id}`);
-      if (item) items.push(item);
-    }
+  for (const bucket of buckets) {
+    const bucketStart = cursor;
+    const bucketEnd = cursor + bucket.count;
+    cursor = bucketEnd;
+    if (bucketEnd <= pageStart) continue;
+    if (bucketStart >= pageEnd) break;
+    const sliceStart = Math.max(0, pageStart - bucketStart);
+    const sliceEnd = Math.min(bucket.count, pageEnd - bucketStart);
+    slices.push({
+      bucket,
+      offset: sliceStart,
+      take: sliceEnd - sliceStart,
+    });
   }
 
+  const hydratedSlices = await mapConcurrently(slices, 3, async (slice) => {
+    if (slice.bucket.kind === "lexical") {
+      const hits = await findLexicalSearchCandidates(
+        context.db,
+        {
+          query,
+          entityKinds: searchableListKinds,
+          offset: slice.offset,
+          limit: slice.take,
+        },
+        slice.take,
+      );
+      const refs = hits.flatMap((hit) => {
+        const entity = listEntities.find(
+          (candidate) => candidate === hit.entityKind,
+        );
+        return entity ? [{ entity, id: hit.id }] : [];
+      });
+      return hydrateByShortcodes(context, refs);
+    }
+    if (slice.bucket.kind === "usda") {
+      try {
+        return (
+          await readLinkedUsdaSlice(context, slice.offset, slice.take, query)
+        ).items;
+      } catch (error) {
+        log.warn("Linked USDA search slice failed", { error });
+        partialWarnings.push(
+          "Linked USDA foods could not be searched right now.",
+        );
+        return [];
+      }
+    }
+    const { entity } = slice.bucket;
+    const nativeKey = NATIVE_TEXT_FILTER_KEY[entity];
+    if (nativeKey) {
+      return (
+        await readEntitySlice(context, entity, slice.offset, slice.take, {
+          [nativeKey]: query,
+        })
+      ).items;
+    }
+    const { shortcodes } = await findFallbackShortcodesSlice(
+      context.db,
+      entity,
+      query,
+      slice.offset,
+      slice.take,
+    );
+    return hydrateByShortcodes(
+      context,
+      shortcodes.map((id) => ({ entity, id })),
+    );
+  });
+
+  const items = hydratedSlices.flat();
   return {
     observedAt: summary.observedAt,
     items,
-    totalCount: combined.length,
+    totalCount,
     pageIndex,
     pageSize,
-    hasNextPage: pageStart + pageSize < combined.length,
+    hasNextPage: pageEnd < totalCount,
     partialWarnings,
   };
 }

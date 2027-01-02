@@ -475,9 +475,7 @@ export async function beginMailSettlement(
       if (!holder?.id) continue;
       // Settlement asked whether they are one before it could read the choice.
       if (await keepApart(tx, settled[0], holder.id, named))
-        await openGroupedDuplicateSettlementReview(tx, holder.id, {
-          emptyOnly: true,
-        });
+        await openGroupedDuplicateSettlementReview(tx, holder.id);
     }
     return bookedFills;
   };

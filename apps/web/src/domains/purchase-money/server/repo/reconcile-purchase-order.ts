@@ -89,6 +89,7 @@ import {
 import { allocationSetViolation } from "~/domains/financial-transaction/server/policy/allocation-set";
 import { bookingAction } from "~/domains/financial-transaction/server/policy/booking-action";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
+import { identitySubjectPairKey } from "~/domains/financial-transaction/server/policy/finance-duplicate-convergence";
 import { paymentAmountKey } from "~/domains/financial-transaction/server/policy/payment-amount-key";
 import {
   availableSpendingMinor,
@@ -107,6 +108,7 @@ import {
   POSTING_WINDOW_DAYS,
   withinPostingDateWindow,
 } from "~/domains/financial-transaction/server/policy/settlement-window";
+import { loadDistinctFinancePairs } from "~/domains/financial-transaction/server/repo/finance-duplicate-convergence";
 import {
   commitSettlementAllocations,
   restoreSettlementAllocations,
@@ -401,6 +403,7 @@ import {
   computeChanges,
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
+import { parseLikelyDuplicateMetadata } from "~/server/generic/duplicates/storage";
 import {
   findUnsettledOrdersWithBankDuplicatesDetailed,
   purchasePairKey,
@@ -4639,11 +4642,33 @@ function isDelegatedSettlement(actor: ActorContext) {
   return actor.agentId?.startsWith("pi:") === true && !!piPublicationCheck();
 }
 
+function isStoredPurchaseDuplicateStillActive(
+  row: { clusterKey: string; metadata: Record<string, unknown> | null },
+  distinctPairs: ReadonlySet<string>,
+): boolean {
+  if (row.clusterKey !== "likelyDuplicates") return true;
+  const meta = parseLikelyDuplicateMetadata(row.metadata);
+  if (!meta) return true;
+  if (meta.members.kind === "pair") {
+    const [a, b] = meta.members.memberIds;
+    return !distinctPairs.has(
+      identitySubjectPairKey(`purchase:${a}`, `purchase:${b}`),
+    );
+  }
+  const { targetId, donorIds } = meta.members;
+  return donorIds.every(
+    (donorId) =>
+      !distinctPairs.has(
+        identitySubjectPairKey(`purchase:${targetId}`, `purchase:${donorId}`),
+      ),
+  );
+}
+
 /**
  * Holds delegated charge linking when the target order already has a competing
  * `proof` or `likely` Purchase duplicate (in the shared Likely duplicates list,
- * via live detection before async refresh runs, or on a pre-existing legacy
- * grouped review card). `possible` pairs and pairs marked `Different` do not
+ * via live detection before async refresh runs, or on an open grouped
+ * settlement review card). `possible` pairs and pairs marked `Different` do not
  * hold automatic matching.
  */
 async function assertDelegatedOrderHasNoOpenDuplicate(
@@ -4651,32 +4676,54 @@ async function assertDelegatedOrderHasNoOpenDuplicate(
   orderPurchaseId: string,
   options: { liveCheck: boolean },
 ): Promise<void> {
-  const [open] = await repositoryQueries(tx)
-    .select({ id: needsYouQuestion.id })
+  const openRows = await repositoryQueries(tx)
+    .select({
+      id: needsYouQuestion.id,
+      clusterKey: needsYouQuestion.clusterKey,
+      metadata: needsYouQuestion.metadata,
+    })
     .from(needsYouQuestion)
     .where(
       or(
         openListedPurchaseDuplicateForOrder(orderPurchaseId),
         openGroupedReviewForOrder(orderPurchaseId),
       ),
-    )
-    .limit(1);
-  if (open) {
-    throw createAppError(
-      "MACHINERY_DECISION_NOT_OFFERED",
-      "Review the competing payments before linking this charge.",
     );
+  if (openRows.length > 0) {
+    const hasGrouped = openRows.some(
+      (row) => row.clusterKey !== "likelyDuplicates",
+    );
+    if (hasGrouped) {
+      throw createAppError(
+        "MACHINERY_DECISION_NOT_OFFERED",
+        "Review the competing payments before linking this charge.",
+      );
+    }
+    const distinctPairs = await loadDistinctFinancePairs(tx);
+    if (
+      openRows.some((row) =>
+        isStoredPurchaseDuplicateStillActive(row, distinctPairs),
+      )
+    ) {
+      throw createAppError(
+        "MACHINERY_DECISION_NOT_OFFERED",
+        "Review the competing payments before linking this charge.",
+      );
+    }
   }
   if (!options.liveCheck) return;
   const purchaseEntry = (await loadDuplicateTypeRegistry()).get("purchase");
   if (!purchaseEntry) return;
+  const orderId = parseEntityId("purchase", orderPurchaseId);
   const live = await purchaseEntry.detector.detect(tx, {
     kind: "ids",
-    ids: [parseEntityId("purchase", orderPurchaseId)],
+    ids: [orderId],
   });
   if (
     live.results.some(
-      (candidate) => candidate.rank === "proof" || candidate.rank === "likely",
+      (candidate) =>
+        (candidate.rank === "proof" || candidate.rank === "likely") &&
+        candidate.memberIds.includes(orderId),
     )
   ) {
     throw createAppError(
@@ -4707,9 +4754,7 @@ export async function refreshAllocatedOrderReview(
     .where(openGroupedReviewForOrder(orderPurchaseId))
     .limit(1);
   if (!open) return;
-  await openGroupedDuplicateSettlementReview(tx, orderPurchaseId, {
-    emptyOnly: true,
-  });
+  await openGroupedDuplicateSettlementReview(tx, orderPurchaseId);
 }
 
 async function deleteOpenGroupedDuplicateReviewsForOrder(
@@ -4744,9 +4789,7 @@ export async function dismissStaleGroupedDuplicateSettlementReviews(
     );
   if (openRows.length === 0) return 0;
 
-  const liveGroups = (
-    await findUnsettledOrdersWithBankDuplicatesDetailed(db)
-  ).filter((group) => group.isEmpty);
+  const liveGroups = await findUnsettledOrdersWithBankDuplicatesDetailed(db);
   const expectedKeyByOrder = new Map(
     liveGroups.map((group) => [
       group.orderUuid,
@@ -4784,9 +4827,7 @@ async function materializeGroupedDuplicateReviewsForLump(
   tx: Database,
   lumpPurchaseId: string,
 ): Promise<void> {
-  const groups = (
-    await findUnsettledOrdersWithBankDuplicatesDetailed(tx)
-  ).filter((group) => group.isEmpty);
+  const groups = await findUnsettledOrdersWithBankDuplicatesDetailed(tx);
   for (const group of groups) {
     const referencesLump =
       [...group.lumpUuidsByShortcode.values()].includes(lumpPurchaseId) ||
@@ -4794,7 +4835,6 @@ async function materializeGroupedDuplicateReviewsForLump(
     if (referencesLump) {
       await openGroupedDuplicateSettlementReview(tx, group.orderUuid, {
         group,
-        emptyOnly: true,
       });
     }
   }
@@ -4815,8 +4855,6 @@ export async function openGroupedDuplicateSettlementReview(
   options?: {
     config?: GroupedDuplicateSettlementConfig;
     probe?: boolean;
-    /** Only open/refresh cards for empty orders without a total; priced orders belong to Likely duplicates. */
-    emptyOnly?: boolean;
     /** The order's group, when the caller has just read them all. */
     group?: GroupedDuplicateSettlementResult;
   },
@@ -4829,7 +4867,7 @@ export async function openGroupedDuplicateSettlementReview(
         config: options?.config,
       })
     )[0];
-  if (!group || (options?.emptyOnly && !group.isEmpty)) {
+  if (!group) {
     if (!options?.probe) {
       await dismissOpenGroupedDuplicateReviewsForOrder(tx, orderPurchaseId);
     }
@@ -20128,9 +20166,7 @@ export async function reconcilePurchaseOrder(
         result.kind === "enriched_bank_purchase" ||
         result.kind === "noop")
     ) {
-      await openGroupedDuplicateSettlementReview(tx, result.purchaseId, {
-        emptyOnly: true,
-      });
+      await openGroupedDuplicateSettlementReview(tx, result.purchaseId);
     } else if (result.kind === "allocated_existing") {
       await refreshAllocatedOrderReview(tx, result.purchaseId);
     }

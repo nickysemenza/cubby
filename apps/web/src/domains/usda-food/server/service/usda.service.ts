@@ -126,21 +126,45 @@ export class USDAService {
   private async enrichFoodsWithLinkedProducts(
     foods: FoodSummaryCompact[],
   ): Promise<UsdaFoodListRow[]> {
-    const lookups = foods.map((food) => this.foodLookup(food));
-    const linkedByFood = this.getLinkedProductsBatch
+    const lookups: FoodLookupParam[] = [];
+    const lookupIndices: Array<{ fdcIdx: number; upcIdx: number | null }> = [];
+    for (const food of foods) {
+      const fdcIdx = lookups.length;
+      lookups.push({ kind: "fdc", fdc_id: food.fdc_id });
+      const upc = food.brandedFoodInfo?.gtin_upc;
+      let upcIdx: number | null = null;
+      if (upc !== undefined) {
+        upcIdx = lookups.length;
+        lookups.push({ kind: "upc", gtin_upc: upc });
+      }
+      lookupIndices.push({ fdcIdx, upcIdx });
+    }
+    const linkedByLookup = this.getLinkedProductsBatch
       ? await this.getLinkedProductsBatch(lookups)
       : await Promise.all(
           lookups.map((lookup) => this.getLinkedProducts(lookup)),
         );
-    if (linkedByFood.length !== foods.length) {
+    if (linkedByLookup.length !== lookups.length) {
       throw new Error("USDA product batch result cardinality mismatch");
     }
-    return foods.map((food, index) => ({
-      ...food,
-      description: food.foodInfo.description,
-      inferredUnitMappings: unitMappingsFromFood(food),
-      linkedProducts: linkedByFood[index] ?? [],
-    }));
+    return foods.map((food, index) => {
+      const { fdcIdx, upcIdx } = lookupIndices[index]!;
+      const byId = new Map<string, UsdaFoodListRow["linkedProducts"][number]>();
+      for (const product of linkedByLookup[fdcIdx] ?? []) {
+        byId.set(product.id, product);
+      }
+      if (upcIdx !== null) {
+        for (const product of linkedByLookup[upcIdx] ?? []) {
+          byId.set(product.id, product);
+        }
+      }
+      return {
+        ...food,
+        description: food.foodInfo.description,
+        inferredUnitMappings: unitMappingsFromFood(food),
+        linkedProducts: [...byId.values()],
+      };
+    });
   }
 
   private async listLinkedProductFoods(

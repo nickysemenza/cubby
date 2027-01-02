@@ -5,7 +5,12 @@ import { z } from "zod";
 import { readRecordField } from "~/entity/entity-references";
 import { formatCalendarDay, formatInstant } from "~/lib/date-format";
 import { formatCurrency } from "~/lib/number-format";
-import type { RecordPillFact } from "~/ui/domain/record-pill";
+
+export type RecordPillFact = {
+  text: string;
+  /** Money that left the ledger's usual direction: a refund or a credit. */
+  negative?: boolean;
+};
 
 const factValue = z
   .union([
