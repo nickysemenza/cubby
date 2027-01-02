@@ -1,11 +1,16 @@
 import {
   financialTransactionKind,
   financialTransactionStatus,
+  type PurchasePaymentStateOut,
 } from "@cubby/schemas/financial-transaction";
+import type { PurchaseShortcode } from "@cubby/schemas/identifiers";
 import { itemizationExpectation } from "@cubby/schemas/purchase-evidence-policy";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
+import { countLabel } from "@cubby/schemas/values/pluralize";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { useDebouncedValue } from "@tanstack/react-pacer";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { FormProvider, type UseFormReturn, useWatch } from "react-hook-form";
 import { z } from "zod";
 
@@ -19,7 +24,11 @@ import {
 import { PickerField } from "~/entity/forms/picker-field";
 import { useEntityMetadata } from "~/entity/metadata";
 import { referenceEntitySearch } from "~/entity/picker/reference-entity-search";
+import { exactRippleTags } from "~/integrations/tanstack-query/cache-tags";
 import { financialTransaction } from "~/integrations/tanstack-query/generated/domains/financialTransaction.gen";
+import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
+import { getAppErrorDetails } from "~/lib/error-utils";
+import { formatCurrency } from "~/lib/number-format";
 import { Button } from "~/ui/primitives/button";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -49,6 +58,7 @@ export const financialTransactionFormSchema = z
       z.object({ source: z.string(), externalId: z.string() }),
     ),
     notes: z.string().nullable(),
+    expectedPurchaseRevision: z.string().optional(),
   })
   .refine(
     (transaction) =>
@@ -82,32 +92,76 @@ export const emptyFinancialTransactionForm: FinancialTransactionFormValues = {
   notes: "",
 };
 
-export const normalizeFinancialTransactionForm = (
-  values: FinancialTransactionFormValues,
-) => ({
-  ...values,
-  purchaseId: values.purchaseId.trim() || null,
-  spendingCategoryId: values.spendingCategoryId?.trim() || null,
-  transactionDate: values.transactionDate || null,
-  postedDate: values.postedDate || null,
-  merchant: values.merchant?.trim() || null,
-  rawDescription: values.rawDescription?.trim() || null,
-  sourceCategory: values.sourceCategory?.trim() || null,
-  notes: values.notes?.trim() || null,
-  sourceRefs: values.sourceRefs
-    .map((reference) => ({
-      source: reference.source.trim(),
-      externalId: reference.externalId.trim(),
-    }))
-    .filter((reference) => reference.source && reference.externalId),
-});
+export const normalizeFinancialTransactionForm = ({
+  expectedPurchaseRevision: rawExpectedPurchaseRevision,
+  ...values
+}: FinancialTransactionFormValues) => {
+  const purchaseId = values.purchaseId.trim() || null;
+  const expectedPurchaseRevision = purchaseId
+    ? rawExpectedPurchaseRevision?.trim() || undefined
+    : undefined;
+  return {
+    ...values,
+    purchaseId,
+    ...(expectedPurchaseRevision !== undefined
+      ? { expectedPurchaseRevision }
+      : {}),
+    spendingCategoryId: values.spendingCategoryId?.trim() || null,
+    transactionDate: values.transactionDate || null,
+    postedDate: values.postedDate || null,
+    merchant: values.merchant?.trim() || null,
+    rawDescription: values.rawDescription?.trim() || null,
+    sourceCategory: values.sourceCategory?.trim() || null,
+    notes: values.notes?.trim() || null,
+    sourceRefs: values.sourceRefs
+      .map((reference) => ({
+        source: reference.source.trim(),
+        externalId: reference.externalId.trim(),
+      }))
+      .filter((reference) => reference.source && reference.externalId),
+  };
+};
+
+type PurchaseGuardState =
+  | { status: "idle" }
+  | { status: "loading"; purchaseId: PurchaseShortcode }
+  | {
+      status: "ready";
+      purchaseId: PurchaseShortcode;
+      state: PurchasePaymentStateOut;
+      reloaded: boolean;
+    }
+  | { status: "error"; purchaseId: PurchaseShortcode; message: string };
+
+function formatPurchaseSummary(state: PurchasePaymentStateOut): string {
+  const parts: string[] = [];
+  if (state.date) parts.push(`Date ${state.date}`);
+  if (state.statedTotal !== null) {
+    parts.push(
+      `Stated total ${formatCurrency(state.statedTotal, 2, { fixedCents: true })}`,
+    );
+  }
+  parts.push(
+    `${countLabel(state.expenseCount, "expense")} (${formatCurrency(state.expenseTotal, 2, { fixedCents: true })})`,
+  );
+  parts.push(
+    `${countLabel(state.paymentCount, "payment")} (${formatCurrency(state.paymentTotal, 2, { fixedCents: true })})`,
+  );
+  return parts.join(" · ");
+}
 
 export function FinancialTransactionFormFields({
   form,
   mode = "create",
+  error,
+  onConflictResolved,
+  onSaveBlockedChange,
 }: {
   form: UseFormReturn<FinancialTransactionFormValues>;
   mode?: EditMode;
+  error?: unknown;
+  onConflictResolved?: () => void;
+  onSaveBlockedChange?: (blocked: boolean) => void;
 }) {
   const queryClient = useQueryClient();
   useEntityMetadata("financialTransaction");
@@ -118,10 +172,101 @@ export function FinancialTransactionFormFields({
   );
   const idPrefix = useId();
   const merchant = useWatch({ control: form.control, name: "merchant" }) ?? "";
+  const purchaseId =
+    useWatch({ control: form.control, name: "purchaseId" }) ?? "";
+  const parsedPurchase = parseShortcode(purchaseId.trim());
+  const selectedPurchaseId =
+    parsedPurchase?.type === "purchase" ? parsedPurchase.shortcode : null;
   const [debouncedMerchant] = useDebouncedValue(merchant, { wait: 350 });
   const [allPurchasesVendorId, setAllPurchasesVendorId] = useState<
     string | null
   >(null);
+  const [purchaseGuard, setPurchaseGuard] = useState<PurchaseGuardState>({
+    status: "idle",
+  });
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const loadedPurchaseRef = useRef<PurchaseShortcode | null>(null);
+  const prevPurchaseRef = useRef<PurchaseShortcode | null>(selectedPurchaseId);
+  const onConflictResolvedRef = useRef(onConflictResolved);
+  onConflictResolvedRef.current = onConflictResolved;
+
+  const errorDetails =
+    error !== null && error !== undefined ? getAppErrorDetails(error) : null;
+  const hasStalePurchaseConflict =
+    mode === "create" &&
+    selectedPurchaseId !== null &&
+    errorDetails?.reason === "RECORD_EDIT_STALE";
+
+  useEffect(() => {
+    if (prevPurchaseRef.current !== selectedPurchaseId) {
+      prevPurchaseRef.current = selectedPurchaseId;
+      if (hasStalePurchaseConflict) onConflictResolvedRef.current?.();
+    }
+  }, [hasStalePurchaseConflict, selectedPurchaseId]);
+
+  useEffect(() => {
+    if (mode !== "create" || selectedPurchaseId === null) {
+      loadedPurchaseRef.current = null;
+      setPurchaseGuard({ status: "idle" });
+      form.setValue("expectedPurchaseRevision", undefined, {
+        shouldDirty: false,
+      });
+      return;
+    }
+    const controller = new AbortController();
+    const isReload =
+      reloadNonce > 0 && loadedPurchaseRef.current === selectedPurchaseId;
+    setPurchaseGuard({ status: "loading", purchaseId: selectedPurchaseId });
+    if (!isReload) {
+      form.setValue("expectedPurchaseRevision", undefined, {
+        shouldDirty: false,
+      });
+    }
+    void financialTransaction.purchasePaymentState
+      .call({ purchaseId: selectedPurchaseId }, { signal: controller.signal })
+      .then((next) => {
+        if (controller.signal.aborted) return;
+        loadedPurchaseRef.current = selectedPurchaseId;
+        form.setValue("expectedPurchaseRevision", next.revision, {
+          shouldDirty: false,
+        });
+        setPurchaseGuard({
+          status: "ready",
+          purchaseId: selectedPurchaseId,
+          state: next,
+          reloaded: isReload,
+        });
+        if (isReload) {
+          void invalidateOperationTags(
+            queryClient,
+            exactRippleTags([["purchase"], ["financialTransaction"]]),
+          );
+          onConflictResolvedRef.current?.();
+        }
+      })
+      .catch((loadError: unknown) => {
+        if (controller.signal.aborted) return;
+        setPurchaseGuard({
+          status: "error",
+          purchaseId: selectedPurchaseId,
+          message: getErrorMessage(loadError),
+        });
+      });
+    return () => controller.abort();
+  }, [form, mode, queryClient, reloadNonce, selectedPurchaseId]);
+
+  const saveBlocked =
+    mode === "create" &&
+    selectedPurchaseId !== null &&
+    (hasStalePurchaseConflict ||
+      purchaseGuard.status !== "ready" ||
+      purchaseGuard.purchaseId !== selectedPurchaseId);
+
+  useEffect(() => {
+    onSaveBlockedChange?.(saveBlocked);
+  }, [onSaveBlockedChange, saveBlocked]);
+
+  useEffect(() => () => onSaveBlockedChange?.(false), [onSaveBlockedChange]);
   const inferenceQuery = useQuery({
     ...financialTransaction.vendorInference.queryOptions({
       merchant: debouncedMerchant,
@@ -144,6 +289,44 @@ export function FinancialTransactionFormFields({
   return (
     <FormProvider {...form}>
       <div className="@container">
+        {hasStalePurchaseConflict ? (
+          <section
+            role="alert"
+            aria-label="Purchase changed"
+            className="mb-4 space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm"
+          >
+            <p className="font-medium text-foreground">
+              Purchase changed since this form opened
+            </p>
+            <p className="text-muted-foreground">
+              {errorDetails?.message ??
+                "This Purchase changed since the form opened. Reload the Purchase before saving."}{" "}
+              Your entered values are kept.
+            </p>
+            {purchaseGuard.status === "error" &&
+            purchaseGuard.purchaseId === selectedPurchaseId ? (
+              <p className="text-xs text-destructive">
+                {purchaseGuard.message}
+              </p>
+            ) : null}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-draft-review-action=""
+              disabled={
+                purchaseGuard.status === "loading" &&
+                purchaseGuard.purchaseId === selectedPurchaseId
+              }
+              onClick={() => setReloadNonce((nonce) => nonce + 1)}
+            >
+              {purchaseGuard.status === "loading" &&
+              purchaseGuard.purchaseId === selectedPurchaseId
+                ? "Reloading Purchase…"
+                : "Reload Purchase"}
+            </Button>
+          </section>
+        ) : null}
         <div className="grid min-w-0 gap-6 @2xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
           <section aria-label="Transaction" className="min-w-0 space-y-3">
             <EntityPrimitiveFields
@@ -205,6 +388,49 @@ export function FinancialTransactionFormFields({
                 }
                 clearable
               />
+              {!hasStalePurchaseConflict &&
+              purchaseGuard.status === "error" &&
+              purchaseGuard.purchaseId === selectedPurchaseId ? (
+                <section
+                  role="alert"
+                  aria-label="Purchase unavailable"
+                  className="space-y-2 rounded-md border border-border bg-muted/40 p-2.5 text-xs"
+                >
+                  <p className="text-foreground">
+                    Couldn’t load current Purchase state:{" "}
+                    {purchaseGuard.message}
+                  </p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setReloadNonce((nonce) => nonce + 1)}
+                  >
+                    Retry
+                  </Button>
+                </section>
+              ) : null}
+              {!hasStalePurchaseConflict &&
+              purchaseGuard.status === "ready" &&
+              purchaseGuard.reloaded &&
+              purchaseGuard.purchaseId === selectedPurchaseId ? (
+                <output
+                  role="status"
+                  className="block space-y-1 rounded-md border border-border bg-muted/40 p-2.5 text-xs text-muted-foreground"
+                >
+                  <p className="font-medium text-foreground">
+                    Reloaded{" "}
+                    <EntityRefLink
+                      entity="purchase"
+                      id={purchaseGuard.state.purchaseId}
+                    />
+                  </p>
+                  <p className="tabular-nums">
+                    {formatPurchaseSummary(purchaseGuard.state)}
+                  </p>
+                  <p>Review the updated Purchase, then submit again to save.</p>
+                </output>
+              ) : null}
             </Stack>
             <PickerField
               store="id"

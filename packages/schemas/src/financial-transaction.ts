@@ -169,9 +169,32 @@ export const purchaseSettlementAllowsMixedAllocations = (
 const financialTransactionCreateFields =
   generatedFinancialTransactionFieldSchemas.create;
 
+/** Opaque digest of a Purchase's payment-relevant state when a form opened. */
+export const purchasePaymentRevisionSchema = z.string().min(1).max(160);
+
+export const purchasePaymentStateInput = z.object({
+  purchaseId: purchaseShortcode,
+});
+export type PurchasePaymentStateInput = z.infer<
+  typeof purchasePaymentStateInput
+>;
+
+export const purchasePaymentStateOut = z.object({
+  purchaseId: purchaseShortcode,
+  revision: purchasePaymentRevisionSchema,
+  date: z.string().nullable(),
+  statedTotal: z.number().nullable(),
+  expenseCount: z.number().int().nonnegative(),
+  expenseTotal: z.number(),
+  paymentCount: z.number().int().nonnegative(),
+  paymentTotal: z.number(),
+});
+export type PurchasePaymentStateOut = z.infer<typeof purchasePaymentStateOut>;
+
 const settlementStateSchema = z.object({
   purchaseId: z.string().nullable(),
   allocations: financialTransactionAllocations.optional(),
+  expectedPurchaseRevision: purchasePaymentRevisionSchema.optional(),
   kind: financialTransactionKind,
   amount: financialTransactionNonZeroAmount,
 });
@@ -263,10 +286,30 @@ const validSettlementState = <T extends z.ZodType>(schema: T) =>
         path: [violation.path],
       });
     }
+
+    if (
+      transaction.expectedPurchaseRevision !== undefined &&
+      transaction.purchaseId === null &&
+      allocations.length !== 1
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        message:
+          "expectedPurchaseRevision requires a single linked Purchase via purchaseId or a single allocation",
+        path: ["expectedPurchaseRevision"],
+      });
+    }
   });
 
 export const financialTransactionCreateInput = validSettlementState(
-  postedRequiresDate(z.object(financialTransactionCreateFields).strict()),
+  postedRequiresDate(
+    z
+      .object({
+        ...financialTransactionCreateFields,
+        expectedPurchaseRevision: purchasePaymentRevisionSchema.optional(),
+      })
+      .strict(),
+  ),
 );
 export type FinancialTransactionCreateInput = z.infer<
   typeof financialTransactionCreateInput

@@ -21,7 +21,7 @@ import { z } from "zod";
 
 import { readRecordField } from "~/entity/entity-references";
 import { entityMetadata } from "~/entity/metadata";
-import type { UnparsedError } from "~/lib/error-utils";
+import { getAppErrorDetails, type UnparsedError } from "~/lib/error-utils";
 import { useNavigationGuard } from "~/lib/hooks/use-navigation-guard";
 import { toastMutationWarnings } from "~/lib/recompute-summary";
 import { firstInvalidControl, FormWrapper } from "~/ui/forms/form-utils";
@@ -343,6 +343,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [imagesPending, setImagesPending] = useState(false);
   const [documentsPending, setDocumentsPending] = useState(false);
+  const [customSaveBlocked, setCustomSaveBlocked] = useState(false);
   const mediaPending = imagesPending || documentsPending;
   const [shellError, setShellError] = useState<unknown>(null);
   const mounted = useRef(false);
@@ -389,10 +390,17 @@ export function EntityEditDialogContent<E extends EditableEntity>({
   });
   const resetSession = session.reset;
   const reviewRequired = Boolean(reviewPanel ?? mediaReview);
+  const effectiveSaveBlocked = saveBlocked || customSaveBlocked;
   const context = request.context ?? {};
   const formId = useId();
+  const handlesPurchaseConflict =
+    request.entity === "financialTransaction" &&
+    request.operation === "create" &&
+    getAppErrorDetails(session.error).reason === "RECORD_EDIT_STALE";
   const error = [
-    ...entityEditBannerIssues(session.form.control, session.issues),
+    ...(handlesPurchaseConflict
+      ? []
+      : entityEditBannerIssues(session.form.control, session.issues)),
     ...(unsupported.length > 0
       ? [
           `This version of Cubby cannot edit these fields: ${unsupported.join(", ")}.`,
@@ -400,10 +408,13 @@ export function EntityEditDialogContent<E extends EditableEntity>({
       : []),
     ...(shellError != null ? [getErrorMessage(shellError)] : []),
   ];
-  const errorCause = shellError ?? session.error;
+  const errorCause = shellError ?? (handlesPurchaseConflict ? null : session.error);
 
   useEffect(() => {
-    if (open) setShellError(null);
+    if (open) {
+      setShellError(null);
+      setCustomSaveBlocked(false);
+    }
   }, [open, resetSession]);
 
   useLayoutEffect(() => {
@@ -416,6 +427,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
   const close = () => {
     if (!mounted.current) return;
     setShellError(null);
+    setCustomSaveBlocked(false);
     setDiscarding(false);
     resetSession();
     discardHostedDraft(draftKey);
@@ -513,6 +525,12 @@ export function EntityEditDialogContent<E extends EditableEntity>({
           form={session.form}
           context={context}
           record={record}
+          error={session.error}
+          onConflictResolved={() => {
+            session.clearErrors();
+            setShellError(null);
+          }}
+          onSaveBlockedChange={setCustomSaveBlocked}
         />
       )}
       {ledger ? null : media}
@@ -525,7 +543,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
       hideActions={!anchored || reviewRequired}
       onSubmittingChange={setIsSubmitting}
       onSubmit={async () => {
-        if (saveBlocked) return;
+        if (effectiveSaveBlocked) return;
         if (!mutationPort && !onlineManager.isOnline()) {
           setShellError(
             new Error("Reconnect to save. Your draft is still here."),
@@ -690,7 +708,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
         title={title}
         descriptionNote={descriptionNote}
         pending={pending}
-        mediaPending={saveBlocked}
+        mediaPending={effectiveSaveBlocked}
         formId={formId}
         submitLabel={submitLabel}
         pendingLabel={pendingLabel}
@@ -725,7 +743,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
         pending={pending}
         primary={{
           label: submitLabel,
-          disabled: saveBlocked,
+          disabled: effectiveSaveBlocked,
           pendingLabel,
           form: formId,
         }}

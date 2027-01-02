@@ -89,6 +89,22 @@ describe("Financial Transaction Vendor suggestions", () => {
         const { merchant } = z.object({ merchant: z.string() }).parse(input);
         return { ok: true, data: await loadVendorInference(merchant) };
       }
+      if (operation === "financialTransaction.purchasePaymentState") {
+        const { purchaseId } = z.object({ purchaseId: z.string() }).parse(input);
+        return {
+          ok: true,
+          data: {
+            purchaseId,
+            revision: "1.synthetic-opening-revision",
+            date: "2026-08-20",
+            statedTotal: 42,
+            expenseCount: 1,
+            expenseTotal: 42,
+            paymentCount: 0,
+            paymentTotal: 0,
+          },
+        };
+      }
       if (operation === "entity.list") {
         const request = z
           .object({ entity: z.string(), filters: z.unknown().optional() })

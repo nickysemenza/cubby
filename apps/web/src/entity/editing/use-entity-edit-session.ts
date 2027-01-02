@@ -54,6 +54,7 @@ export interface EntityEditSession<E extends EditableEntity> {
   readonly issues: readonly EntityEditIssue[];
   readonly error: unknown;
   set(field: Path<RuntimeEntityEditDraft>, value: EntityEditValue): void;
+  clearErrors(): void;
   reset(): void;
   submit(): Promise<EntityEditResult<E>>;
 }
@@ -245,6 +246,11 @@ export function useEntityEditSession<E extends EditableEntity>(
     },
     [form],
   );
+  const clearErrors = useCallback(() => {
+    setSubmitIssues(NO_ISSUES);
+    setSubmitError(null);
+    form.clearErrors();
+  }, [form]);
   const reset = useCallback(() => {
     invalidateAttempt();
     setSubmitIssues(NO_ISSUES);
@@ -301,6 +307,7 @@ export function useEntityEditSession<E extends EditableEntity>(
     issues,
     error: submitIssues.length > 0 ? (submitError ?? commands.error) : null,
     set,
+    clearErrors,
     reset,
     submit,
   };

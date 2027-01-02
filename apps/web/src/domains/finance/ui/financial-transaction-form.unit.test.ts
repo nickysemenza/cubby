@@ -89,4 +89,29 @@ describe("financial transaction form", () => {
       notes: null,
     });
   });
+
+  it("keeps expectedPurchaseRevision only when linked to a purchase", () => {
+    expect(
+      normalizeFinancialTransactionForm({
+        ...emptyFinancialTransactionForm,
+        accountId: "FAC-2222",
+        purchaseId: "PUR-2345",
+        amount: 15,
+        expectedPurchaseRevision: " 1.rev-abc ",
+      }),
+    ).toMatchObject({
+      purchaseId: "PUR-2345",
+      expectedPurchaseRevision: "1.rev-abc",
+    });
+
+    const unlinked = normalizeFinancialTransactionForm({
+      ...emptyFinancialTransactionForm,
+      accountId: "FAC-2222",
+      purchaseId: "   ",
+      amount: 15,
+      expectedPurchaseRevision: "1.rev-abc",
+    });
+    expect(unlinked.purchaseId).toBeNull();
+    expect(unlinked).not.toHaveProperty("expectedPurchaseRevision");
+  });
 });

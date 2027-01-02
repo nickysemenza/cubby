@@ -899,6 +899,16 @@ const normalizeFinancialTransaction = (
           .filter((reference) => reference.source && reference.externalId)
       : [];
   }
+  if ("expectedPurchaseRevision" in patch) {
+    const purchaseId =
+      "purchaseId" in normalized ? normalized.purchaseId : null;
+    const revision = String(patch.expectedPurchaseRevision ?? "").trim();
+    if (purchaseId && revision) {
+      normalized.expectedPurchaseRevision = revision;
+    } else {
+      delete normalized.expectedPurchaseRevision;
+    }
+  }
   return normalized;
 };
 
