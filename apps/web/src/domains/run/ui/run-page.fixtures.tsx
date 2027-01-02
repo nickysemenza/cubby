@@ -3,11 +3,13 @@ import type { EntityReportOut, ReportSlot } from "@cubby/schemas/entity-report";
 import { runShortcode } from "@cubby/schemas/identifiers";
 import type { RunHealth } from "@cubby/schemas/run-health";
 import { testShortcode } from "@cubby/schemas/testing";
+import { useQueryClient } from "@tanstack/react-query";
 import { vi } from "vite-plus/test";
 
 import { installFeatures } from "~/domains/registry";
 import type { RunDetail } from "~/domains/run/run.contract";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
+import { testDetailPresentation } from "~/entity/entity-detail/page/detail-presentation.fixtures";
 import { RecordPageBody } from "~/entity/entity-detail/page/record-page-body";
 import { entityReadFixture } from "~/entity/fields/field-envelope.fixtures";
 import { ensureAllEntityWebPlugins } from "~/entity/plugin-registry";
@@ -303,12 +305,17 @@ export function emptyRunPageRead(
 
 /** The Run page a member opens: header verbs, resolved sections, folds, tabs. */
 export function RunPage({ record }: { record: DetailRecordOf<"run"> }) {
+  const queryClient = useQueryClient();
+  const presented = {
+    ...record,
+    presentation: testDetailPresentation(queryClient, "run", record, "page"),
+  };
   return (
     <>
-      <RunDetailActions record={record} />
+      <RunDetailActions record={presented} />
       <RecordPageBody
         entity="run"
-        record={record}
+        record={presented}
         onEdit={null}
         surface="page"
       />

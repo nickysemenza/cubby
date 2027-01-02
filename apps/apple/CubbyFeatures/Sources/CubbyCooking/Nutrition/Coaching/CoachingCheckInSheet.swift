@@ -4,6 +4,29 @@ import CubbyKit
 import Foundation
 import SwiftUI
 
+private protocol CoachingCheckInPresentationFields {
+    associatedtype Tone: RawRepresentable where Tone.RawValue == String
+    var recommendationLabel: String { get }
+    var recommendationTone: Tone { get }
+    var statusLabel: String? { get }
+    var statusTone: Tone? { get }
+    var safetyAdjustmentLabels: [String] { get }
+    var holdReasonLabel: String? { get }
+    var holdBadgeLabel: String? { get }
+    var confidenceLabel: String { get }
+    var confidenceTone: Tone { get }
+    var previousTargetLabel: String { get }
+    var proposedTargetLabel: String { get }
+    var deltaLabel: String { get }
+    var trendWeightLabel: String { get }
+    var velocityLabel: String { get }
+    var expenditureLabel: String { get }
+    var windowRangeLabel: String { get }
+}
+
+extension CoachingCheckInPresentation: CoachingCheckInPresentationFields {}
+extension CoachingOverviewPresentationRecentCheckInsItem: CoachingCheckInPresentationFields {}
+
 /// Owner weekly check-in & uncertain-day review sheet.
 /// Asks only about uncertain days up front, explains the weekly proposal and inputs transparently,
 /// and lets the profile owner accept, edit, or skip with an optional reason.
@@ -13,6 +36,7 @@ package struct CoachingCheckInSheet: View {
     package let isOwner: Bool
     package let checkInDate: PlainDate?
     private let recordedCheckIn: CoachingCheckInOut?
+    private let recordedPresentation: CoachingOverviewPresentationRecentCheckInsItem?
     package let calorieFloorKcal: Int
     package let onChanged: @MainActor () async -> Void
 
@@ -64,6 +88,7 @@ package struct CoachingCheckInSheet: View {
         isOwner: Bool,
         checkInDate: PlainDate?,
         recordedCheckIn: CoachingCheckInOut? = nil,
+        recordedPresentation: CoachingOverviewPresentationRecentCheckInsItem? = nil,
         calorieFloorKcal: Int,
         onChanged: @escaping @MainActor () async -> Void
     ) {
@@ -72,15 +97,56 @@ package struct CoachingCheckInSheet: View {
         self.isOwner = isOwner
         self.checkInDate = checkInDate
         self.recordedCheckIn = recordedCheckIn
+        self.recordedPresentation = recordedPresentation
         self.calorieFloorKcal = max(calorieFloorKcal, CoachingFormat.minCalorieFloorKcal)
         self.onChanged = onChanged
+    }
+
+    private struct PresentationCopy {
+        let recommendationLabel: String
+        let recommendationTone: StatusPill.Tone
+        let statusLabel: String?
+        let statusTone: StatusPill.Tone?
+        let safetyAdjustmentLabels: [String]
+        let holdReasonLabel: String?
+        let holdBadgeLabel: String?
+        let confidenceLabel: String
+        let confidenceTone: StatusPill.Tone
+        let previousTargetLabel: String
+        let proposedTargetLabel: String
+        let deltaLabel: String
+        let trendWeightLabel: String
+        let velocityLabel: String
+        let expenditureLabel: String
+        let windowRangeLabel: String
+
+        init<P: CoachingCheckInPresentationFields>(_ p: P) {
+            recommendationLabel = p.recommendationLabel
+            recommendationTone = CoachingFormat.pillTone(p.recommendationTone.rawValue)
+            statusLabel = p.statusLabel
+            statusTone = p.statusTone.map { CoachingFormat.pillTone($0.rawValue) }
+            safetyAdjustmentLabels = p.safetyAdjustmentLabels
+            holdReasonLabel = p.holdReasonLabel
+            holdBadgeLabel = p.holdBadgeLabel
+            confidenceLabel = p.confidenceLabel
+            confidenceTone = CoachingFormat.pillTone(p.confidenceTone.rawValue)
+            previousTargetLabel = p.previousTargetLabel
+            proposedTargetLabel = p.proposedTargetLabel
+            deltaLabel = p.deltaLabel
+            trendWeightLabel = p.trendWeightLabel
+            velocityLabel = p.velocityLabel
+            expenditureLabel = p.expenditureLabel
+            windowRangeLabel = p.windowRangeLabel
+        }
     }
 
     package var body: some View {
         NavigationStack {
             Group {
                 if let recordedCheckIn {
-                    checkInForm(proposal: recordedCheckIn.proposal, existing: recordedCheckIn)
+                    checkInForm(
+                        proposal: recordedCheckIn.proposal, existing: recordedCheckIn,
+                        presentation: recordedPresentation.map(PresentationCopy.init))
                 } else if preview == nil, loadError == nil {
                     LoadingIndicator.screen(label: "Loading check-in")
                 } else if let loadError, preview == nil {
@@ -91,6 +157,7 @@ package struct CoachingCheckInSheet: View {
                     let decision = recordedDecision(in: preview)
                     checkInForm(
                         proposal: decision?.proposal ?? preview.liveProposal, existing: decision,
+                        presentation: preview.presentation.map(PresentationCopy.init),
                         previewFingerprint: preview.previewFingerprint)
                 }
             }
@@ -116,7 +183,8 @@ package struct CoachingCheckInSheet: View {
     // MARK: - Main Form
 
     private func checkInForm(
-        proposal: CheckInProposalSnapshot, existing: CoachingCheckInOut?, previewFingerprint: String? = nil
+        proposal: CheckInProposalSnapshot, existing: CoachingCheckInOut?,
+        presentation: PresentationCopy?, previewFingerprint: String? = nil
     ) -> some View {
         Form {
             if let loadError {
@@ -137,7 +205,7 @@ package struct CoachingCheckInSheet: View {
             }
 
             if let existing {
-                existingDecisionSection(existing)
+                existingDecisionSection(existing, presentation: presentation)
                 if !proposal.uncertainDays.isEmpty {
                     Section("Uncertain days at decision") {
                         ForEach(proposal.uncertainDays, id: \.date.rawValue) { day in
@@ -153,7 +221,7 @@ package struct CoachingCheckInSheet: View {
             } else {
                 uncertainDaysSection(proposal)
             }
-            proposalSummarySection(proposal)
+            proposalSummarySection(proposal, presentation: presentation)
             explanationSection(proposal)
 
             if isOwner, existing == nil {
@@ -175,14 +243,16 @@ package struct CoachingCheckInSheet: View {
 
     // MARK: - Existing Decision Notice
 
-    private func existingDecisionSection(_ existing: CoachingCheckInOut) -> some View {
+    private func existingDecisionSection(
+        _ existing: CoachingCheckInOut, presentation: PresentationCopy?
+    ) -> some View {
         Section("Recorded decision") {
             WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                 Text(CoachingFormat.fullDate(existing.checkInDate))
                     .font(.cubbyTitle)
                 StatusPill(
-                    text: CoachingFormat.checkInStatusLabel(existing.status),
-                    tone: CoachingFormat.checkInStatusTone(existing.status)
+                    text: presentation?.statusLabel ?? existing.status.rawValue.capitalized,
+                    tone: presentation?.statusTone ?? .neutral
                 )
             }
             if let accepted = existing.acceptedTargetKcal {
@@ -418,27 +488,30 @@ package struct CoachingCheckInSheet: View {
 
     // MARK: - Step 2: Proposal & Inputs
 
-    private func proposalSummarySection(_ proposal: CheckInProposalSnapshot) -> some View {
+    private func proposalSummarySection(
+        _ proposal: CheckInProposalSnapshot, presentation: PresentationCopy?
+    ) -> some View {
         Section {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(
-                    "Window \(CoachingFormat.dateRange(from: proposal.windowFrom, to: proposal.windowTo))"
+                    "Window \(presentation?.windowRangeLabel ?? CoachingFormat.dateRange(from: proposal.windowFrom, to: proposal.windowTo))"
                 )
                 .font(.caption)
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
-                Text(CoachingFormat.recommendationLabel(proposal.recommendation))
+                Text(presentation?.recommendationLabel ?? proposal.recommendation.rawValue.capitalized)
                     .font(.cubbyHeadline)
                 WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
                     if proposal.isHeld {
                         StatusPill(
-                            text: CoachingFormat.holdBadgeLabel(proposal.holdReason),
+                            text: presentation?.holdBadgeLabel ?? "Paused",
                             tone: .warning,
                             symbol: .paused
                         )
                     }
                     StatusPill(
-                        text: CoachingFormat.confidenceLabel(proposal.confidence),
-                        tone: CoachingFormat.confidenceTone(proposal.confidence)
+                        text: presentation?.confidenceLabel
+                            ?? CoachingFormat.confidenceLabel(proposal.confidence),
+                        tone: presentation?.confidenceTone ?? .neutral
                     )
                 }
             }
@@ -446,9 +519,7 @@ package struct CoachingCheckInSheet: View {
             if proposal.isHeld {
                 WellInset {
                     Label(
-                        CoachingFormat.holdReasonLabel(
-                            proposal.holdReason,
-                            serverDetail: proposal.explanationSteps.first { $0.key == "hold_reason" }?.detail),
+                        presentation?.holdReasonLabel ?? "Keeping your current estimate steady.",
                         icon: .paused
                     )
                     .font(.caption)
@@ -457,16 +528,18 @@ package struct CoachingCheckInSheet: View {
             }
 
             LabeledContent {
-                Text(CoachingFormat.kcal(proposal.previousTargetKcal))
+                Text(presentation?.previousTargetLabel ?? CoachingFormat.kcal(proposal.previousTargetKcal))
             } label: {
                 metricLabel("Previous target", icon: .calories)
             }
             LabeledContent {
                 HStack(spacing: CubbyTokens.Space.xs) {
-                    Text(CoachingFormat.kcal(proposal.proposedTargetKcal))
-                        .font(.cubbyData.weight(.semibold))
+                    Text(
+                        presentation?.proposedTargetLabel ?? CoachingFormat.kcal(proposal.proposedTargetKcal)
+                    )
+                    .font(.cubbyData.weight(.semibold))
                     if let delta = proposal.deltaKcal {
-                        Text("(\(CoachingFormat.signedKcal(delta)))")
+                        Text("(\(presentation?.deltaLabel ?? CoachingFormat.signedKcal(delta)))")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                     }
@@ -495,10 +568,10 @@ package struct CoachingCheckInSheet: View {
 
             LabeledContent {
                 HStack(spacing: CubbyTokens.Space.xs) {
-                    Text(CoachingFormat.weight(proposal.trendWeightKg))
+                    Text(presentation?.trendWeightLabel ?? CoachingFormat.weight(proposal.trendWeightKg))
                         .font(.cubbyData)
                     if let velocity = proposal.weightVelocityKgPerWeek {
-                        Text("(\(CoachingFormat.velocity(velocity)))")
+                        Text("(\(presentation?.velocityLabel ?? CoachingFormat.velocity(velocity)))")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                     }
@@ -509,7 +582,8 @@ package struct CoachingCheckInSheet: View {
 
             LabeledContent {
                 VStack(alignment: .trailing, spacing: CubbyTokens.Space.xs) {
-                    Text(CoachingFormat.kcal(proposal.expenditureKcal)).font(.cubbyData)
+                    Text(presentation?.expenditureLabel ?? CoachingFormat.kcal(proposal.expenditureKcal))
+                        .font(.cubbyData)
                     if let margin = proposal.expenditureUncertaintyKcal {
                         Text(CoachingFormat.modelMargin(margin))
                             .font(.caption.monospacedDigit())
@@ -529,15 +603,16 @@ package struct CoachingCheckInSheet: View {
                 .multilineTextAlignment(.trailing)
             }
 
-            if !proposal.safetyAdjustments.isEmpty {
+            let safetyLabels = presentation?.safetyAdjustmentLabels ?? []
+            if !safetyLabels.isEmpty {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text("Safety guardrails applied")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                     WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
-                        ForEach(proposal.safetyAdjustments, id: \.self) { code in
+                        ForEach(safetyLabels, id: \.self) { label in
                             StatusPill(
-                                text: CoachingFormat.safetyAdjustmentLabel(code),
+                                text: label,
                                 tone: .neutral,
                                 symbol: .security
                             )

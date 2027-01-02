@@ -525,8 +525,9 @@ Rules:
             detail: false,
             // Empty except for furniture recorded as a product.
             listHidden: true,
+            width: "lg",
             labelPath: "product.name",
-            renderer: { list: "product-link" },
+            cell: { kind: "entityRef", entity: "product" },
           },
           provenance: {
             kind: "derived",
@@ -548,6 +549,7 @@ Rules:
             columnGroup: "Stock",
             columnLabel: "Last counted",
             format: "timestamp",
+            cell: { kind: "date", relative: true },
             mobile: { slot: "meta", priority: 90 },
           },
         }),

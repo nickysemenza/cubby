@@ -75,12 +75,14 @@
         @State private var pendingWear: WardrobeWearAction?
         @State private var lookSave = WardrobeLookSaveSession()
         var anchorProductID: String?
+        var anchorTitle: String? = nil
 
         private var wardrobe: WardrobeClient { WardrobeClient(app: app) }
 
         var body: some View {
             WardrobeOutfitView(
                 anchorProductID: anchorProductID,
+                anchorTitle: anchorTitle,
                 onPreview: { try await wardrobe.preview($0) },
                 onSend: { try await wardrobe.style($0) },
                 onSave: { _ = try await lookSave.save($0, app: app) },

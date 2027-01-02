@@ -106,8 +106,7 @@ final class LocationPhotoPassModel {
             } else {
                 var queue: [LocationCode] = []
                 func visit(_ node: LocationTreeNode) throws {
-                    let raw = try JSONValue(encoding: node.fields.images)
-                    guard let images = FieldEnvelope(raw)?.effectiveValue?.arrayValue else {
+                    guard let images = node.locationImages else {
                         throw ReadError.imagesUnavailable(node.name)
                     }
                     if !images.contains(where: {

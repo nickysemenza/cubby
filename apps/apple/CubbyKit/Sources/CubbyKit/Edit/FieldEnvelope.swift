@@ -134,6 +134,12 @@ public struct FieldEnvelope: Sendable, Hashable {
     /// `result` to tell them apart.
     public var effectiveValue: JSONValue? { result.value }
 
+    /// The effective string value when the envelope has a usable string result.
+    public var stringValue: String? { effectiveValue?.stringValue }
+
+    /// The effective array value when the envelope has a usable array result.
+    public var arrayValue: [JSONValue]? { effectiveValue?.arrayValue }
+
     public var isMissing: Bool { result == .missing }
 
     /// The result's provenance names an inherited source (web `FieldValueMark`).

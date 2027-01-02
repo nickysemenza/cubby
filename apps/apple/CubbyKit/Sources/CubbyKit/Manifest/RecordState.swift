@@ -8,7 +8,7 @@ public struct RecordState: Sendable, Hashable {
     /// The badge treatment. Needs-you, stalled and failed are filled; the rest are a mark and a
     /// label. The declared stage decides, else the phase; a wait refines working or waiting into
     /// queued or paused. Pinned with web `stateRole` by `golden-vectors/record-state-role.json`.
-    public enum Role: String, Sendable, Hashable {
+    public enum Role: String, Decodable, Sendable, Hashable {
         case needs = "needs_you"
         case stalled
         case failed = "stuck"
@@ -59,6 +59,17 @@ public struct RecordState: Sendable, Hashable {
     /// The wait's live Job breakdown ("36 backing off · 1 in progress"), for the detail header.
     public let jobs: String?
 
+    /// Builds directly from the server-computed `RecordStatePresentation` without re-deriving
+    /// role, label, or trailing prefix stripping locally.
+    public init(_ server: RecordStatePresentation) {
+        option = LabeledOption(value: server.value, label: server.label, phase: server.phase)
+        phase = server.phase
+        role = server.role
+        label = server.label
+        trailing = server.trailing
+        jobs = server.jobs
+    }
+
     /// `phase` is the option's own unless the caller knows better (a batch's undeclared state).
     public init(
         option: LabeledOption, phase: EntityPhase? = nil, reason: String?, waitReason: String?,
@@ -91,6 +102,30 @@ extension FieldDescriptor {
 }
 
 extension EntityDescriptor {
+    /// Prefers the server-computed `RecordStatePresentation` on the row's `DetailPresentation` or
+    /// the page's `ListPresentation.recordStates`, falling back to raw field derivation only for
+    /// older responses without server state presentation.
+    public func recordState(
+        for row: EntityRow, listPresentation: NativeListPresentation? = nil
+    ) -> RecordState? {
+        if let server = row.nativePresentation?.recordState {
+            return RecordState(server)
+        }
+        if let server = listPresentation?.recordStates?[row.id] {
+            return RecordState(server)
+        }
+        return recordState(in: row.raw)
+    }
+
+    /// Prefers the server-computed `ProgressPresentation` on the row's `DetailPresentation`,
+    /// falling back to raw field derivation only for older responses.
+    public func recordProgress(for row: EntityRow) -> ProgressValue? {
+        if let server = row.nativePresentation?.recordProgress {
+            return ProgressValue(server)
+        }
+        return recordProgress(in: row.raw)
+    }
+
     /// The declared `presentation.state` of `raw`, nil without a declaration or a value.
     public func recordState(in raw: JSONValue) -> RecordState? {
         guard let spec = presentation.recordState, let field = field(spec.field),
@@ -146,7 +181,9 @@ extension EntityDescriptor {
 /// How far a piece of work has come, as counts of `unit` (the server's `ProgressValue`). Pinned
 /// at the schema boundary: a renamed or missing count fails to decode rather than drawing zero.
 public struct ProgressValue: Sendable, Hashable {
-    public enum UnitState: String, Sendable, Hashable { case done, active, failed, stalled, queued }
+    public enum UnitState: String, Decodable, Sendable, Hashable {
+        case done, active, failed, stalled, queued
+    }
 
     public struct Part: Sendable, Hashable {
         public let label: String
@@ -162,6 +199,8 @@ public struct ProgressValue: Sendable, Hashable {
     public let total: Int?
     public let unit: String
     public let parts: [Part]?
+    private let serverLabel: String?
+    private let serverTrack: Track?
 
     public init(
         done: Int, failed: Int = 0, active: Int = 0, stalled: Int = 0, queued: Int = 0, total: Int?,
@@ -175,6 +214,30 @@ public struct ProgressValue: Sendable, Hashable {
         self.total = total
         self.unit = unit
         self.parts = parts
+        self.serverLabel = nil
+        self.serverTrack = nil
+    }
+
+    /// Builds directly from the server-computed `ProgressPresentation`, preserving its precomputed
+    /// track and label without re-deriving segments or bars locally.
+    public init(_ server: ProgressPresentation) {
+        self.done = server.done
+        self.failed = server.failed
+        self.active = server.active
+        self.stalled = server.stalled
+        self.queued = server.queued
+        self.total = server.total
+        self.unit = server.unit
+        self.parts = nil
+        self.serverLabel = server.label
+        switch server.track {
+        case .segments(let segments):
+            self.serverTrack = .segments(segments.map { Segment(state: $0.state, label: $0.label) })
+        case .bar(let runs):
+            self.serverTrack = .bar(runs.map { Run(state: $0.state, fraction: $0.fraction) })
+        case .indeterminate:
+            self.serverTrack = .indeterminate
+        }
     }
 
     public init(_ value: JSONValue) throws {
@@ -226,6 +289,7 @@ public struct ProgressValue: Sendable, Hashable {
 
     /// The track every client draws from the counts alone; whatever is unaccounted for is queued.
     public var track: Track {
+        if let serverTrack { return serverTrack }
         guard let total else { return .indeterminate }
         if total <= Self.segmentLimit {
             if let parts { return .segments(parts.map { Segment(state: $0.state, label: $0.label) }) }
@@ -249,6 +313,7 @@ public struct ProgressValue: Sendable, Hashable {
 
     /// "3 of 12 orders", or "3 orders" when the total is unknown.
     public var label: String {
+        if let serverLabel { return serverLabel }
         guard let total else { return "\(ValueFormat.count(done)) \(unit)" }
         return "\(ValueFormat.count(done)) of \(ValueFormat.count(total)) \(unit)"
     }

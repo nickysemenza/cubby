@@ -6,7 +6,7 @@ import {
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
 import type { ColumnFiltersState } from "@tanstack/react-table";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 
 import { browserEntityDetailLink } from "~/entity/entity-identity";
@@ -27,6 +27,7 @@ import { ApparelIcon } from "~/ui/icons/apparel.gen";
 import { Button } from "~/ui/primitives/button";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
 
+import { WardrobeOutfitsPanel } from "./wardrobe-outfits-panel";
 import { WardrobePhotoUpload } from "./wardrobe-photo-upload";
 
 import "./wardrobe.css";
@@ -99,6 +100,7 @@ function WardrobeTile({ item }: { item: Tile }) {
 export function WardrobePage() {
   const { q, color } = route.useSearch();
   const navigate = route.useNavigate();
+  const [showOutfits, setShowOutfits] = useState(false);
   const loadMore = useRef<HTMLButtonElement>(null);
   const pageOptions = {
     pageParamSchema: z.string().nullable(),
@@ -220,7 +222,16 @@ export function WardrobePage() {
             </span>
           )}
         </h1>
-        <div className="min-w-0 shrink-0">
+        <div className="flex min-w-0 shrink-0 items-center gap-2">
+          <Button
+            type="button"
+            variant={showOutfits ? "secondary" : "outline"}
+            size="sm"
+            aria-expanded={showOutfits}
+            onClick={() => setShowOutfits((open) => !open)}
+          >
+            {showOutfits ? "Hide outfits" : "Outfits"}
+          </Button>
           <WardrobePhotoUpload />
         </div>
       </header>
@@ -234,6 +245,7 @@ export function WardrobePage() {
           shelfCollapsible
         />
       </div>
+      {showOutfits && <WardrobeOutfitsPanel photoColor={color} />}
       <div className="wardrobe-results" aria-busy={query.isPending}>
         <output className="sr-only">
           {result

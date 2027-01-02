@@ -4,9 +4,21 @@ import type { Entity } from "@cubby/schemas/entity";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import { entityKernelFacts } from "@cubby/schemas/entity-manifest";
 import { entitySummary } from "@cubby/schemas/entity-summary";
+import { runWaitingOn } from "@cubby/schemas/execution";
+import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import { evaluateSectionWhen } from "@cubby/schemas/record-page";
+import {
+  computeProgressPresentation,
+  computeRecordState,
+  declaredStateOptionSchema,
+  rawProgressValueSchema,
+  type ProgressPresentation,
+  type RecordStatePresentation,
+} from "@cubby/schemas/record-state";
+import { z } from "zod";
 
 import { webListWorkflows } from "~/entity/actions/action-read-fields";
-import { planDetailPage } from "~/entity/entity-detail/plan/plan-detail-page";
+import { projectDetailPlacement } from "~/entity/entity-detail/plan/plan-detail-page";
 import type {
   DetailPresentation,
   ListPresentation,
@@ -19,56 +31,112 @@ import { isDirectMember } from "~/server/lib/member-actor";
 
 import { nativeEditorFields } from "./native-editor-fields.server";
 
-type Section = DetailPresentation["sections"][number];
+const recordObjectSchema = z.record(z.string(), z.unknown());
 
-/** Project placement from the existing planner. Read state still belongs to each renderer. */
-function detailPlacement(
+function readRowFieldValue(row: unknown, key: string): unknown {
+  const parsed = recordObjectSchema.safeParse(row);
+  if (!parsed.success) return undefined;
+  const fields = recordObjectSchema.safeParse(parsed.data.fields);
+  if (fields.success && key in fields.data) {
+    const raw = fields.data[key];
+    if (raw && typeof raw === "object" && "current" in raw && "result" in raw) {
+      return fieldValueOf(raw as Parameters<typeof fieldValueOf>[0]);
+    }
+    return raw;
+  }
+  return parsed.data[key];
+}
+
+function readRowString(row: unknown, key: string): string | null {
+  const value = readRowFieldValue(row, key);
+  return typeof value === "string" && value.trim() ? value : null;
+}
+
+/** Server-computed `presentation.state` for one entity row, null when undeclared or unset. */
+export function computeEntityRecordState(
+  entity: Entity,
+  row: unknown,
+): RecordStatePresentation | null {
+  const spec = entitySummary[entity].state;
+  if (!spec) return null;
+  const value = readRowString(row, spec.field);
+  if (!value) return null;
+  const field = entityFieldModels[entity].fields.find(
+    (candidate) => candidate.key === spec.field,
+  );
+  const rawOptions =
+    field?.control?.options ?? field?.display.valueOptions ?? [];
+  const parsedOptions = z
+    .array(declaredStateOptionSchema)
+    .safeParse(rawOptions);
+  const option = parsedOptions.success
+    ? (parsedOptions.data.find((candidate) => candidate.value === value) ?? {
+        value,
+        label: value,
+      })
+    : { value, label: value };
+  const reason = spec.reason ? readRowString(row, spec.reason) : null;
+  const rawWait = spec.wait ? readRowFieldValue(row, spec.wait) : null;
+  const wait = runWaitingOn.safeParse(rawWait);
+  const stalled = spec.stalled
+    ? readRowFieldValue(row, spec.stalled) === true
+    : false;
+  return computeRecordState({
+    option,
+    reason,
+    waitReason: wait.success ? wait.data.reason : null,
+    waitLabel: wait.success ? wait.data.label : null,
+    jobs: wait.success ? wait.data.jobs : null,
+    stalled,
+  });
+}
+
+/** Server-computed `presentation.progress` for one entity row, null when undeclared or unset. */
+function computeEntityRecordProgress(
+  entity: Entity,
+  row: unknown,
+): ProgressPresentation | null {
+  const spec = entitySummary[entity].progress;
+  if (!spec) return null;
+  const raw = readRowFieldValue(row, spec.field);
+  const parsed = rawProgressValueSchema.safeParse(raw);
+  return parsed.success ? computeProgressPresentation(parsed.data) : null;
+}
+
+/** Per-row `recordStates` keyed by row `id` for a list page whose entity declares state. */
+export function computeEntityListRecordStates(
+  entity: Entity,
+  rows: readonly unknown[],
+): Record<string, RecordStatePresentation> | undefined {
+  if (!entitySummary[entity].state) return undefined;
+  const states: Record<string, RecordStatePresentation> = {};
+  let count = 0;
+  for (const row of rows) {
+    const id = readRowString(row, "id");
+    if (!id) continue;
+    const state = computeEntityRecordState(entity, row);
+    if (state) {
+      states[id] = state;
+      count += 1;
+    }
+  }
+  return count > 0 ? states : undefined;
+}
+
+/** Project static placement and server-evaluated `when` applicability. Read state stays on each client. */
+export function detailPlacement(
   entity: Entity,
   surface: PresentationRequest["surface"],
   allowed: ReadonlySet<string>,
+  detail: unknown,
 ): Pick<DetailPresentation, "actions" | "sections"> {
-  const input = {
+  return projectDetailPlacement({
     page: entitySummary[entity].page,
     surface,
     // The subtree filter only changes the view. It has no mutation action state.
     can: (id: string) => id === "include-descendants" || allowed.has(id),
-  };
-  const pending = planDetailPage({ ...input, loadOf: () => undefined });
-  const empty = planDetailPage({
-    ...input,
-    loadOf: () => ({ state: "empty" }),
+    applies: (_id, section) => evaluateSectionWhen(section.when, detail),
   });
-  const section = (
-    id: string,
-    place: Section["place"],
-    emptyActions: string[],
-  ): Section => ({
-    id,
-    place,
-    folded: pending.linkTargets[id]?.folded ?? false,
-    keepWhenEmpty: empty.linkTargets[id]?.place === place,
-    emptyActions,
-  });
-  return {
-    actions: [...pending.header.actions],
-    sections: [
-      ...pending.main.map(({ id, emptyActions }) =>
-        section(id, "main", [...emptyActions]),
-      ),
-      ...pending.side.map(({ id, emptyActions }) =>
-        section(id, "side", [...emptyActions]),
-      ),
-      ...[...pending.tabs, ...pending.moreTabs].map(({ id, emptyActions }) =>
-        section(id, "tab", [...emptyActions]),
-      ),
-      ...pending.more.flatMap((item) =>
-        item.kind === "section" &&
-        pending.linkTargets[item.id]?.place === "record"
-          ? [section(item.id, "record", [])]
-          : [],
-      ),
-    ],
-  };
 }
 
 export async function entityDetailPresentation(
@@ -83,13 +151,17 @@ export async function entityDetailPresentation(
       ? actions.filter(({ enabled }) => enabled).map(({ id }) => id)
       : [],
   );
-  const placement = detailPlacement(entity, request.surface, allowed);
+  const placement = detailPlacement(entity, request.surface, allowed, detail);
   const editor = placement.actions.includes("edit")
     ? await detailEditor(entity, request.surface)
     : undefined;
+  const recordState = computeEntityRecordState(entity, detail);
+  const recordProgress = computeEntityRecordProgress(entity, detail);
   return {
     ...request,
     ...placement,
+    ...(recordState !== null && { recordState }),
+    ...(recordProgress !== null && { recordProgress }),
     ...(editor && {
       revision: await editorRevision(
         entity,

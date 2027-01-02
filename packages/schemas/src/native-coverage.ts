@@ -9,13 +9,8 @@ import { recipeTotals, rawRecipeTopLevelFields } from "./recipe-shared";
 import { listLabel } from "./entity-definitions/label-field";
 import { financialReconciliationSummary } from "./financial-reconciliation";
 import { purchaseReconciliation } from "./purchase-fields";
-import {
-  purchaseShortcode,
-  recipeShortcode,
-  vendorShortcode,
-} from "./identifier-fields";
+import { purchaseShortcode, vendorShortcode } from "./identifier-fields";
 import { imageUrlSummary } from "./image-summary";
-import { foodSummary } from "@cubby/schemas/usda-food";
 import { z } from "zod";
 import { dateTime } from "./codec";
 import { mapRecord } from "./values/record";
@@ -246,13 +241,6 @@ export const nativeCoverage = {
         { path: "updatedAt", schema: dateTime },
       ],
     },
-    "recipe-links": {
-      status: "generic",
-      inputs: [
-        { path: "recipes[].recipeId", schema: recipeShortcode },
-        { path: "recipes[].recipe.name", schema: z.string() },
-      ],
-    },
     "reconciliation-status": {
       status: "generic",
       inputs: [
@@ -291,10 +279,6 @@ export const nativeCoverage = {
         { path: "vendorLogo", schema: imageUrlSummary },
       ],
     },
-    "run-ai-cost": {
-      status: "generic",
-      inputs: [{ path: "chargedCostLabel", schema: listLabel }],
-    },
     "task-progress": {
       status: "generic",
       inputs: [
@@ -304,20 +288,11 @@ export const nativeCoverage = {
         },
       ],
     },
-    "usda-food-link": {
-      status: "generic",
-      inputs: [{ path: "food", schema: foodSummary.nullable() }],
-    },
     ...implemented(["spending-category-summary"]),
     // Drawn from the field's declared `display.labelPath`: the server-composed figure (a rule
     // computed once, not per client) or the display name of the record a cell links to. The rich
     // web cell (tooltip, pill, link, workbench) stays web-only; the fact it carries does not.
-    ...generic([
-      "tag-links",
-      "purchase-links",
-      "product-link",
-      "shipment-member",
-    ]),
+    ...generic(["purchase-links"]),
     ...generic(SHARED_LIST_RENDERERS),
     // The Image row IS the picture: native draws it as the row thumbnail.
   },
@@ -456,9 +431,6 @@ export const nativeCoverage = {
       // The same report view draws these as `records` blocks (rows with a thumbnail, badges and a
       // record to open); their verbs are `nativeCollectionActionPlans`, run by the hero-action
       // runner.
-      "product.recipe-appearances",
-      // A `table` block whose rows open their Expense or Price; Add seeds the Product.
-      "product.prices",
       "shipment.tracking",
       "productCategory.catalog",
       "productCategory.spending-classification",
@@ -498,12 +470,6 @@ export const nativeCoverage = {
     "recipe.nutrition": handoff(
       { section: "nutrition", label: "Open nutrition on web" },
       "The label follows the scale and choices made on web; the app's workflow shows amounts and cost.",
-    ),
-    // Reconciliation is web's: attaching expenses and products, splitting, and the totals they
-    // change are reviewed beside the line evidence web draws.
-    "purchase.reconciliation": handoff(
-      { section: "reconciliation", label: "Review reconciliation on web" },
-      "Attaching expenses and products to an order, and the totals that change with them, are reviewed on web.",
     ),
     "financialTransaction.booking": handoff(
       { section: "booking", label: "Review booking on web" },

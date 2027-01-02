@@ -12,7 +12,10 @@ import { overrideOperationDispatch } from "~/integrations/tanstack-query/operati
 import { mock } from "~/lib/test/mock-schema";
 
 import { DetailActionProvider, DetailActionTarget } from "../detail-action-bar";
-import { planDetailPage } from "../plan/plan-detail-page";
+import {
+  planDetailPage,
+  projectDetailPlacement,
+} from "../plan/plan-detail-page";
 import { EntityReportSlot } from "../report-slot";
 import { PageFigures } from "./page-figures";
 import { usePageLoads } from "./page-loads";
@@ -424,6 +427,15 @@ describe("shared page report loader", () => {
       const section = planDetailPage({
         page,
         surface: "page",
+        presentation: {
+          version: 1,
+          surface: "page",
+          ...projectDetailPlacement({
+            page,
+            surface: "page",
+            can: () => true,
+          }),
+        },
         loadOf,
         can: () => true,
       }).main.find(({ id: key }) => key === "inventory");

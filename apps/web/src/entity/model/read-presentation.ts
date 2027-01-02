@@ -1,5 +1,9 @@
 import { paginatedMetaSchema } from "@cubby/schemas/pagination";
 import { PAGE_SURFACES } from "@cubby/schemas/record-page";
+import {
+  progressPresentation,
+  recordStatePresentation,
+} from "@cubby/schemas/record-state";
 import { z } from "zod";
 
 export const presentationRequestSchema = z.object({
@@ -23,6 +27,10 @@ export const detailPresentationSchema = presentationRequestSchema.extend({
     .object({ intents: z.record(z.string(), z.array(z.string())) })
     .optional(),
   revision: z.string().optional(),
+  /** Server-computed record state badge (label, tone, role, trailing, jobs). */
+  recordState: recordStatePresentation.nullable().optional(),
+  /** Server-computed record progress track and label when declared. */
+  recordProgress: progressPresentation.nullable().optional(),
 });
 export type DetailPresentation = z.infer<typeof detailPresentationSchema>;
 
@@ -54,6 +62,8 @@ const listPresentationSchema = presentationRequestSchema.extend({
   }),
   actions: z.array(z.string()),
   createFields: z.array(z.string()).optional(),
+  /** Per-row server-computed record states keyed by row shortcode/id when declared. */
+  recordStates: z.record(z.string(), recordStatePresentation).optional(),
 });
 export type ListPresentation = z.infer<typeof listPresentationSchema>;
 

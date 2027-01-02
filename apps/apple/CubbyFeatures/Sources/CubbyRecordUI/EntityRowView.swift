@@ -285,9 +285,9 @@ package struct EntityRowView: View {
             rail: rail, trailingValue: trailingValue, date: date,
             needsData: EntityRowPresentation.needsData(in: row.raw),
             state: contextFields.contains(descriptor.presentation.recordState?.field ?? "")
-                ? nil : descriptor.recordState(in: row.raw),
+                ? nil : descriptor.recordState(for: row),
             progress: contextFields.contains(descriptor.presentation.recordProgress?.field ?? "")
-                ? nil : descriptor.recordProgress(in: row.raw),
+                ? nil : descriptor.recordProgress(for: row),
             provenanceFields: provenanceFields)
     }
 

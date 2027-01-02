@@ -134,24 +134,11 @@ package struct CatalogHomeView: View {
                         }
 
                         ForEach(layout.sections) { section in
-                            VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-                                sectionHeader(section.category)
-                                if !section.tiles.isEmpty {
-                                    CatalogCategoryTiles(
-                                        categories: section.tiles,
-                                        onSelectCategory: handleSelect
-                                    )
-                                }
-                                ForEach(section.subgroups) { subgroup in
-                                    VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                                        subgroupHeader(subgroup.category)
-                                        CatalogCategoryTiles(
-                                            categories: subgroup.tiles,
-                                            onSelectCategory: handleSelect
-                                        )
-                                    }
-                                }
-                            }
+                            CatalogHomeSectionView(
+                                section: section,
+                                depth: 0,
+                                onSelectCategory: handleSelect
+                            )
                         }
 
                         if !layout.standalone.isEmpty {
@@ -181,45 +168,6 @@ package struct CatalogHomeView: View {
         }
     }
 
-    private func sectionHeader(_ category: CatalogHomeNode) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-            if let emoji = category.emoji, !emoji.isEmpty {
-                Text(emoji)
-                    .font(.subheadline)
-                    .accessibilityHidden(true)
-            } else {
-                DomainMark(.productCategory, style: .symbol, size: 14, hued: true)
-                    .accessibilityHidden(true)
-            }
-            Text(category.name)
-                .font(.headline)
-                .foregroundStyle(CubbyTokens.foreground)
-            Spacer(minLength: CubbyTokens.Space.sm)
-            Text(productCountLabel(category.productCount))
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(CubbyTokens.graphiteSecondary)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
-    }
-
-    private func subgroupHeader(_ category: CatalogHomeNode) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
-            if let emoji = category.emoji, !emoji.isEmpty {
-                Text(emoji).font(.caption).accessibilityHidden(true)
-            }
-            Text(category.name)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(CubbyTokens.foregroundSecondary)
-            Spacer(minLength: CubbyTokens.Space.sm)
-            Text(productCountLabel(category.productCount))
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(CubbyTokens.graphiteSecondary)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
-    }
-
     private func handleSelect(_ category: CatalogHomeNode) {
         if let onSelectCategory {
             onSelectCategory(category)
@@ -238,6 +186,73 @@ package struct CatalogHomeView: View {
         await load.refresh {
             let out = try await client.productCatalogHome()
             return out.categories.map(CatalogHomeNode.init)
+        }
+    }
+}
+
+/// Recursive renderer for a `CatalogHomeSection` at any tree depth.
+private struct CatalogHomeSectionView: View {
+    let section: CatalogHomeSection
+    let depth: Int
+    let onSelectCategory: (CatalogHomeNode) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: depth == 0 ? CubbyTokens.Space.md : CubbyTokens.Space.sm) {
+            header
+            if !section.tiles.isEmpty {
+                CatalogCategoryTiles(
+                    categories: section.tiles,
+                    onSelectCategory: onSelectCategory
+                )
+            }
+            ForEach(section.subgroups) { subgroup in
+                CatalogHomeSectionView(
+                    section: subgroup,
+                    depth: depth + 1,
+                    onSelectCategory: onSelectCategory
+                )
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var header: some View {
+        let category = section.category
+        if depth == 0 {
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                if let emoji = category.emoji, !emoji.isEmpty {
+                    Text(emoji)
+                        .font(.subheadline)
+                        .accessibilityHidden(true)
+                } else {
+                    DomainMark(.productCategory, style: .symbol, size: 14, hued: true)
+                        .accessibilityHidden(true)
+                }
+                Text(category.name)
+                    .font(.headline)
+                    .foregroundStyle(CubbyTokens.foreground)
+                Spacer(minLength: CubbyTokens.Space.sm)
+                Text(productCountLabel(category.productCount))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                if let emoji = category.emoji, !emoji.isEmpty {
+                    Text(emoji).font(.caption).accessibilityHidden(true)
+                }
+                Text(category.name)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(CubbyTokens.foregroundSecondary)
+                Spacer(minLength: CubbyTokens.Space.sm)
+                Text(productCountLabel(category.productCount))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
         }
     }
 }

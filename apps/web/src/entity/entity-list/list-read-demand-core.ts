@@ -68,6 +68,101 @@ function declaredPresentationReads(metadata: EntityMetadataSlice): string[] {
   });
 }
 
+type MetadataField = EntityMetadataSlice["fields"]["fields"][number];
+
+function isListFieldVisible(
+  field: MetadataField,
+  visibility: Readonly<Record<string, boolean>>,
+): boolean {
+  if (!field.display.list) return false;
+  const column = field.display.columnId ?? field.key;
+  return !(
+    visibility[column] === false ||
+    (visibility[column] === undefined && field.display.listHidden)
+  );
+}
+
+function addSuggestionContextReads(
+  metadata: EntityMetadataSlice,
+  entity: Entity,
+  field: MetadataField,
+  readable: ReadonlySet<string>,
+  wanted: Set<string>,
+): void {
+  const suggestion = field.control?.suggest;
+  if (!suggestion) return;
+  for (const key of fieldSuggestionContextKeys(entity, [
+    ...suggestion.basis,
+    field.key,
+  ])) {
+    const dependency = metadata.fields.fields.find(
+      (entry) => entry.key === key,
+    );
+    const read =
+      dependency?.readKey === null
+        ? readRoot(dependency.display.readPath)
+        : (dependency?.readKey ?? key);
+    // Intent-only inputs without a public projection are unavailable on
+    // complete roster rows too; they are not extra list fields to request.
+    if (read && readable.has(read)) wanted.add(read);
+    if (!dependency?.reference) continue;
+    const base = dependency.key.replace(/Ids?$/u, "");
+    for (const label of [
+      readRoot(dependency.display.labelPath),
+      `${base}Name`,
+      base,
+    ]) {
+      if (label && readable.has(label)) wanted.add(label);
+    }
+  }
+}
+
+function addFieldCellReads(
+  field: MetadataField,
+  readable: ReadonlySet<string>,
+  wanted: Set<string>,
+): void {
+  const cell = field.display.cell;
+  if (cell?.kind === "money" && cell.tooltipPath) {
+    const root = readRoot(cell.tooltipPath);
+    if (root && readable.has(root)) wanted.add(root);
+  }
+  if (cell?.kind === "count" && cell.denominatorPath) {
+    const root = readRoot(cell.denominatorPath);
+    if (root && readable.has(root)) wanted.add(root);
+  }
+}
+
+function addVisibleFieldReads(
+  metadata: EntityMetadataSlice,
+  entity: Entity,
+  field: MetadataField,
+  readable: ReadonlySet<string>,
+  wanted: Set<string>,
+): void {
+  if ("readFields" in field.display) {
+    for (const dependency of field.display.readFields ?? []) {
+      wanted.add(dependency);
+    }
+  }
+  addSuggestionContextReads(metadata, entity, field, readable, wanted);
+  // Standard thumbnails use displayCover or their renderer's explicit
+  // dependencies; the synthetic column id is not a canonical read key.
+  if (field.display.standard === "image") return;
+  const read =
+    readRoot(field.explanation?.projections?.list) ??
+    readRoot(field.display.readPath) ??
+    field.readKey;
+  if (read) wanted.add(read);
+  const label = readRoot(field.display.labelPath);
+  if (label) wanted.add(label);
+  addFieldCellReads(field, readable, wanted);
+  if (field.reference && !field.reference.multiple) {
+    const allocations = referenceAllocationsKey(field.key);
+    if (readable.has(allocations)) wanted.add(allocations);
+  }
+}
+
 /** Pure projection computation from an admitted entity metadata slice. */
 export function declaredListReadProjectionFromMetadata(
   metadata: EntityMetadataSlice,
@@ -76,8 +171,6 @@ export function declaredListReadProjectionFromMetadata(
     Record<string, boolean>
   > = DEFAULT_LIST_COLUMN_VISIBILITY,
 ): string[] {
-  const projectionFor = (field: (typeof metadata.fields.fields)[number]) =>
-    field.explanation?.projections?.list;
   // Every roster injects a locked image column, including entities that only
   // borrow photos and declare no image field of their own.
   const wanted = new Set<string>([
@@ -108,56 +201,8 @@ export function declaredListReadProjectionFromMetadata(
   ])
     if (mark && readable.has(mark)) wanted.add(mark);
   for (const field of metadata.fields.fields) {
-    if (!field.display.list) continue;
-    const column = field.display.columnId ?? field.key;
-    if (
-      visibility[column] === false ||
-      (visibility[column] === undefined && field.display.listHidden)
-    )
-      continue;
-    if ("readFields" in field.display)
-      for (const dependency of field.display.readFields ?? [])
-        wanted.add(dependency);
-    const suggestion = field.control?.suggest;
-    if (suggestion)
-      for (const key of fieldSuggestionContextKeys(entity, [
-        ...suggestion.basis,
-        field.key,
-      ])) {
-        const dependency = metadata.fields.fields.find(
-          (entry) => entry.key === key,
-        );
-        const read =
-          dependency?.readKey === null
-            ? readRoot(dependency.display.readPath)
-            : (dependency?.readKey ?? key);
-        // Intent-only inputs without a public projection are unavailable on
-        // complete roster rows too; they are not extra list fields to request.
-        if (read && readable.has(read)) wanted.add(read);
-        if (dependency?.reference) {
-          const base = dependency.key.replace(/Ids?$/u, "");
-          for (const label of [
-            readRoot(dependency.display.labelPath),
-            `${base}Name`,
-            base,
-          ])
-            if (label && readable.has(label)) wanted.add(label);
-        }
-      }
-    // Standard thumbnails use displayCover or their renderer's explicit
-    // dependencies; the synthetic column id is not a canonical read key.
-    if (field.display.standard === "image") continue;
-    const read =
-      readRoot(projectionFor(field)) ??
-      readRoot(field.display.readPath) ??
-      field.readKey;
-    if (read) wanted.add(read);
-    const label = readRoot(field.display.labelPath);
-    if (label) wanted.add(label);
-    if (field.reference && !field.reference.multiple) {
-      const allocations = referenceAllocationsKey(field.key);
-      if (readable.has(allocations)) wanted.add(allocations);
-    }
+    if (!isListFieldVisible(field, visibility)) continue;
+    addVisibleFieldReads(metadata, entity, field, readable, wanted);
   }
   for (const read of declaredPresentationReads(metadata))
     if (readable.has(read)) wanted.add(read);

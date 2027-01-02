@@ -318,4 +318,37 @@ struct CatalogTableModelTests {
         #expect(searchedByTable.sections[0].tiles.map(\.name) == ["Pipe fittings"])
         #expect(searchedByTable.standalone.isEmpty)
     }
+
+    @Test func buildsRecursiveCatalogHomeSubgroupsAndDirectProductTiles() {
+        let categories = [
+            CatalogHomeNode(
+                id: "CAT-3R01", name: "Apparel", directProductCount: 2, productCount: 12,
+                children: [
+                    CatalogHomeNode(
+                        id: "CAT-3R02", name: "Outerwear", directProductCount: 1, productCount: 10,
+                        children: [
+                            CatalogHomeNode(
+                                id: "CAT-3R03", name: "Shell jackets", productCount: 9,
+                                tableTitles: ["Rain shells"]),
+                            CatalogHomeNode(id: "CAT-3R04", name: "Empty vests", productCount: 0),
+                        ])
+                ])
+        ]
+
+        let layout = CatalogTableModel.buildHomeSections(from: categories)
+        #expect(layout.sections.count == 1)
+        let root = layout.sections[0]
+        #expect(root.tiles.map(\.id) == ["CAT-3R01"])
+        #expect(root.tiles.first?.productCount == 2)
+        #expect(root.subgroups.count == 1)
+        let subgroup = root.subgroups[0]
+        #expect(subgroup.category.id == "CAT-3R02")
+        #expect(subgroup.tiles.map(\.id) == ["CAT-3R02", "CAT-3R03"])
+        #expect(subgroup.tiles.first?.productCount == 1)
+
+        let matchedGrandchild = CatalogTableModel.buildHomeSections(from: categories, query: "Rain shells")
+        #expect(matchedGrandchild.sections.count == 1)
+        #expect(matchedGrandchild.sections[0].tiles.isEmpty)
+        #expect(matchedGrandchild.sections[0].subgroups.first?.tiles.map(\.id) == ["CAT-3R03"])
+    }
 }

@@ -34,6 +34,7 @@ import {
   type DetailSlotComponent,
   useReportSectionLoad,
 } from "../detail-slots";
+import { testDetailPresentation } from "./detail-presentation.fixtures";
 import { RecordPageBody } from "./record-page-body";
 
 installFeatures();
@@ -407,7 +408,15 @@ function open(
     <div className="min-h-screen bg-canvas text-foreground">
       <RecordPageBody
         entity="productCategory"
-        record={record}
+        record={{
+          ...record,
+          presentation: testDetailPresentation(
+            harness.queryClient,
+            "productCategory",
+            record,
+            surface,
+          ),
+        }}
         onEdit={() => {}}
         surface={surface}
       />
@@ -634,7 +643,15 @@ it("shows a Product's quality before opening details on a phone", async () => {
     render(
       <RecordPageBody
         entity="product"
-        record={record}
+        record={{
+          ...record,
+          presentation: testDetailPresentation(
+            harness.queryClient,
+            "product",
+            record,
+            "page",
+          ),
+        }}
         onEdit={null}
         surface="page"
       />,
@@ -645,16 +662,15 @@ it("shows a Product's quality before opening details on a phone", async () => {
     await screen.findByRole("button", { name: "All details" }),
   ).toHaveAttribute("aria-expanded", "false");
   const score = screen.getByRole("button", {
-    name: /quality 42\/100.*1 exempt.*problem/i,
+    name: /Open Checklist · 42 of 100 · 1 missing · 1 exempt/i,
   });
   expect(score).toBeVisible();
   score.focus();
   await userEvent.keyboard("{Enter}");
-  expect(await screen.findByText("Problem: Unused product")).toBeVisible();
-  expect(screen.getByText("Missing data")).toBeVisible();
-  expect(
-    screen.getByText("Exempt", { ignore: '[aria-hidden="true"]' }),
-  ).toBeVisible();
+  expect(await screen.findByText("Unused product")).toBeVisible();
+  expect(screen.getByText("Problem")).toBeVisible();
+  expect(screen.getByText("Missing")).toBeVisible();
+  expect(screen.getByText("Exempt")).toBeVisible();
 });
 
 it("names a missing fact in its row and not again in Gaps", async () => {
@@ -737,12 +753,12 @@ it("opens full views from tabs, keys and View all, and history walks back", asyn
   // Keys move along the strip without leaving it.
   expect(document.activeElement).toBe(tab(/^Products/u));
   await userEvent.keyboard("{End}");
-  await waitFor(() => expect(selected()).toBe("Activity"));
+  await waitFor(() => expect(selected()).toBe("Stored record"));
 
   await userEvent.click(tab(/^Photos/u));
   await waitFor(() => expect(selected()).toMatch(/^Photos/u));
   harness.router.history.back();
-  await waitFor(() => expect(selected()).toBe("Activity"));
+  await waitFor(() => expect(selected()).toBe("Stored record"));
 });
 
 it("lands links on the section they name, every time they are followed", async () => {
@@ -819,7 +835,15 @@ it("opens a widened list in full from its link when the record has no rows of it
     render(
       <RecordPageBody
         entity="location"
-        record={record}
+        record={{
+          ...record,
+          presentation: testDetailPresentation(
+            harness.queryClient,
+            "location",
+            record,
+            "page",
+          ),
+        }}
         onEdit={() => {}}
         surface="page"
       />,
@@ -982,14 +1006,30 @@ it("draws one record on a page and in an inspector without sharing ids", async (
     <div className="bg-canvas text-foreground">
       <RecordPageBody
         entity="productCategory"
-        record={record}
+        record={{
+          ...record,
+          presentation: testDetailPresentation(
+            harness.queryClient,
+            "productCategory",
+            record,
+            "page",
+          ),
+        }}
         onEdit={() => {}}
         surface="page"
       />
       <div style={{ width: 420 }}>
         <RecordPageBody
           entity="productCategory"
-          record={record}
+          record={{
+            ...record,
+            presentation: testDetailPresentation(
+              harness.queryClient,
+              "productCategory",
+              record,
+              "inspector",
+            ),
+          }}
           onEdit={() => {}}
           surface="inspector"
         />
@@ -1187,11 +1227,20 @@ it("gates More Add actions on member permission and executes edit/create actions
   const onEdit = vi.fn();
   const sparse = sparseCategory();
   // Neither an editor nor the server's yes: no Add actions offered in More.
+  const noActions = Object.assign({ ...sparse }, { actions: [] });
   const first = render(
     <div className="min-h-screen bg-canvas text-foreground">
       <RecordPageBody
         entity="productCategory"
-        record={Object.assign({ ...sparse }, { actions: [] })}
+        record={{
+          ...noActions,
+          presentation: testDetailPresentation(
+            harness.queryClient,
+            "productCategory",
+            noActions,
+            "page",
+          ),
+        }}
         onEdit={null}
         surface="page"
       />
@@ -1208,7 +1257,15 @@ it("gates More Add actions on member permission and executes edit/create actions
     <div className="min-h-screen bg-canvas text-foreground">
       <RecordPageBody
         entity="productCategory"
-        record={sparse}
+        record={{
+          ...sparse,
+          presentation: testDetailPresentation(
+            harness.queryClient,
+            "productCategory",
+            sparse,
+            "page",
+          ),
+        }}
         onEdit={onEdit}
         surface="page"
       />

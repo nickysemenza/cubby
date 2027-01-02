@@ -15,6 +15,7 @@ import {
   EntityEditDialog,
   type EntityEditDialogRequest,
 } from "~/entity/editing/entity-edit-dialog";
+import type { EditableEntity } from "~/entity/editing/types";
 import { browserEntityDetailLink } from "~/entity/entity-identity";
 import { entityTimelineFor } from "~/entity/entity-timeline";
 import { WhyValue } from "~/entity/fields/explanation/why-value";
@@ -48,6 +49,7 @@ import {
   EntityRelationTable,
   planRelationSection,
   relationCreateRequest,
+  resolveCreateSeed,
 } from "../entity-relation-table";
 import { detailFiles } from "../generic-entity-summary";
 import { overviewRows, type PlannedSection } from "../plan/plan-detail-page";
@@ -262,7 +264,7 @@ function RelationPageSection<E extends GenericDetailEntity>(
           ) : null}
           <SectionAdd
             section={section}
-            request={relationCreateRequest(plan, record.id)}
+            request={relationCreateRequest(plan, record)}
             text={body.createLabel}
             label={
               body.createLabel ?? `Add ${section.title.toLocaleLowerCase()}`
@@ -576,11 +578,100 @@ function FoldedTimelineSummary<E extends GenericDetailEntity>({
   return text;
 }
 
+type ReportBody = Extract<PlannedSection["body"], { kind: "report" }>;
+
+function reportCreateRequest(
+  record: object,
+  createSpec: ReportBody["create"],
+): EntityEditDialogRequest | null {
+  if (!createSpec) return null;
+  // SAFETY: the entity compiler validates that `createSpec.entity` and
+  // `createSpec.intent` match a declared create intent and seed keys.
+  return {
+    entity: createSpec.entity as EditableEntity,
+    operation: "create",
+    intent: createSpec.intent ?? "capture",
+    seed: resolveCreateSeed(record, createSpec.seed),
+  } as EntityEditDialogRequest;
+}
+
+function ReportPageSection<E extends GenericDetailEntity>(
+  props: PageSectionProps<E> & { body: ReportBody },
+) {
+  const { entity, record, page, section, fold, body } = props;
+  const { id } = record;
+  const foldedClosed = isFoldedClosed(fold);
+  const slot = reportSlot.parse(body.report);
+  const createSpec = body.create;
+  const createRequest = reportCreateRequest(record, createSpec);
+  return (
+    <Frame
+      {...props}
+      statedChecks={body.statedChecks}
+      summary={
+        foldedClosed ? (
+          <FoldedReportSummary slot={slot}>
+            {/* A section that loads on opening has no digest yet. */}
+            <FoldedFactsSummary
+              entity={entity}
+              record={record}
+              fields={
+                page.sections.find(({ id: key }) => key === section.id)
+                  ?.loadOnOpen?.summary ?? []
+              }
+              none={null}
+            />
+          </FoldedReportSummary>
+        ) : null
+      }
+      actions={
+        <>
+          {body.statedChecks ? (
+            <QualityStatedChecks stated={body.statedChecks} />
+          ) : null}
+          {body.explains ? (
+            <WhyValue
+              entity={entity}
+              id={id}
+              field={body.explains}
+              resolution={fieldEnvelopeFor(record, body.explains)}
+              label={section.title}
+            />
+          ) : null}
+          {createRequest && createSpec ? (
+            <SectionAdd
+              section={section}
+              request={createRequest}
+              text={createSpec.label}
+              label={
+                createSpec.label ??
+                `Add ${entityRoster[createSpec.entity as keyof typeof entityRoster].singular.toLocaleLowerCase()}`
+              }
+              adding={props.adding}
+              onAdding={props.onAdding}
+            />
+          ) : null}
+          <ViewAll {...props} />
+        </>
+      }
+    >
+      <EntityReportSlot
+        slot={slot}
+        id={id}
+        record={record}
+        entity={entity}
+        raiseWarnings={body.raiseWarnings}
+        limit={section.rows}
+      />
+    </Frame>
+  );
+}
+
 /** Draws one planned section. Whether it shows, and how much, is decided. */
 export function PageSection<E extends GenericDetailEntity>(
   props: PageSectionProps<E>,
 ) {
-  const { entity, record, page, section, operations, place, fold } = props;
+  const { entity, record, section, operations, place, fold } = props;
   const { body, state, rows } = section;
   const { id } = record;
   const foldedClosed = isFoldedClosed(fold);
@@ -616,52 +707,8 @@ export function PageSection<E extends GenericDetailEntity>(
           </FactsDensityProvider>
         </Frame>
       );
-    case "report": {
-      const slot = reportSlot.parse(body.report);
-      return (
-        <Frame
-          {...props}
-          summary={
-            foldedClosed ? (
-              <FoldedReportSummary slot={slot}>
-                {/* A section that loads on opening has no digest yet. */}
-                <FoldedFactsSummary
-                  entity={entity}
-                  record={record}
-                  fields={
-                    page.sections.find(({ id: key }) => key === section.id)
-                      ?.loadOnOpen?.summary ?? []
-                  }
-                  none={null}
-                />
-              </FoldedReportSummary>
-            ) : null
-          }
-          actions={
-            <>
-              {body.explains ? (
-                <WhyValue
-                  entity={entity}
-                  id={id}
-                  field={body.explains}
-                  resolution={fieldEnvelopeFor(record, body.explains)}
-                  label={section.title}
-                />
-              ) : null}
-              <ViewAll {...props} />
-            </>
-          }
-        >
-          <EntityReportSlot
-            slot={slot}
-            id={id}
-            record={record}
-            entity={entity}
-            limit={rows}
-          />
-        </Frame>
-      );
-    }
+    case "report":
+      return <ReportPageSection {...props} body={body} />;
     case "chart": {
       const part = (name: "figure" | "spark" | "context") => (
         <SpendFigure

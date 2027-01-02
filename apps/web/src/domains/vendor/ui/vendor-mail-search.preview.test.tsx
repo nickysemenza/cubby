@@ -10,6 +10,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { installFeatures } from "~/domains/registry";
+import { testDetailPresentation } from "~/entity/entity-detail/page/detail-presentation.fixtures";
 import { RecordPageBody } from "~/entity/entity-detail/page/record-page-body";
 import { getEntityDetailOutputSchema } from "~/entity/model/read-schemas/detail-contracts";
 import { ensureAllEntityWebPlugins } from "~/entity/plugin-registry";
@@ -175,13 +176,22 @@ describe("Vendor Mail search", () => {
         displayCover: { image: null, count: 0, coverMode: "auto" },
       },
     });
+    const withActions = Object.assign(record, {
+      actions: recordPageActionStates("vendor", record),
+    });
     render(
       <div className="min-h-screen bg-canvas text-foreground">
         <RecordPageBody
           entity="vendor"
-          record={Object.assign(record, {
-            actions: recordPageActionStates("vendor", record),
-          })}
+          record={{
+            ...withActions,
+            presentation: testDetailPresentation(
+              harness.queryClient,
+              "vendor",
+              withActions,
+              "page",
+            ),
+          }}
           onEdit={() => {}}
           surface="page"
         />

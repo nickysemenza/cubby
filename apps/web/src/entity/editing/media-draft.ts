@@ -4,15 +4,6 @@ import type { FieldValues, UseFormReturn } from "react-hook-form";
 import { mergeOwnedIds } from "./shared-id-field";
 
 const PHOTO_ONLY_FIELDS = ["pendingImagePurposes", "imageOrder"] as const;
-const MEDIA_FIELDS = new Set([
-  "pendingImageIds",
-  "removeImageIds",
-  ...PHOTO_ONLY_FIELDS,
-]);
-
-export function isMediaDraftField(field: string) {
-  return MEDIA_FIELDS.has(field);
-}
 
 export type PhotoIdOwners = {
   pending: RefObject<readonly string[]>;

@@ -1,6 +1,6 @@
 //! cubby-media: Worker-only image inspection, render probing, and model-image
-//! transcoding (`codecs` / `wasm`), plus native perceptual photo hashing and
-//! Multi-Index Hashing linked by `cubby-ffi` (`photo_hash`).
+//! transcoding (`codecs` / `wasm`), plus perceptual photo hashing and
+//! Multi-Index Hashing shared across `cubby-ffi` and Worker WASM (`photo_hash`).
 
 #[cfg(feature = "codecs")]
 mod garment_swatch;
@@ -8,6 +8,7 @@ mod garment_swatch;
 mod image_inspect;
 #[cfg(feature = "codecs")]
 mod model_image;
+mod photo_hash;
 #[cfg(feature = "codecs")]
 mod render_probe;
 
@@ -17,18 +18,12 @@ pub use garment_swatch::*;
 pub use image_inspect::*;
 #[cfg(feature = "codecs")]
 pub use model_image::*;
+pub use photo_hash::*;
 #[cfg(feature = "codecs")]
 pub use render_probe::*;
 
-cfg_select! {
-    feature = "wasm" => {
-        #[wasm_bindgen::prelude::wasm_bindgen(start)]
-        pub fn init() {
-            console_error_panic_hook::set_once();
-        }
-    }
-    _ => {
-        mod photo_hash;
-        pub use photo_hash::*;
-    }
+#[cfg(feature = "wasm")]
+#[wasm_bindgen::prelude::wasm_bindgen(start)]
+pub fn init() {
+    console_error_panic_hook::set_once();
 }

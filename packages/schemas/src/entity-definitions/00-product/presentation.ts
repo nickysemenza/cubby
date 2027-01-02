@@ -62,23 +62,45 @@ export const productPresentation = defineEntityPresentation({
     },
     {
       // Every price behind the Unit price: purchases, kit shares and saved Prices.
-      kind: "custom",
+      kind: "report",
       id: "prices",
       title: "Prices",
-      draws: ["report:product.prices"],
+      report: "product.prices",
       whenEmpty: "create:price",
+      create: {
+        entity: "price",
+        intent: "capture",
+        seed: { productId: { from: "id" } },
+      },
     },
     {
       kind: "custom",
       id: "nutrition",
       title: "Nutrition",
       draws: ["view:nutrition"],
+      when: {
+        any: [
+          { path: "categoryFeature", op: "eq", value: "food" },
+          { path: "ingredient", op: "truthy" },
+          { path: "labelNutrition", op: "truthy" },
+          { path: "food", op: "truthy" },
+        ],
+      },
     },
     {
       kind: "custom",
       id: "unit-mappings",
       title: "Unit mappings",
       draws: ["view:unit-mappings"],
+      when: {
+        any: [
+          { path: "unitMappings", op: "nonEmpty" },
+          { path: "categoryFeature", op: "eq", value: "food" },
+          { path: "ingredient", op: "truthy" },
+          { path: "labelNutrition", op: "truthy" },
+          { path: "food", op: "truthy" },
+        ],
+      },
     },
     {
       kind: "report",
@@ -87,10 +109,11 @@ export const productPresentation = defineEntityPresentation({
       report: "product.cookbooks",
     },
     {
-      kind: "custom",
+      kind: "report",
       id: "recipe-appearances",
       title: "Appears in recipes",
-      draws: ["report:product.recipe-appearances"],
+      report: "product.recipe-appearances",
+      when: { path: "ingredient", op: "neq", value: null },
     },
     {
       kind: "relation",

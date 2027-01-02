@@ -91,7 +91,9 @@ function useMealRecipeEdits(meal: MealDetail) {
         ),
       ),
     onSuccess: (updated) => {
-      queryClient.setQueryData(mealKey, updated);
+      queryClient.setQueryData<MealDetail | null>(mealKey, (current) =>
+        current ? { ...current, ...updated } : current,
+      );
     },
     onError: (error, _variables, context) => rollBack(error, context),
     onSettled: invalidate,
@@ -103,7 +105,9 @@ function useMealRecipeEdits(meal: MealDetail) {
         recipes.filter((recipe) => recipe.id !== variables.id),
       ),
     onSuccess: (updated, variables) => {
-      queryClient.setQueryData(mealKey, updated);
+      queryClient.setQueryData<MealDetail | null>(mealKey, (current) =>
+        current ? { ...current, ...updated } : current,
+      );
       const name =
         meal.recipes.find((entry) => entry.id === variables.id)?.recipe.name ??
         "recipe";

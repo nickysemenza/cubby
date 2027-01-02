@@ -85,6 +85,7 @@ import {
   runTargetOutcomeReceipt,
 } from "@cubby/schemas/run-fields";
 import { runHealth } from "@cubby/schemas/run-health";
+import { runWorkPresentation } from "@cubby/schemas/run-presentation";
 import { runStepErrors } from "@cubby/schemas/run-step";
 import { runWorkProgress } from "@cubby/schemas/run-work-progress";
 import { sweepEstimateOut, sweepStartInput } from "@cubby/schemas/sweep";
@@ -624,6 +625,8 @@ export const runContract = defineContract(
               }),
           })
           .nullable(),
+        /** Additive server-composed work notices, handoffs, command placement, and summary blocks. */
+        presentation: runWorkPresentation.optional(),
       }),
       cache: { tags: [] },
     }),

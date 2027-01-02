@@ -30,6 +30,10 @@ import type {
   RunLiveProgress,
   RunStepReportRow,
 } from "~/domains/run/server/repo/run-report-types";
+import {
+  humanizeRunLogEvent,
+  humanizeRunLogSource,
+} from "~/domains/run/server/repo/run-work-presentation";
 import { sanitizeRunErrorText } from "~/domains/run/server/run-phrases";
 import { formatCalendarDay, formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
@@ -1231,13 +1235,13 @@ export function runLogBlocks(log: {
     records(
       log.entries.map((entry) =>
         row(entry.id, {
-          title: entry.event,
+          title: humanizeRunLogEvent(entry.event),
           at: entry.occurredAt,
           ...(entry.level === "error"
             ? { state: { kind: "failed" as const, label: "Error" } }
             : {}),
           lines: [
-            line(entry.source, "muted"),
+            line(humanizeRunLogSource(entry.source), "muted"),
             ...(entry.error
               ? [line(sanitizeRunErrorText(entry.error), "destructive")]
               : []),

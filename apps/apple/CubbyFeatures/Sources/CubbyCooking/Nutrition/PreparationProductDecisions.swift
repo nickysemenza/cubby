@@ -37,10 +37,42 @@ struct PreparationProductDecisions: Hashable {
         self.saved = decisions.objectValue ?? [:]
     }
 
-    init(_ details: GetMealPreparationsOutPreparationsItem) throws {
-        try self.init(
-            occurrenceID: details.mealRecipeId, recipeID: details.recipe.id, scale: details.scale,
-            decisions: JSONValue(encoding: details.decisions))
+    init(_ details: GetMealPreparationsOutPreparationsItem) {
+        self.occurrenceID = details.mealRecipeId
+        self.recipeID = details.recipe.id
+        self.scale = details.scale
+        self.saved = details.decisions?.mapValues(Self.jsonValue(for:)) ?? [:]
+    }
+
+    private static func jsonValue(for decision: RecipeDecisionsInputValue) -> JSONValue {
+        var object: [String: JSONValue] = [:]
+        if let optionIndex = decision.optionIndex {
+            object["optionIndex"] = .number(Double(optionIndex))
+        }
+        if let excluded = decision.excluded { object["excluded"] = .bool(excluded) }
+        if let subRecipeMode = decision.subRecipeMode {
+            object["subRecipeMode"] = .string(subRecipeMode.rawValue)
+        }
+        if let substituteIngredientId = decision.substituteIngredientId {
+            object["substituteIngredientId"] = .string(substituteIngredientId)
+        }
+        if let productId = decision.productId { object["productId"] = .string(productId.rawValue) }
+        if let amountsOverride = decision.amountsOverride {
+            object["amountsOverride"] = .array(
+                amountsOverride.map { amount in
+                    var entry: [String: JSONValue] = [
+                        "value": .number(amount.value), "unit": .string(amount.unit),
+                    ]
+                    if let upperValue = amount.upperValue {
+                        entry["upperValue"] = .number(upperValue)
+                    }
+                    return .object(entry)
+                })
+        }
+        if let retainedFraction = decision.retainedFraction {
+            object["retainedFraction"] = .number(retainedFraction)
+        }
+        return .object(object)
     }
 
     /// Only root lines whose ingredient target can be identified from this recipe record.

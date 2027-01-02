@@ -1,3 +1,4 @@
+import CubbyDesignSystem
 import CubbyKit
 import Foundation
 import Testing
@@ -45,15 +46,132 @@ struct HealthSyncPresentationTests {
         #expect(story.runLine == "This check: 23 of 212 types")
     }
 
+    @Test func serverPresentationDrivesArchiveSummaryAndNarrativeWhenNotLive() throws {
+        let json = """
+            {
+              "member": "LPY-2222", "owner": true, "members": [], "connected": true,
+              "generation": null, "types": ["HKQuantityTypeIdentifierBodyMass"],
+              "checks": [], "run": null, "reportedAt": null, "coverage": [],
+              "presentation": {
+                "summary": {
+                  "connected": true, "isSyncing": false, "isStale": true, "hasIssues": true,
+                  "hasUncheckedTypes": true, "isAllChecked": false, "totalTypes": 2,
+                  "checkedTypes": 1, "incompleteTypes": 1, "failedTypes": 1,
+                  "failedTitle": "Steps", "waitingForUnlockTypes": 0,
+                  "needsAuthorizationTypes": 0, "unavailableTypes": 0, "limitedHistoryTypes": 0,
+                  "totalSamples": 42, "measurementsWithSamples": 1,
+                  "oldestSample": "2025-01-01T00:00:00.000Z",
+                  "lastCheckedAt": "2026-06-01T11:55:00.000Z",
+                  "statusBadge": { "text": "Waiting for iPhone", "tone": "warning", "icon": "offline" },
+                  "progressFraction": 0.5,
+                  "progressHeadline": "History imported · 1 of 2 types",
+                  "attentionSummary": "Steps couldn’t sync · 1 still missing older history"
+                },
+                "narrative": {
+                  "title": "Waiting for iPhone", "tone": "warning", "syncing": false,
+                  "historyDone": 1, "historyTotal": 2,
+                  "runLine": "Last progress 5m ago. Open Cubby on your iPhone to continue.",
+                  "etaLine": null, "nowLine": null, "nextLine": null, "keepOpenLine": null,
+                  "freshnessLine": "Last checked 5m ago",
+                  "lastCheckedAt": "2026-06-01T11:55:00.000Z",
+                  "stalledSince": null, "retryAt": null
+                },
+                "measurements": [
+                  {
+                    "type": "HKQuantityTypeIdentifierBodyMass", "title": "Weight",
+                    "icon": "weight", "supportsSeriesChart": true,
+                    "stateLabel": "Checked", "tone": "positive", "isSyncing": false,
+                    "dateSpan": "Jan 1, 2025 – Jun 1, 2026",
+                    "checkedAt": "2026-06-01T11:55:00.000Z", "earliestAuthorized": null,
+                    "count": 42, "complete": true
+                  }
+                ]
+              }
+            }
+            """
+        let decoded = try JSONDecoder.cubby().decode(HealthStatus.self, from: Data(json.utf8))
+        let summary = HealthArchiveSummary(status: decoded, live: nil)
+        #expect(!summary.isUsingLiveSession)
+        #expect(summary.statusBadge.text == "Waiting for iPhone")
+        #expect(summary.progressHeadline == "History imported · 1 of 2 types")
+        #expect(summary.attentionSummary == "Steps couldn’t sync · 1 still missing older history")
+        #expect(summary.totalSamples == 42)
+
+        let story = HealthSyncNarrative(
+            summary: summary, serverNarrative: decoded.presentation?.narrative, now: .now)
+        #expect(story.title == "Waiting for iPhone")
+        #expect(story.runLine == "Last progress 5m ago. Open Cubby on your iPhone to continue.")
+
+        let rowState = HealthMeasurementRowState(
+            presentation: decoded.presentation?.measurements.first, liveType: nil)
+        #expect(rowState.label == "Checked")
+        #expect(rowState.tone == .positive)
+        #expect(rowState.dateSpan == "Jan 1, 2025 – Jun 1, 2026")
+    }
+
+    @Test func liveUpToDateAndPossiblyStaleOverrideStaleServerPresentation() throws {
+        let staleSyncing = try JSONDecoder.cubby().decode(
+            HealthMeasurementPresentation.self,
+            from: Data(
+                """
+                {
+                  "type": "HKQuantityTypeIdentifierBodyMass", "title": "Weight",
+                  "icon": "weight", "supportsSeriesChart": true,
+                  "stateLabel": "Syncing", "tone": "neutral", "isSyncing": true,
+                  "dateSpan": "Jan 1, 2025 – Jun 1, 2026",
+                  "checkedAt": "2026-06-01T11:55:00.000Z", "earliestAuthorized": null,
+                  "count": 42, "complete": false
+                }
+                """.utf8))
+
+        let liveUpToDate = HealthLiveTypeSnapshot(
+            identifier: "HKQuantityTypeIdentifierBodyMass",
+            state: .upToDate,
+            backfillComplete: true,
+            recentPassComplete: true,
+            earliestAuthorizedDate: nil,
+            lastSuccessAt: .now)
+        let syncedRow = HealthMeasurementRowState(
+            presentation: staleSyncing, liveType: liveUpToDate)
+        #expect(!syncedRow.isSyncing)
+        #expect(syncedRow.label == "Checked")
+        #expect(syncedRow.tone == .positive)
+
+        let liveIncomplete = HealthLiveTypeSnapshot(
+            identifier: "HKQuantityTypeIdentifierBodyMass",
+            state: .upToDate,
+            backfillComplete: false,
+            recentPassComplete: true,
+            earliestAuthorizedDate: nil,
+            lastSuccessAt: .now)
+        let incompleteRow = HealthMeasurementRowState(
+            presentation: staleSyncing, liveType: liveIncomplete)
+        #expect(!incompleteRow.isSyncing)
+        #expect(incompleteRow.label == "Backfill incomplete")
+        #expect(incompleteRow.tone == .warning)
+
+        let liveStale = HealthLiveTypeSnapshot(
+            identifier: "HKQuantityTypeIdentifierBodyMass",
+            state: .possiblyStale,
+            backfillComplete: true,
+            recentPassComplete: true,
+            earliestAuthorizedDate: nil,
+            lastSuccessAt: .now.addingTimeInterval(-30_000))
+        let staleRow = HealthMeasurementRowState(
+            presentation: staleSyncing, liveType: liveStale)
+        #expect(!staleRow.isSyncing)
+        #expect(staleRow.label == "Possibly stale")
+        #expect(staleRow.tone == .warning)
+
+        // Chart capability fallback works when server presentation hasn't loaded yet.
+        #expect(HealthPresentation.supportsSeriesChart("HKQuantityTypeIdentifierBodyMass"))
+        #expect(HealthPresentation.supportsSeriesChart("HKActivitySummaryTypeIdentifier"))
+        #expect(!HealthPresentation.supportsSeriesChart("HKCategoryTypeIdentifierSleepAnalysis"))
+    }
+
     private final class FixtureBundle {}
 
     private struct SyncVectors: Decodable {
-        struct Story: Decodable {
-            let name: String
-            let status: HealthStatus
-            let title: String
-            let eta: String?
-        }
         struct ETA: Decodable {
             let low: Double?
             let high: Double?
@@ -61,24 +179,15 @@ struct HealthSyncPresentationTests {
             let phase: HealthRunPhase
             let text: String
         }
-        let now: Date
-        let cases: [Story]
         let eta: [ETA]
     }
 
-    @Test func matchesSharedSyncVectors() throws {
+    @Test func liveImportEtaMatchesSharedVectors() throws {
         let url = try #require(
             Bundle(for: FixtureBundle.self).url(forResource: "health-sync-story", withExtension: "json"))
         let data = try Data(contentsOf: url)
         let vectors = try JSONDecoder.cubby().decode(SyncVectors.self, from: data)
-        #expect(!vectors.cases.isEmpty)
-        for vector in vectors.cases {
-            let summary = HealthArchiveSummary(status: vector.status, live: nil, now: vectors.now)
-            let story = HealthSyncNarrative(summary: summary, now: vectors.now)
-            #expect(story.title == vector.title, "\(vector.name)")
-            #expect(story.etaLine == vector.eta, "\(vector.name)")
-            #expect(summary.checkedTypes == 1, "\(vector.name)")
-        }
+        #expect(!vectors.eta.isEmpty)
         for vector in vectors.eta {
             #expect(
                 HealthPresentation.etaText(

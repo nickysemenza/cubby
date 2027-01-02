@@ -70,6 +70,17 @@ nonisolated struct InventoryShelfMarkerSelection: Equatable {
             })
     }
 
+    static func availableQuantity(stock: Double, groups: [InventoryTagGroup]) -> Double {
+        let unavailable = groups.reduce(0.0) { total, group in
+            let excluded = group.tags.contains { tag in
+                let normalized = normalizedTag(tag).lowercased()
+                return normalized == "needs tailoring" || normalized == "to discard"
+            }
+            return total + (excluded ? group.quantity : 0)
+        }
+        return max(0, stock - unavailable)
+    }
+
     static func normalizedTag(_ value: String) -> String {
         // Match the whitespace recognised by the inventoryTag schema's JavaScript trim and \s.
         value.precomposedStringWithCanonicalMapping

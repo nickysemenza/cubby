@@ -108,6 +108,12 @@ struct RecordPageNoticeItem: Identifiable, Equatable {
 
 /// Pure helpers shared by every planner-driven record page for notices, zero figures, and gaps.
 enum RecordPageNotice {
+    /// Report slots whose strong warning `note` blocks are promoted to page notices and stripped
+    /// from the section body (matching manifest `raiseWarnings: true`).
+    static func raisesWarnings(for slot: ReportSlot) -> Bool {
+        slot == .purchaseReconciliation || slot == .purchaseFinancialSettlement
+    }
+
     /// Builds page-level notices directly from record and report-batch data so warnings and Run
     /// notices stay visible on every tab and before their owning section mounts.
     @MainActor
@@ -115,6 +121,7 @@ enum RecordPageNotice {
         descriptor: EntityDescriptor,
         row: EntityRow,
         reportBatch: ReportBatchModel?,
+        runPresentation: RunSnapshotPresentation? = nil,
         runCommands: [RunCommand] = [],
         busyRunCommandID: String? = nil,
         onRunCommand: ((RunCommand) -> Void)? = nil
@@ -132,6 +139,7 @@ enum RecordPageNotice {
             return RunWorkPresentation.pageNotices(
                 runID: row.id,
                 in: row.raw,
+                presentation: runPresentation,
                 commands: runCommands,
                 busyCommandID: busyRunCommandID,
                 onCommand: onRunCommand)

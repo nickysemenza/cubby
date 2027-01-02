@@ -18,11 +18,16 @@ const MAX_OUTPUT: usize = 128 * 1024;
 // coefficients, component planes and decoded RGB, independent of file size.
 pub(crate) const MAX_CODEC_WORKING: u64 = 48 * 1024 * 1024;
 const CODEC_BYTES_PER_PIXEL: u64 = 16;
+const WEBP_BYTES_PER_PIXEL: u64 = 12;
 
 pub(crate) fn exceeds_jpeg_working_memory(width: u32, height: u32) -> bool {
     let padded_pixels =
         (u64::from(width).div_ceil(32) * 32) * (u64::from(height).div_ceil(32) * 32);
     padded_pixels * CODEC_BYTES_PER_PIXEL > MAX_CODEC_WORKING
+}
+
+pub(crate) fn exceeds_webp_working_memory(width: u32, height: u32) -> bool {
+    u64::from(width) * u64::from(height) * WEBP_BYTES_PER_PIXEL > MAX_CODEC_WORKING
 }
 
 /// Hard output bound: noisy images cannot allocate an arbitrarily large JPEG.
@@ -57,7 +62,7 @@ fn encode_bounded_jpeg(image: &DynamicImage, quality: u8, max_output: usize) -> 
         .map(|()| output.0)
 }
 
-fn limits() -> Limits {
+pub(crate) fn limits() -> Limits {
     let mut limits = Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
@@ -73,7 +78,7 @@ fn check_pixels(decoder: &impl ImageDecoder) -> Result<(), String> {
     Ok(())
 }
 
-fn decode_still(
+pub(crate) fn decode_still(
     mut decoder: impl ImageDecoder,
     check_jpeg_working_memory: bool,
 ) -> Result<DynamicImage, String> {

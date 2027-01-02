@@ -28,7 +28,7 @@ interface MyRouterContext {
 
 const workspaceSearch = z.object({
   nativeWorkspace: z
-    .enum(["run-evidence", "connections", "work", "explore", "records"])
+    .enum(["run-evidence", "connections", "work", "explore"])
     .optional()
     .catch(undefined),
 });
@@ -129,12 +129,7 @@ function RootDocument({ children }: { children: React.ReactNode }) {
     // before hydration.
     <html
       lang="en"
-      // Hosted records keep the ordinary web layout, so they are not a
-      // `data-hosted-workspace`.
-      data-hosted-workspace={
-        nativeWorkspace === "records" ? undefined : nativeWorkspace
-      }
-      data-hosted-records={nativeWorkspace === "records" ? "" : undefined}
+      data-hosted-workspace={nativeWorkspace}
       suppressHydrationWarning
     >
       <head>

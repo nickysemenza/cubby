@@ -5,7 +5,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { installFeatures } from "~/domains/registry";
-import { planDetailPage } from "~/entity/entity-detail/plan/plan-detail-page";
+import { projectDetailPlacement } from "~/entity/entity-detail/plan/plan-detail-page";
 import { entityMetadata } from "~/entity/metadata";
 import type { DetailPresentation } from "~/entity/model/read-presentation";
 import { getEntityDetailOutputSchema } from "~/entity/model/read-schemas/detail-contracts";
@@ -154,33 +154,16 @@ const purchaseRecord = (
 function wirePage(
   harness: ReturnType<typeof createEditorBrowserTestHarness>,
 ): DetailPresentation {
-  const input = {
+  const projected = projectDetailPlacement({
     page: entityMetadata(harness.queryClient, "purchase").summary.page,
-    surface: "page" as const,
+    surface: "page",
     can: (id: string) => id === "edit",
-  };
-  const pending = planDetailPage({ ...input, loadOf: () => undefined });
-  const empty = planDetailPage({
-    ...input,
-    loadOf: () => ({ state: "empty" }),
   });
-  const sections = (["main", "side", "tab"] as const).flatMap((place) =>
-    (place === "tab"
-      ? [...pending.tabs, ...pending.moreTabs]
-      : pending[place]
-    ).map(({ id, folded, emptyActions }) => ({
-      id,
-      place,
-      folded,
-      keepWhenEmpty: empty.linkTargets[id]?.place === place,
-      emptyActions: [...emptyActions],
-    })),
-  );
   return {
     version: 1,
     surface: "page",
     actions: ["edit", "future-verb"],
-    sections,
+    sections: projected.sections,
   };
 }
 
@@ -556,13 +539,11 @@ it.each([
       expect(
         parseFloat(getComputedStyle(proof).scrollMarginTop),
       ).toBeGreaterThan(0);
-      expect(
-        screen.getByText("Scores the checks on this purchase record only."),
-      ).toBeVisible();
+      expect(within(proof).getByText("What each source says")).toBeVisible();
       const score = screen.getByRole("button", {
-        name: /How purchase quality is determined/iu,
+        name: /Open Checklist · 100 of 100 · All checked/iu,
       });
-      expect(within(score).getByText(/100\/100 · 9 of 9/u)).toBeVisible();
+      expect(score).toBeVisible();
       if (capture && width === 375) {
         score.scrollIntoView({ block: "start" });
         await page.screenshot({
@@ -570,6 +551,12 @@ it.each([
           fullPage: false,
         });
       }
+
+      // Return to Overview so the receipt lines section is visible on mobile.
+      await userEvent.click(screen.getByRole("tab", { name: "Overview" }));
+      await waitFor(() =>
+        expect(document.getElementById("expenses")).toBeVisible(),
+      );
 
       // Only a phone offers a table instead of its rows.
       const showTable = section.queryByRole("button", {

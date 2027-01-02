@@ -273,14 +273,16 @@
                         memberId: memberID, vendorId: vendor, garmentType: garmentType,
                         cut: candidateCut, size: candidateSize))
                 async let stock = WardrobeClient(app: app).closet(scope: memberID == nil ? .me : .all)
-                let (fits, closet) = try await (result, stock)
+                async let serverOutfits = try? app.client.wardrobeOutfits(.init())
+                let (fits, closet, matchedOutfits) = try await (result, stock, serverOutfits)
                 guard !Task.isCancelled else { return }
                 let available = closet.filter { item in
                     (memberID == nil || item.owner?.id == memberID)
-                        && WardrobeOutfitMatching.availableQuantity(
+                        && InventoryShelfMarkerSelection.availableQuantity(
                             stock: item.quantity, groups: item.care.groups) > 0
                 }
-                let supplemental = localComparisonPieces(for: garmentType, fits: fits, stock: available)
+                let supplemental = comparisonPieces(
+                    for: garmentType, fits: fits, stock: available, serverOutfits: matchedOutfits)
                 pairs = supplemental.pairs
                 alternatives = supplemental.alternatives
                 submittedSummary = [
@@ -296,8 +298,9 @@
             }
         }
 
-        private func localComparisonPieces(
-            for type: GarmentType, fits: WardrobeFitComparisonOut, stock: [InventoryShelfItem]
+        private func comparisonPieces(
+            for type: GarmentType, fits: WardrobeFitComparisonOut, stock: [InventoryShelfItem],
+            serverOutfits: WardrobeOutfitsOut?
         ) -> (pairs: [InventoryShelfItem], alternatives: [InventoryShelfItem]) {
             let stockByProduct = Dictionary(
                 stock.map { ($0.productId, $0) }, uniquingKeysWith: { first, _ in first })
@@ -309,16 +312,11 @@
             var seen: Set<ProductCode> = []
             let alternatives = (rankedStock + otherOwned).filter { seen.insert($0.productId).inserted }
                 .prefix(2)
-            let candidate = WardrobeOutfitPiece(
-                id: "candidate", productId: "candidate", title: type.rawValue, type: type.rawValue,
-                color: nil, secondaryColor: nil, imageURL: nil, availableQuantity: 1)
-            let pieces = stockByProduct.values.map(\.wardrobePiece)
-            let option = WardrobeOutfitMatching.make(
-                pieces: pieces + [candidate], prompt: "", photoColor: nil,
-                anchorProductID: candidate.productId
-            ).first
-            let related = option?.pieces.filter { $0.productId != candidate.productId } ?? []
-            let pairs = related.compactMap { stockByProduct[ProductCode($0.productId)] }
+            let serverPieces = serverOutfits?.outfits.first?.pieces ?? []
+            let pairs = serverPieces.compactMap { piece -> InventoryShelfItem? in
+                guard piece.type?.caseInsensitiveCompare(type.rawValue) != .orderedSame else { return nil }
+                return stockByProduct[piece.productId]
+            }
             return (pairs, Array(alternatives))
         }
 
@@ -351,19 +349,6 @@
         private func clean(_ value: String) -> String? {
             let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
             return value.isEmpty ? nil : String(value.prefix(120))
-        }
-    }
-
-    extension InventoryShelfItem {
-        var wardrobePiece: WardrobeOutfitPiece {
-            WardrobeOutfitPiece(
-                id: id.rawValue, productId: productId.rawValue, title: title, type: type?.rawValue,
-                color: colorFamily?.rawValue, secondaryColor: secondaryColorFamily?.rawValue,
-                imageURL: cover.flatMap { URL(string: $0.url) },
-                availableQuantity: WardrobeOutfitMatching.availableQuantity(
-                    stock: quantity, groups: care.groups),
-                shade: color
-            )
         }
     }
 #endif

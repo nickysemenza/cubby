@@ -72,18 +72,9 @@ struct SectionView: View {
 /// push screens they cannot import through `RouteDestinationView`.
 struct AppRouteDestinationView: View {
     @Environment(AppModel.self) private var model
-    @AppStorage(HostedRecords.enabledKey) private var hostsRecords = false
     let route: Route
 
     var body: some View {
-        if hostsRecords, let path = HostedRecords.path(for: route) {
-            HostedRecordView(path: path).id(path)
-        } else {
-            native
-        }
-    }
-
-    @ViewBuilder private var native: some View {
         switch route {
         case .activityList: ActivityView()
         case .workResearch(let entity):

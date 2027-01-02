@@ -183,7 +183,7 @@ extension EntityDescriptor {
                     ])
                 })
         }
-        if !groupBy.isEmpty { input["groupBy"] = try JSONValue(encoding: groupBy) }
+        if !groupBy.isEmpty { input["groupBy"] = .array(groupBy.map(\.json)) }
         if let nesting = options.nesting { input["nesting"] = nesting.json }
         if let fields = options.fields {
             input["fields"] = .array(fields.map(JSONValue.string))
@@ -192,7 +192,7 @@ extension EntityDescriptor {
             input["includeSummaries"] = false
         }
         if resultMembership != .known {
-            input["resultMembership"] = try JSONValue(encoding: resultMembership)
+            input["resultMembership"] = .string(resultMembership.rawValue)
         }
         if let foldGroupLeaderId = options.foldGroupLeaderId {
             input["foldGroupLeaderId"] = .string(foldGroupLeaderId)

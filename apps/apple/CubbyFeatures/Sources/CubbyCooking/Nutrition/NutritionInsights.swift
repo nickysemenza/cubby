@@ -15,41 +15,9 @@ enum DiaryIntakeBasis: Hashable, CaseIterable {
     }
 }
 
-extension DiaryWeekDaySummary {
-    func rollup(_ basis: DiaryIntakeBasis) -> MacroRollup {
-        switch basis {
-        case .actual: actual
-        case .projected: projected
-        }
-    }
-
-    /// Something was eaten whose calories are missing, still calculating, or stood in for by a proxy.
-    var hasCalorieGaps: Bool {
-        eaten > 0 && (actual.calories.bounds == nil || actual.calories.isPartial)
-    }
-}
-
-extension DiaryCalorieGapReason {
-    /// The same words the web diary uses.
-    var label: String {
-        switch self {
-        case .noData: "Nutrition missing"
-        case .yieldMissing: "Yield missing"
-        case .totalsMissing: "Totals pending"
-        case .totalsStale: "Totals stale"
-        case .partial: "Known subtotal"
-        case .missingAlternatives: "Some alternatives lack nutrition"
-        case .estimated: "Rough estimate"
-        case .unrecognized: "Incomplete evidence"
-        }
-    }
-}
-
-// MARK: - Weekly contributors
-
-/// What `diary.week` reports as each day's largest calorie sources, combined across days. The server
-/// lists at most three foods a day, so this ranks the listed foods and is never a full breakdown.
-struct DiaryWeekContributors {
+/// View adapter over server `DiaryWeekBasisContributors` (one week directly, or merged across a
+/// month's loaded weeks without recomputing labels or classification locally).
+struct DisplayedContributors {
     struct Appearance: Hashable, Identifiable {
         var id: String { date }
         let date: String
@@ -61,6 +29,7 @@ struct DiaryWeekContributors {
         let id: String
         let name: String
         let calories: MeasuredAmount
+        let formattedKcal: String
         let appearances: [Appearance]
         let isEstimated: Bool
     }
@@ -70,96 +39,138 @@ struct DiaryWeekContributors {
         let name: String
         let date: String
         let calories: MeasuredAmount
-        let reasons: [DiaryCalorieGapReason]
+        let reasonLabels: [String]
     }
 
-    /// Listed foods, most calories first.
     let foods: [Food]
-    /// Listed gaps, oldest day first.
     let gaps: [Gap]
-    /// Every gap the server counted, including the ones it did not list.
     let gapCount: Int
-    /// Days with food on them for which the server sent no contributors.
+    let unlistedGapCount: Int
     let unreportedDays: [String]
 
-    var unlistedGapCount: Int { max(0, gapCount - gaps.count) }
     var isEmpty: Bool { foods.isEmpty && gaps.isEmpty && unreportedDays.isEmpty }
 
-    /// The most foods the server lists for one day and one basis.
-    static let listedPerDay = 3
+    static let empty = DisplayedContributors()
 
-    init(days: [DiaryWeekDaySummary], basis: DiaryIntakeBasis) {
-        var order: [String] = []
-        var names: [String: String] = [:]
-        var appearances: [String: [Appearance]] = [:]
-        var estimated: Set<String> = []
-        var gaps: [Gap] = []
-        var gapCount = 0
-        var unreported: [String] = []
+    private init() {
+        foods = []
+        gaps = []
+        gapCount = 0
+        unlistedGapCount = 0
+        unreportedDays = []
+    }
 
-        for day in days {
-            let counted = day.rollup(basis).entryCount
-            guard let reported = day.contributors else {
-                if counted > 0 { unreported.append(day.date) }
-                continue
-            }
-            let side = basis == .actual ? reported.actual : reported.projected
-            for food in side.largest {
-                let key = Self.key(food.name)
-                if names[key] == nil {
-                    order.append(key)
-                    names[key] = food.name
-                }
-                if food.gapReasons.contains(.estimated) { estimated.insert(key) }
-                appearances[key, default: []].append(
+    /// Direct view adapter for a single server `DiaryWeekBasisContributors`.
+    init(server: DiaryWeekBasisContributors) {
+        foods = server.foods.map { food in
+            Food(
+                id: food.id, name: food.name,
+                calories: MeasuredAmount(
+                    MeasuredBounds(lower: food.kcalLower, upper: food.kcalUpper),
+                    isPartial: food.isPartial),
+                formattedKcal: food.formattedKcal,
+                appearances: food.appearances.map { app in
                     Appearance(
-                        date: day.date, calories: MeasuredAmount(food.kcal),
-                        isPlanned: food.intakeState == .planned))
+                        date: app.date.rawValue,
+                        calories: MeasuredAmount(
+                            MeasuredBounds(lower: app.kcalLower, upper: app.kcalUpper),
+                            isPartial: app.isPartial),
+                        isPlanned: app.isPlanned)
+                },
+                isEstimated: food.isEstimated)
+        }
+        gaps = server.gaps.map { gap in
+            Gap(
+                id: gap.id, name: gap.name, date: gap.date.rawValue,
+                calories: MeasuredAmount(gap.kcal), reasonLabels: gap.reasonLabels)
+        }
+        gapCount = server.gapCount
+        unlistedGapCount = server.unlistedGapCount
+        unreportedDays = server.unreportedDays.map(\.rawValue)
+    }
+
+    /// One server week contributor slice paired with the calendar dates that week spans.
+    struct WeekSlice {
+        let dates: [String]
+        let contributors: DiaryWeekBasisContributors
+    }
+
+    /// Combines multiple server week contributor slices clipped to the active month's dates.
+    init(
+        merging slices: [WeekSlice],
+        allowedDates: Set<String>,
+        gapCountByDate: [String: Int] = [:]
+    ) {
+        var names: [String: String] = [:]
+        var byFood: [String: [String: Appearance]] = [:]
+        var estimated: Set<String> = []
+        var gapsByID: [String: Gap] = [:]
+        var unlisted = 0
+        var unreported: Set<String> = []
+
+        for slice in slices {
+            let week = slice.contributors
+            for food in week.foods {
+                let matching = food.appearances.filter { allowedDates.contains($0.date.rawValue) }
+                guard !matching.isEmpty else { continue }
+                names[food.id] = names[food.id] ?? food.name
+                if food.isEstimated { estimated.insert(food.id) }
+                for app in matching {
+                    let date = app.date.rawValue
+                    let amount = MeasuredAmount(
+                        MeasuredBounds(lower: app.kcalLower, upper: app.kcalUpper),
+                        isPartial: app.isPartial)
+                    byFood[food.id, default: [:]][date] = Appearance(
+                        date: date, calories: amount, isPlanned: app.isPlanned)
+                }
             }
-            gapCount += side.gapCount
-            for (index, gap) in side.gaps.enumerated() {
-                gaps.append(
-                    Gap(
-                        id: "\(day.date)|\(index)", name: gap.name, date: day.date,
-                        calories: MeasuredAmount(gap.kcal), reasons: gap.gapReasons))
+            var listedInMonth = 0
+            for gap in week.gaps where allowedDates.contains(gap.date.rawValue) {
+                gapsByID[gap.id] = Gap(
+                    id: gap.id, name: gap.name, date: gap.date.rawValue,
+                    calories: MeasuredAmount(gap.kcal), reasonLabels: gap.reasonLabels)
+                listedInMonth += 1
+            }
+            let inMonthDates = slice.dates.filter { allowedDates.contains($0) }
+            let isFullWeekInMonth = !slice.dates.isEmpty && inMonthDates.count == slice.dates.count
+            if isFullWeekInMonth {
+                unlisted += week.unlistedGapCount
+            } else if week.unlistedGapCount > 0 {
+                // Boundary weeks span outside `allowedDates`; only attribute unlisted gaps
+                // backed by per-day gap counts inside the active month.
+                let inMonthDayGaps = inMonthDates.compactMap { gapCountByDate[$0] }
+                if !inMonthDayGaps.isEmpty {
+                    let totalInMonth = inMonthDayGaps.reduce(0, +)
+                    unlisted += min(week.unlistedGapCount, max(0, totalInMonth - listedInMonth))
+                }
+            }
+            for day in week.unreportedDays where allowedDates.contains(day.rawValue) {
+                unreported.insert(day.rawValue)
             }
         }
 
-        let combined = order.map { key in
-            let days = appearances[key] ?? []
+        foods = names.keys.map { id in
+            let appearances = (byFood[id]?.values.sorted { $0.date < $1.date }) ?? []
+            let total = appearances.reduce(MeasuredAmount.empty) { $0 + $1.calories }
+            let isEst = estimated.contains(id)
             return Food(
-                id: key, name: names[key] ?? key,
-                calories: days.reduce(.empty) { $0 + $1.calories }, appearances: Self.byDay(days),
-                isEstimated: estimated.contains(key))
+                id: id, name: names[id] ?? id, calories: total,
+                formattedKcal: MeasuredText.label(total, style: .calories, estimated: isEst),
+                appearances: appearances, isEstimated: isEst)
         }
-        let ranking = NutrientContributions(
-            combined.map { .init(id: $0.id, name: $0.name, amount: $0.calories) })
-        let byID = Dictionary(uniqueKeysWithValues: combined.map { ($0.id, $0) })
-        foods = ranking.ranked.compactMap { byID[$0.id] }
-        self.gaps = gaps
-        self.gapCount = gapCount
-        unreportedDays = unreported
-    }
-
-    private static func key(_ name: String) -> String {
-        name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    }
-
-    /// One appearance per day: a food listed twice on a day adds up.
-    private static func byDay(_ items: [Appearance]) -> [Appearance] {
-        Dictionary(grouping: items, by: \.date).map { date, sameDay in
-            Appearance(
-                date: date, calories: sameDay.reduce(.empty) { $0 + $1.calories },
-                isPlanned: sameDay.allSatisfy(\.isPlanned))
+        .sorted {
+            let lhs = $0.calories.bounds?.lower ?? 0
+            let rhs = $1.calories.bounds?.lower ?? 0
+            return lhs == rhs ? $0.name < $1.name : lhs > rhs
         }
-        .sorted { $0.date < $1.date }
+        gaps = gapsByID.values.sorted { $0.date < $1.date }
+        unlistedGapCount = unlisted
+        gapCount = gaps.count + unlisted
+        unreportedDays = unreported.sorted()
     }
 }
 
-// MARK: - Nutrient trend
-
-/// One nutrient across a run of days. Nothing is averaged that was not recorded: empty days, days
-/// reviewed as incomplete, and days whose value is unknown are counted apart instead of read as zero.
+/// Chart-series adapter for `NutrientTrendChart`: maps loaded days onto bar segments and the latest goal.
 struct NutrientTrend {
     struct Day: Identifiable {
         var id: String { date }
@@ -173,21 +184,6 @@ struct NutrientTrend {
         let isReviewedIncomplete: Bool
         let hasEaten: Bool
         let hasPlanned: Bool
-    }
-
-    struct Average {
-        /// The mean over `days`, keeping both ends and whether any of it is missing.
-        let amount: MeasuredAmount
-        let days: Int
-        let unknownDays: Int
-        let incompleteDays: Int
-        let isEstimated: Bool
-    }
-
-    struct Week: Identifiable {
-        var id: String { start }
-        let start: String
-        let average: Average
     }
 
     let nutrient: DiaryNutrient
@@ -213,131 +209,55 @@ struct NutrientTrend {
 
     /// The goal to draw: the one in force on the latest day that has one.
     var goal: NutrientGoal? { days.last(where: { $0.goal != nil })?.goal }
-
-    var average: Average { Self.average(days) }
-
-    /// Seven-day groups in the order the days arrive, each with its own average.
-    func weeks(startingOn starts: [String]) -> [Week] {
-        starts.map { start in
-            let dates = Set(DiaryWeekMath.days(from: start))
-            return Week(start: start, average: Self.average(days.filter { dates.contains($0.date) }))
-        }
-    }
-
-    private static func average(_ days: [Day]) -> Average {
-        let eaten = days.filter(\.hasEaten)
-        let usable = eaten.filter { !$0.isReviewedIncomplete }
-        let known = usable.filter { $0.actual.bounds != nil }
-        let total = known.reduce(MeasuredAmount.empty) { $0 + $1.actual }
-        return Average(
-            amount: known.isEmpty
-                ? (eaten.isEmpty ? .empty : .missing) : total.scaled(by: 1 / Double(known.count)),
-            days: known.count, unknownDays: usable.count - known.count,
-            incompleteDays: eaten.count - usable.count,
-            isEstimated: known.contains(where: \.isEstimated))
-    }
 }
 
-// MARK: - Calendar completeness
+/// Summary row shown above `NutrientTrendChart` (sourced directly from server `DiaryWeekMacroTrend`
+/// for a week or any week row, or combined across loaded days for a month).
+struct DisplayedMacroAverage: Equatable {
+    let formattedAverage: String
+    let spokenAverage: String
+    let days: Int
+    let unknownDays: Int
+    let incompleteDays: Int
+    let adherenceLabel: String?
+    let adherenceTone: DiaryDayRecordStateTone
 
-/// How complete one day's record is. A person's review outranks what the entries suggest.
-enum DiaryDayRecord: Hashable {
-    /// The day has not loaded, which says nothing about what is in it.
-    case notLoaded
-    case upcoming
-    case empty
-    /// Only plans: still ahead, or past and never confirmed.
-    case planned
-    /// Some eaten and some still planned.
-    case partlyLogged
-    case logged
-    case reviewed(DayCompletenessReview)
+    var isEmpty: Bool { days + unknownDays + incompleteDays == 0 }
 
-    init(_ day: DiaryWeekDaySummary?, today: String) {
-        guard let day else {
-            self = .notLoaded
-            return
-        }
-        if let review = day.review {
-            self = .reviewed(review)
-            return
-        }
-        switch day.status {
-        case .empty: self = day.date > today ? .upcoming : .empty
-        case .planned: self = .planned
-        case .partial: self = .partlyLogged
-        case .logged: self = .logged
-        }
+    init(server trend: DiaryWeekMacroTrend) {
+        let empty = trend.days + trend.unknownDays + trend.incompleteDays == 0
+        formattedAverage = empty ? "Nothing eaten" : trend.formattedAverage
+        spokenAverage = empty ? "nothing eaten" : trend.formattedAverage
+        days = trend.days
+        unknownDays = trend.unknownDays
+        incompleteDays = trend.incompleteDays
+        adherenceLabel = trend.adherenceLabel
+        adherenceTone = trend.adherenceTone
     }
 
-    var label: String {
-        switch self {
-        case .notLoaded: "Not loaded"
-        case .upcoming: "Upcoming"
-        case .empty: "Nothing logged"
-        case .planned: "Planned only"
-        case .partlyLogged: "Partly logged"
-        case .logged: "Logged"
-        case .reviewed(.complete): "Reviewed complete"
-        case .reviewed(.partial): "Reviewed as partial"
-        case .reviewed(.fasting): "Fasting"
-        case .reviewed(.untracked): "Untracked"
-        case .reviewed(.unrecognized): "Reviewed"
-        }
-    }
-
-    var icon: CubbyIcon? {
-        switch self {
-        case .notLoaded, .upcoming: nil
-        case .empty: .emptySlot
-        case .planned: .pending
-        case .partlyLogged, .reviewed(.partial): .partial
-        case .logged: .check
-        case .reviewed(.complete): .verified
-        case .reviewed(.fasting): .excluded
-        case .reviewed(.untracked), .reviewed(.unrecognized): .unknown
-        }
-    }
-
-    /// The day stands as a complete account of what was eaten.
-    var isSettled: Bool {
-        switch self {
-        case .logged, .reviewed(.complete), .reviewed(.fasting): true
-        default: false
-        }
-    }
-}
-
-/// Counts for a run of days up to today. Days ahead are never called incomplete.
-struct DiaryCompleteness {
-    let settled: Int
-    /// Days up to today that are empty, only planned, partly logged, or reviewed as incomplete.
-    let open: Int
-    /// Days with food eaten whose calories are not fully known, whatever their record says.
-    let calorieGaps: Int
-    let notLoaded: Int
-
-    init(dates: [String], days: [String: DiaryWeekDaySummary], today: String) {
-        var settled = 0
-        var open = 0
-        var gaps = 0
-        var notLoaded = 0
-        for date in dates where date <= today {
-            let day = days[date]
-            let record = DiaryDayRecord(day, today: today)
-            if record == .notLoaded {
-                notLoaded += 1
-            } else if record.isSettled {
-                settled += 1
-            } else {
-                open += 1
-            }
-            if day?.hasCalorieGaps == true { gaps += 1 }
-        }
-        self.settled = settled
-        self.open = open
-        calorieGaps = gaps
-        self.notLoaded = notLoaded
+    /// Month-wide summary across loaded month days when no single `diary.week` covers the month.
+    init(monthNutrient nutrient: DiaryNutrient, days: [DiaryWeekDaySummary]) {
+        let eaten = days.filter { $0.eaten > 0 }
+        let usable = eaten.filter { !($0.isReviewedIncomplete && $0.review != .fasting) }
+        let known = usable.filter { $0.actual[nutrient].bounds != nil }
+        let total = known.reduce(MeasuredAmount.empty) { $0 + $1.actual[nutrient] }
+        let amount =
+            known.isEmpty
+            ? (eaten.isEmpty ? MeasuredAmount.empty : .missing)
+            : total.scaled(by: 1 / Double(known.count))
+        let isEstimated = known.contains { $0.actual.hasEstimates }
+        let empty = eaten.isEmpty
+        formattedAverage =
+            empty
+            ? "Nothing eaten" : MeasuredText.label(amount, style: nutrient.style, estimated: isEstimated)
+        spokenAverage =
+            empty
+            ? "nothing eaten" : MeasuredText.spoken(amount, style: nutrient.style, estimated: isEstimated)
+        self.days = known.count
+        unknownDays = usable.count - known.count
+        incompleteDays = eaten.count - usable.count
+        adherenceLabel = nil
+        adherenceTone = .neutral
     }
 }
 

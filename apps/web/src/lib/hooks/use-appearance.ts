@@ -16,7 +16,7 @@ const appearanceKey = "cubby.appearance";
 const appearanceSetting = z.enum(["system", "light", "dark"]);
 export type AppearanceSetting = z.infer<typeof appearanceSetting>;
 type ColorScheme = "light" | "dark";
-const hostedSelector = "[data-hosted-workspace],[data-hosted-records]";
+const hostedSelector = "[data-hosted-workspace]";
 
 export const ColorSchemeOverrideContext = createContext<ColorScheme | null>(
   null,

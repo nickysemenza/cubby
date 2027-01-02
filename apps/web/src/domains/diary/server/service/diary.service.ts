@@ -44,6 +44,7 @@ import {
   type UsualServingRow,
 } from "~/domains/diary/server/repo/reads";
 import type { DiaryRecipeRow } from "~/domains/diary/server/repo/recipe-reads";
+import { diaryGapReasonLabel } from "~/domains/diary/server/service/diary-insights";
 import { intakeSupportsGoals } from "~/domains/meal/intake-evidence";
 import {
   draftEvidence,
@@ -162,6 +163,7 @@ function calorieContributor(food: MealNutritionFood): DiaryCalorieContributor {
     intakeState: food.intakeState,
     kcal: compactEstimateValue(kcal),
     gapReasons,
+    gapReasonLabels: gapReasons.map(diaryGapReasonLabel),
   };
 }
 

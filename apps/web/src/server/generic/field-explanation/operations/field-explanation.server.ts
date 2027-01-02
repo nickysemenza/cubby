@@ -69,6 +69,7 @@ import { jsonWire } from "~/server/lib/json-wire";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 import { loadEntityProvenanceGraph } from "./entity-provenance-graph";
+import { attachFieldExplanationPresentation } from "./field-explanation-blocks";
 import { interpretFieldValue } from "./field-explanation-interpretation";
 import { explainImageChain } from "./image-chain-explanation";
 import { qualityCheckValues } from "./quality-check-values";
@@ -1097,19 +1098,9 @@ function explanationResolution(
   return resolution;
 }
 
-/** Cached explanations use only facts captured by the same publication. */
-function explainPublication({
-  input,
-  envelope,
-  publishedFacts,
-  publishedEvidence,
-  explanation,
-  label,
-  currentQualityControls,
-  currentQualityValues,
-  liveQualityBreakdown,
-}: {
+type ExplainPublicationParams = {
   input: ExplainFieldInput;
+  field: (typeof entityFieldModels)[Entity]["fields"][number];
   envelope: z.output<typeof fieldExplanationOutput>["envelope"];
   publishedFacts: Json | undefined;
   publishedEvidence: Json | undefined;
@@ -1124,7 +1115,21 @@ function explainPublication({
   liveQualityBreakdown?: z.output<
     typeof fieldExplanationOutput
   >["qualityBreakdown"];
-}) {
+};
+
+/** Cached explanations use only facts captured by the same publication. */
+function explainPublication({
+  input,
+  field,
+  envelope,
+  publishedFacts,
+  publishedEvidence,
+  explanation,
+  label,
+  currentQualityControls,
+  currentQualityValues,
+  liveQualityBreakdown,
+}: ExplainPublicationParams) {
   const subject = { entityKind: input.entityKind, entityId: input.entityId };
   const displayed = input.displayedResult;
   const actual = envelope.result;
@@ -1223,42 +1228,45 @@ function explainPublication({
           scoredEntity.data,
         )
       : undefined);
-  return fieldExplanationOutput.parse({
-    subject,
-    field: input.field,
-    label,
-    envelope,
-    evaluatedAt: new Date().toISOString(),
-    publication: !matches
-      ? {
-          kind: "superseded",
-          reason:
-            "The displayed value has been replaced. Refresh the value and its explanation together.",
-        }
-      : qualityBreakdown ||
-          ((publishedFacts != null || publishedEvidence != null) &&
-            capturedDependencies.length > 0 &&
-            foundCapturedDependencies.length ===
-              explanation.sourceDependencies?.length)
-        ? { kind: "current" }
-        : {
-            kind: "unavailable",
+  return attachFieldExplanationPresentation(
+    field,
+    fieldExplanationOutput.parse({
+      subject,
+      field: input.field,
+      label,
+      envelope,
+      evaluatedAt: new Date().toISOString(),
+      publication: !matches
+        ? {
+            kind: "superseded",
             reason:
-              "Additional source evidence was not captured with this publication.",
-          },
-    rule: {
-      id: explanation.ruleId,
-      revision: explanation.version,
-      description: explanation.description,
-    },
-    sources: matches ? bounded.sources : [],
-    qualityBreakdown: matches ? qualityBreakdown : undefined,
-    currentQualityControls: matches ? currentQualityControls : undefined,
-    currentQualityValues: matches ? currentQualityValues : undefined,
-    resolutionEvidence: null,
-    truncated: matches && bounded.truncated,
-    actions: explanationActions(subject, null),
-  });
+              "The displayed value has been replaced. Refresh the value and its explanation together.",
+          }
+        : qualityBreakdown ||
+            ((publishedFacts != null || publishedEvidence != null) &&
+              capturedDependencies.length > 0 &&
+              foundCapturedDependencies.length ===
+                explanation.sourceDependencies?.length)
+          ? { kind: "current" }
+          : {
+              kind: "unavailable",
+              reason:
+                "Additional source evidence was not captured with this publication.",
+            },
+      rule: {
+        id: explanation.ruleId,
+        revision: explanation.version,
+        description: explanation.description,
+      },
+      sources: matches ? bounded.sources : [],
+      qualityBreakdown: matches ? qualityBreakdown : undefined,
+      currentQualityControls: matches ? currentQualityControls : undefined,
+      currentQualityValues: matches ? currentQualityValues : undefined,
+      resolutionEvidence: null,
+      truncated: matches && bounded.truncated,
+      actions: explanationActions(subject, null),
+    }),
+  );
 }
 
 export async function explainField(
@@ -1364,6 +1372,7 @@ export async function explainField(
   ) {
     return explainPublication({
       input,
+      field,
       envelope,
       explanation,
       label: field.label,
@@ -1434,26 +1443,29 @@ export async function explainField(
     value: linkedValues[index] ?? source.value,
   }));
   const origin = snapshot.origin;
-  return fieldExplanationOutput.parse({
-    subject,
-    field: field.key,
-    label: field.label,
-    envelope,
-    evaluatedAt: new Date().toISOString(),
-    ...(origin && { origin }),
-    interpretation,
-    rule: {
-      id: explanation.ruleId,
-      revision: explanation.version,
-      description: explanation.description,
-    },
-    sources: linkedSources,
-    qualityBreakdown: snapshot.qualityBreakdown,
-    currentQualityValues: snapshot.currentQualityValues,
-    resolutionEvidence: snapshot.resolutionEvidence,
-    truncated: finalSources.truncated || evidenceTruncated,
-    actions,
-  });
+  return attachFieldExplanationPresentation(
+    field,
+    fieldExplanationOutput.parse({
+      subject,
+      field: field.key,
+      label: field.label,
+      envelope,
+      evaluatedAt: new Date().toISOString(),
+      ...(origin && { origin }),
+      interpretation,
+      rule: {
+        id: explanation.ruleId,
+        revision: explanation.version,
+        description: explanation.description,
+      },
+      sources: linkedSources,
+      qualityBreakdown: snapshot.qualityBreakdown,
+      currentQualityValues: snapshot.currentQualityValues,
+      resolutionEvidence: snapshot.resolutionEvidence,
+      truncated: finalSources.truncated || evidenceTruncated,
+      actions,
+    }),
+  );
 }
 
 export { explainImageChain } from "./image-chain-explanation";

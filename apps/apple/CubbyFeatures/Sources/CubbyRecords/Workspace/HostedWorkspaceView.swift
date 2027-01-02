@@ -175,7 +175,7 @@ package struct HostedWorkspaceView: View {
         switch surface {
         case .runEvidence(let runID, let section): return "\(runID)#\(section)"
         case .connections(_, let id): return id
-        case .work, .explore, .records: return nil
+        case .work, .explore: return nil
         }
     }
 

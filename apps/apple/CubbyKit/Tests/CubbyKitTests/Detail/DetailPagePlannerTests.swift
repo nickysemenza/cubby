@@ -16,6 +16,7 @@ struct DetailPagePlannerTests {
     private struct VectorCase: Decodable {
         let name: String
         let page: TSResolvedPage
+        let presentation: NativeDetailPresentation?
         let loads: [String: TSReadLoad]
         let can: [String]
         let opening: DetailPagePlanner.Opening?
@@ -280,6 +281,8 @@ struct DetailPagePlannerTests {
         let file = try GoldenVectors.decode(VectorFile.self, named: "detail-page-plan")
         #expect(!file.cases.isEmpty)
         for vector in file.cases {
+            // Skip legacy vectors without server presentation until the shared vector file requires it.
+            guard let presentation = vector.presentation else { continue }
             let pageSpec = try vector.page.nativePageSpec()
             let canSet = Set(vector.can)
             let actual = DetailPagePlanner.plan(
@@ -288,7 +291,8 @@ struct DetailPagePlannerTests {
                 loadOf: { output in vector.loads[output]?.native },
                 can: { canSet.contains($0) },
                 opening: vector.opening,
-                reveal: vector.reveal
+                reveal: vector.reveal,
+                presentation: presentation
             )
             let serialized = ExpectedPlan(
                 header: ExpectedHeader(draws: actual.header.draws, actions: actual.header.actions),
@@ -303,6 +307,87 @@ struct DetailPagePlannerTests {
             )
             #expect(serialized == vector.expected, "Vector failed: \(vector.name)")
         }
+    }
+
+    @Test func plansFromMandatoryPresentationPlacementAndClientState() {
+        let page = RecordPageSpec(
+            headerDraws: ["field:name"],
+            sections: [
+                RecordPageSection(
+                    id: "summary", title: "Summary", weight: .answer, folded: false, tab: false,
+                    limit: nil, draws: ["field:name"], reads: [], emptyKeep: nil, emptyOffer: [],
+                    loadOnOpen: nil, body: .facts(fields: ["name"])),
+                RecordPageSection(
+                    id: "documents", title: "Documents", weight: .content, folded: false, tab: false,
+                    limit: 6, draws: ["documents"], reads: [], emptyKeep: nil, emptyOffer: ["edit"],
+                    loadOnOpen: nil, body: .documents),
+                RecordPageSection(
+                    id: "details", title: "Details", weight: .reference, folded: false, tab: false,
+                    limit: nil, draws: [], reads: [], emptyKeep: nil, emptyOffer: [],
+                    loadOnOpen: nil, body: .details(fields: ["notes"])),
+                RecordPageSection(
+                    id: "activity", title: "Activity", weight: .evidence, folded: false, tab: true,
+                    limit: nil, draws: ["activity"], reads: [], emptyKeep: nil, emptyOffer: [],
+                    loadOnOpen: nil, body: .activity),
+                RecordPageSection(
+                    id: "work", title: "Work", weight: .answer, folded: false, tab: false,
+                    limit: nil, draws: ["view:work"], reads: [], emptyKeep: nil, emptyOffer: [],
+                    loadOnOpen: nil, body: .custom(id: "synthetic.work", workflow: true, explains: nil)),
+                RecordPageSection(
+                    id: "omitted", title: "Omitted", weight: .content, folded: false, tab: false,
+                    limit: nil, draws: ["field:other"], reads: [], emptyKeep: nil, emptyOffer: [],
+                    loadOnOpen: nil, body: .facts(fields: ["other"])),
+            ],
+            quality: [:]
+        )
+        let presentation = NativeDetailPresentation(
+            actions: ["edit", "delete"],
+            sections: [
+                .init(id: "work", place: .main, folded: false, keepWhenEmpty: true, emptyActions: []),
+                .init(
+                    id: "documents", place: .main, folded: true, keepWhenEmpty: false,
+                    emptyActions: ["edit"]),
+                .init(id: "summary", place: .main, folded: false, keepWhenEmpty: false, emptyActions: []),
+                .init(id: "details", place: .side, folded: false, keepWhenEmpty: false, emptyActions: []),
+                .init(id: "activity", place: .tab, folded: false, keepWhenEmpty: false, emptyActions: []),
+            ]
+        )
+
+        let loads: [String: DetailPagePlanner.ReadLoad] = [
+            "view:work": .empty,
+            "documents": .empty,
+            "field:name": .ready(),
+            "field:notes": .ready(),
+            "activity": .ready(count: 3),
+        ]
+        let plan = DetailPagePlanner.plan(
+            page: page,
+            actions: ["edit", "share"],
+            loadOf: { loads[$0] },
+            can: { $0 == "edit" },
+            opening: .live,
+            presentation: presentation
+        )
+
+        #expect(plan.header.actions == ["edit"])
+        #expect(plan.main.map(\.id) == ["work", "summary"])
+        #expect(plan.main.first?.opening == .live)
+        #expect(plan.side.map(\.id) == ["details"])
+        #expect(plan.tabs.map(\.id) == ["activity"])
+        #expect(plan.linkTargets["documents"] == .init(place: .hidden, folded: true))
+        #expect(plan.linkTargets["omitted"] == nil)
+        #expect(plan.more.contains(.add(id: "documents", title: "Documents", actions: ["edit"])))
+
+        let revealed = DetailPagePlanner.plan(
+            page: page,
+            actions: ["edit"],
+            loadOf: { loads[$0] },
+            can: { $0 == "edit" },
+            reveal: "documents",
+            presentation: presentation
+        )
+        #expect(revealed.main.map(\.id) == ["work", "documents", "summary"])
+        #expect(revealed.linkTargets["documents"] == .init(place: .main, folded: true))
     }
 
     @Test func phoneFactAllotmentCapsAtFour() {

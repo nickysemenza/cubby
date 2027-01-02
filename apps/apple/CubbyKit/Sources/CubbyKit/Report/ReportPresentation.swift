@@ -430,12 +430,84 @@ public struct ReportPresentation: Hashable, Sendable {
         }
     }
 
+    public struct Checklist: Hashable, Sendable {
+        public struct Item: Hashable, Sendable, Identifiable {
+            public let id: String
+            public let label: String
+            public let state: ReportChecklistItemState
+            public let stateLabel: String?
+            public let tone: Tone?
+            public let detail: String?
+            public let value: String?
+            public let weight: Double?
+            public let tier: String?
+            public let badge: Status?
+            public let ref: Ref?
+            public let listLink: ListLink?
+            public let command: ReportCommand?
+            public let stagePatch: StagePatchAction?
+
+            public init(
+                id: String,
+                label: String,
+                state: ReportChecklistItemState,
+                stateLabel: String? = nil,
+                tone: Tone? = nil,
+                detail: String? = nil,
+                value: String? = nil,
+                weight: Double? = nil,
+                tier: String? = nil,
+                badge: Status? = nil,
+                ref: Ref? = nil,
+                listLink: ListLink? = nil,
+                command: ReportCommand? = nil,
+                stagePatch: StagePatchAction? = nil
+            ) {
+                self.id = id
+                self.label = label
+                self.state = state
+                self.stateLabel = stateLabel
+                self.tone = tone
+                self.detail = detail
+                self.value = value
+                self.weight = weight
+                self.tier = tier
+                self.badge = badge
+                self.ref = ref
+                self.listLink = listLink
+                self.command = command
+                self.stagePatch = stagePatch
+            }
+        }
+
+        public let title: String?
+        public let summary: String?
+        public let disclosureLabel: String?
+        public let items: [Item]
+        public let empty: String?
+
+        public init(
+            title: String? = nil,
+            summary: String? = nil,
+            disclosureLabel: String? = nil,
+            items: [Item],
+            empty: String? = nil
+        ) {
+            self.title = title
+            self.summary = summary
+            self.disclosureLabel = disclosureLabel
+            self.items = items
+            self.empty = empty
+        }
+    }
+
     public enum Block: Hashable, Sendable {
         case progress(Progress)
         case records(Records)
         case stats(title: String?, figures: [Figure])
         case chart(Chart)
         case table(Table)
+        case checklist(Checklist)
         case note(String, tone: Tone?, strong: Bool)
         case unsupported(JSONValue)
 
@@ -469,6 +541,7 @@ public struct ReportPresentation: Hashable, Sendable {
             case .records(let records):
                 records.rows.isEmpty && records.actions.isEmpty && records.verbs.isEmpty
                     && records.commands.isEmpty && records.form == nil
+            case .checklist(let checklist): checklist.items.isEmpty
             default: false
             }
         }
@@ -530,6 +603,18 @@ public struct ReportPresentation: Hashable, Sendable {
             glance = nil
         }
         operatorSummary = report.operator
+    }
+
+    /// Converts standalone server-composed `[ReportBlock]` (from field explanations, receipts,
+    /// run work presentations, or record traces) into a `ReportPresentation`.
+    public init(blocks rawBlocks: [ReportBlock]) {
+        blocks = rawBlocks.map(Self.block)
+        live = false
+        status = nil
+        nextCursor = nil
+        digest = nil
+        glance = nil
+        operatorSummary = nil
     }
 
     private static func glanceIcon(in blocks: [Block], figure: String?, digest: String?) -> CubbyIcon? {
@@ -652,7 +737,42 @@ public struct ReportPresentation: Hashable, Sendable {
                 strong: note.strong ?? false)
         case .records(let records):
             return .records(Self.records(records))
+        case .checklist(let checklist):
+            return .checklist(Self.checklist(checklist))
         }
+    }
+
+    public static func checklist(_ checklist: ReportChecklist) -> Checklist {
+        Checklist(
+            title: checklist.title,
+            summary: checklist.summary,
+            disclosureLabel: checklist.disclosureLabel,
+            items: checklist.items.map { item in
+                Checklist.Item(
+                    id: item.id,
+                    label: item.label,
+                    state: item.state,
+                    stateLabel: item.stateLabel,
+                    tone: item.tone.flatMap { Tone(rawValue: $0.rawValue) },
+                    detail: item.detail,
+                    value: item.value,
+                    weight: item.weight,
+                    tier: item.tier,
+                    badge: item.badge.map {
+                        Status(
+                            label: $0.label,
+                            tone: $0.tone.flatMap { Tone(rawValue: $0.rawValue) })
+                    },
+                    ref: item.ref.map { Ref(entity: $0.entity, id: $0.id) },
+                    listLink: item.listLink.flatMap { link in
+                        EntityKey(rawValue: link.entity).map {
+                            ListLink(entity: $0, filters: link.filters)
+                        }
+                    },
+                    command: item.command,
+                    stagePatch: item.stagePatch)
+            },
+            empty: checklist.empty)
     }
 
     /// Nil for a cell native draws as its text alone.
@@ -798,6 +918,7 @@ extension ReportPresentation {
                 records.rows.isEmpty && (records.totalCount ?? 0) == 0 && records.footer == nil
             case .table(let table): table.rows.isEmpty
             case .chart(let chart): chart.bars.isEmpty
+            case .checklist(let checklist): checklist.items.isEmpty
             case .note(let text, _, _): text.isEmpty
             case .progress, .unsupported: false
             }

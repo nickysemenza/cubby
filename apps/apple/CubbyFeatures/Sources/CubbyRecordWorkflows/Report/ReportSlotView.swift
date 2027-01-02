@@ -193,6 +193,8 @@ private enum ReportBlockKey {
         case .table(let table): "table:\(table.title ?? ""):\(table.columns.joined(separator: ","))"
         case .records(let records):
             "records:\(records.title ?? ""):\(records.rows.first?.key ?? "")"
+        case .checklist(let checklist):
+            "checklist:\(checklist.title ?? ""):\(checklist.items.map(\.id).joined(separator: ","))"
         case .note(let text, _, _): "note:\(text)"
         case .unsupported(let raw): "unsupported:\(raw)"
         }
@@ -208,16 +210,20 @@ package struct ReportBlocksView: View {
     package var rowLimit: Int?
     /// Opens the full view of a capped block.
     package var onShowAll: (() -> Void)?
+    /// Stages a draft patch from a checklist item (owned by Save; never an immediate write).
+    package var onStagePatch: ((StagePatchAction) -> Void)?
 
     package init(
         report: ReportPresentation, host: ReportHost? = nil, model: ReportSlotModel? = nil,
-        rowLimit: Int? = nil, onShowAll: (() -> Void)? = nil
+        rowLimit: Int? = nil, onShowAll: (() -> Void)? = nil,
+        onStagePatch: ((StagePatchAction) -> Void)? = nil
     ) {
         self.report = report
         self.host = host
         self.model = model
         self.rowLimit = rowLimit
         self.onShowAll = onShowAll
+        self.onStagePatch = onStagePatch
     }
 
     package var body: some View {
@@ -252,6 +258,9 @@ package struct ReportBlocksView: View {
                     RecordsBlockView(
                         records: records, host: host, model: model, rowLimit: rowLimit,
                         onShowAll: onShowAll)
+                case .checklist(let checklist):
+                    ReportChecklistView(
+                        checklist: checklist, model: model, onStagePatch: onStagePatch)
                 case .unsupported(let raw):
                     Text(UnsupportedNativeResponse(context: "report block", raw: raw).localizedDescription)
                         .font(.footnote).textSelection(.enabled)
@@ -1144,5 +1153,148 @@ private struct ReportListTableView: View {
             return [String(text.dropLast(suffix.count)), "not averaged"]
         }
         return [text]
+    }
+}
+
+// MARK: - Checklist
+
+private struct ReportChecklistView: View {
+    let checklist: ReportPresentation.Checklist
+    var model: ReportSlotModel?
+    var onStagePatch: ((StagePatchAction) -> Void)?
+
+    var body: some View {
+        if let disclosureLabel = checklist.disclosureLabel {
+            DisclosureGroup(disclosureLabel) {
+                checklistBody
+                    .padding(.top, CubbyTokens.Space.xs)
+            }
+            .font(.subheadline)
+        } else {
+            checklistBody
+        }
+    }
+
+    private var checklistBody: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            if let title = checklist.title {
+                Text(title).cubbyEyebrow()
+            }
+            if let summary = checklist.summary, !summary.isEmpty {
+                Text(summary)
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if checklist.items.isEmpty {
+                Text(checklist.empty ?? "No items")
+                    .font(.footnote)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(checklist.items.enumerated()), id: \.element.id) { index, item in
+                        if index > 0 { Divider() }
+                        checklistRow(item)
+                    }
+                }
+            }
+        }
+    }
+
+    private func checklistRow(_ item: ReportPresentation.Checklist.Item) -> some View {
+        let icon = stateIcon(for: item.state)
+        let color = item.tone?.color ?? defaultColor(for: item.state)
+        return VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                Image(icon)
+                    .foregroundStyle(color)
+                    .cubbyIconSlot(relativeTo: .callout)
+                    .accessibilityHidden(true)
+                itemLabel(item)
+                if let badge = item.badge {
+                    Text(badge.label)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(badge.tone?.color ?? CubbyTokens.graphiteSecondary)
+                        .padding(.horizontal, CubbyTokens.Space.xs)
+                        .padding(.vertical, CubbyTokens.Space.xs)
+                        .background(Capsule().fill(CubbyTokens.well))
+                }
+                Spacer(minLength: CubbyTokens.Space.xs)
+                if let stateLabel = item.stateLabel, !stateLabel.isEmpty {
+                    Text(stateLabel)
+                        .font(.caption)
+                        .foregroundStyle(color)
+                }
+                if let value = item.value, !value.isEmpty {
+                    Text(value)
+                        .font(.cubbyData)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+            }
+            if let detail = item.detail, !detail.isEmpty {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, CubbyTokens.Space.xl)
+            }
+            if let command = item.command, let model {
+                ReportCommandBar(commands: [command], model: model)
+                    .padding(.leading, CubbyTokens.Space.xl)
+            }
+            if let stagePatch = item.stagePatch, let onStagePatch {
+                Button(role: stagePatch.destructive == true ? .destructive : nil) {
+                    onStagePatch(stagePatch)
+                } label: {
+                    Text(stagePatch.label)
+                        .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.borderless)
+                .padding(.leading, CubbyTokens.Space.xl)
+                .accessibilityIdentifier("report.checklist.stagePatch.\(item.id)")
+            }
+        }
+        .padding(.vertical, CubbyTokens.Space.xs)
+        .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder
+    private func itemLabel(_ item: ReportPresentation.Checklist.Item) -> some View {
+        if let route = routeTarget(item.ref)
+            ?? item.listLink.map({ Route.entityList($0.entity, filters: $0.filterState) })
+        {
+            NavigationLink(value: route) {
+                Text(item.label)
+                    .font(.callout)
+                    .foregroundStyle(CubbyTokens.interaction)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .buttonStyle(.plain)
+        } else {
+            Text(item.label)
+                .font(.callout)
+                .foregroundStyle(CubbyTokens.foreground)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func stateIcon(for state: ReportChecklistItemState) -> CubbyIcon {
+        switch state {
+        case .pass: .verified
+        case .fail, .warning: .warning
+        case .pending: .notStarted
+        case .exempt: .decrement
+        case .unrecognized: .info
+        }
+    }
+
+    private func defaultColor(for state: ReportChecklistItemState) -> Color {
+        switch state {
+        case .pass: CubbyTokens.positive
+        case .fail: CubbyTokens.destructive
+        case .warning: CubbyTokens.warningInk
+        case .pending, .exempt, .unrecognized: CubbyTokens.graphiteSecondary
+        }
     }
 }

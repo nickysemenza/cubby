@@ -35,6 +35,9 @@ package struct EntityEditorSheet: View {
     /// A detail assignment action (Use inherited, Keep this value, Set to …) staged for review;
     /// Save remains the only write.
     package var resolutionAction: ResolutionActionRequest? = nil
+    /// A server-composed `StagePatchAction` staged into the draft for review; Save remains the
+    /// only write.
+    package var stagePatch: StagePatchAction? = nil
     /// Values a detail action derived (a detected nutrition panel) staged for review as the
     /// person's own edits; Save remains the only write.
     package var stagedValues: [String: JSONValue] = [:]
@@ -67,6 +70,7 @@ package struct EntityEditorSheet: View {
         original: JSONValue? = nil,
         initialField: String? = nil,
         resolutionAction: ResolutionActionRequest? = nil,
+        stagePatch: StagePatchAction? = nil,
         stagedValues: [String: JSONValue] = [:],
         context: HeroEditorContext? = nil,
         onSaved: @escaping (String) -> Void
@@ -78,6 +82,7 @@ package struct EntityEditorSheet: View {
         self.original = original
         self.initialField = initialField
         self.resolutionAction = resolutionAction
+        self.stagePatch = stagePatch
         self.stagedValues = stagedValues
         self.context = context
         self.onSaved = onSaved
@@ -87,6 +92,7 @@ package struct EntityEditorSheet: View {
         let key: EntityKey
         let mode: GenericEntityEditModel.Mode
         let resolutionAction: ResolutionActionRequest?
+        let stagePatch: StagePatchAction?
         let createFields: [String]?
         let negotiateCreate: Bool
     }
@@ -94,8 +100,8 @@ package struct EntityEditorSheet: View {
     private var descriptor: EntityDescriptor { EntityCatalog[key] }
     private var editorIdentity: EditorIdentity {
         EditorIdentity(
-            key: key, mode: mode, resolutionAction: resolutionAction, createFields: createFields,
-            negotiateCreate: negotiateCreate)
+            key: key, mode: mode, resolutionAction: resolutionAction, stagePatch: stagePatch,
+            createFields: createFields, negotiateCreate: negotiateCreate)
     }
 
     private var isCreate: Bool {
@@ -224,7 +230,7 @@ package struct EntityEditorSheet: View {
         ScrollViewReader { proxy in
             formContent(model)
                 .onChange(of: model.isLoading, initial: true) { _, loading in
-                    if !loading, let target = initialField ?? resolutionAction?.field {
+                    if !loading, let target = initialField ?? resolutionAction?.field ?? stagePatch?.field {
                         scrollToField(target, model: model, proxy: proxy)
                     }
                 }
@@ -438,7 +444,7 @@ package struct EntityEditorSheet: View {
             !model.isRequired(field), model.fieldErrors[name] == nil,
             model.nestedErrors[name] == nil, model.dateRangeErrors[name] == nil,
             isEmpty(model.draft[name]), isEmpty(model.original?[name]),
-            stagedValues[name] == nil, resolutionAction?.field != name
+            stagedValues[name] == nil, resolutionAction?.field != name, stagePatch?.field != name
         else { return false }
         guard let original = model.original, let envelope = FieldEnvelope.of(original, field: field)
         else { return true }
@@ -583,6 +589,20 @@ package struct EntityEditorSheet: View {
             // The fresh read is the authority: the action may no longer be offered.
             let label = descriptor.field(resolutionAction.field)?.label ?? resolutionAction.field
             resolutionNotice = "That choice is no longer available for \(label). Review the current value."
+        }
+        if let stagePatch {
+            // `setValue` without an explicit wire value opens the editor focused on the field so
+            // the person picks the value and taps Save. Every other mode stages into `draft` only.
+            let isPromptOnlySetValue: Bool = {
+                guard stagePatch.mode == .setValue else { return false }
+                if case .absent = stagePatch.value { return true }
+                return false
+            }()
+            if !isPromptOnlySetValue, !loaded.stagePatch(stagePatch), resolutionNotice == nil {
+                let label = descriptor.field(stagePatch.field)?.label ?? stagePatch.field
+                resolutionNotice =
+                    "That choice is no longer available for \(label). Review the current value."
+            }
         }
         if !stagedValues.isEmpty, !loaded.stage(stagedValues), resolutionNotice == nil {
             resolutionNotice = "Review the current fields. This editor couldn’t apply the suggested values."

@@ -13,6 +13,7 @@ import { z } from "zod";
 import { operationReceiptKey, plainDate, uniqueBy } from "./base-entity";
 import { dateTime } from "./codec";
 import { dayCompletenessReviewSchema } from "./coaching";
+import { reportBlock } from "./entity-report";
 import {
   ingredientShortcode,
   ledgerPartyShortcode,
@@ -155,6 +156,8 @@ const diaryCalorieContributor = z
     intakeState: mealIntakeState,
     kcal: compactNutrientEstimate,
     gapReasons: z.array(diaryCalorieGapReason),
+    /** Server-worded labels matching `gapReasons`. */
+    gapReasonLabels: z.array(z.string()).optional(),
   })
   .meta({ id: "DiaryCalorieContributor" });
 export type DiaryCalorieContributor = z.infer<typeof diaryCalorieContributor>;
@@ -167,6 +170,107 @@ const diaryCalorieContributors = z
   })
   .meta({ id: "DiaryCalorieContributors" });
 export type DiaryCalorieContributors = z.infer<typeof diaryCalorieContributors>;
+
+const diaryDayRecordState = z
+  .object({
+    kind: z.enum([
+      "upcoming",
+      "empty",
+      "planned",
+      "partly_logged",
+      "logged",
+      "reviewed_complete",
+      "reviewed_partial",
+      "reviewed_fasting",
+      "reviewed_untracked",
+    ]),
+    label: z.string(),
+    isSettled: z.boolean(),
+    hasCalorieGaps: z.boolean(),
+    tone: z.enum(["positive", "warning", "muted", "neutral"]),
+  })
+  .meta({ id: "DiaryDayRecordState" });
+export type DiaryDayRecordState = z.infer<typeof diaryDayRecordState>;
+
+const diaryWeekContributorFood = z
+  .object({
+    id: z.string(),
+    name: z.string(),
+    kcalLower: z.number(),
+    kcalUpper: z.number().nullable(),
+    isPartial: z.boolean(),
+    isEstimated: z.boolean(),
+    formattedKcal: z.string(),
+    appearances: z.array(
+      z.object({
+        date: plainDate,
+        kcalLower: z.number(),
+        kcalUpper: z.number().nullable(),
+        isPartial: z.boolean(),
+        isPlanned: z.boolean(),
+      }),
+    ),
+  })
+  .meta({ id: "DiaryWeekContributorFood" });
+
+const diaryWeekContributorGap = z
+  .object({
+    id: z.string(),
+    name: z.string(),
+    date: plainDate,
+    kcal: compactNutrientEstimate,
+    reasons: z.array(diaryCalorieGapReason),
+    reasonLabels: z.array(z.string()),
+  })
+  .meta({ id: "DiaryWeekContributorGap" });
+
+const diaryWeekBasisContributors = z
+  .object({
+    foods: z.array(diaryWeekContributorFood),
+    gaps: z.array(diaryWeekContributorGap),
+    gapCount: z.number().int().nonnegative(),
+    unlistedGapCount: z.number().int().nonnegative(),
+    unreportedDays: z.array(plainDate),
+  })
+  .meta({ id: "DiaryWeekBasisContributors" });
+
+const diaryWeekMacroTrend = z
+  .object({
+    nutrient: z.enum(["kcal", "protein", "carbs", "fat", "fiber"]),
+    label: z.string(),
+    unit: z.string(),
+    averageLower: z.number().nullable(),
+    averageUpper: z.number().nullable(),
+    isPartial: z.boolean(),
+    isEstimated: z.boolean(),
+    formattedAverage: z.string(),
+    days: z.number().int().nonnegative(),
+    unknownDays: z.number().int().nonnegative(),
+    incompleteDays: z.number().int().nonnegative(),
+    goal: z.number().nullable(),
+    formattedGoal: z.string().nullable(),
+    adherenceLabel: z.string().nullable(),
+    adherenceTone: z.enum(["positive", "warning", "muted", "neutral"]),
+  })
+  .meta({ id: "DiaryWeekMacroTrend" });
+
+const diaryWeekInsights = z
+  .object({
+    completeness: z.object({
+      settled: z.number().int().nonnegative(),
+      open: z.number().int().nonnegative(),
+      calorieGaps: z.number().int().nonnegative(),
+      summary: z.string(),
+    }),
+    contributors: z.object({
+      actual: diaryWeekBasisContributors,
+      projected: diaryWeekBasisContributors,
+    }),
+    macroTrends: z.array(diaryWeekMacroTrend),
+    blocks: z.array(reportBlock),
+  })
+  .meta({ id: "DiaryWeekInsights" });
+export type DiaryWeekInsights = z.infer<typeof diaryWeekInsights>;
 
 const diaryWeekDay = z
   .object({
@@ -219,6 +323,8 @@ const diaryWeekDay = z
      * applied). Null without a program or coaching read access.
      */
     targets: diaryTargets.nullable(),
+    /** Server-computed completeness classification for this day. */
+    recordState: diaryDayRecordState.optional(),
   })
   .meta({ id: "DiaryWeekDay" });
 export type DiaryWeekDay = z.infer<typeof diaryWeekDay>;
@@ -232,6 +338,8 @@ export const diaryWeekOut = z
     asOf: dateTime,
     nextTransitionAt: dateTime.nullable(),
     days: z.array(diaryWeekDay).length(7),
+    /** Server-computed weekly nutrition insights (completeness, ranked contributors, macro trends). */
+    insights: diaryWeekInsights.optional(),
   })
   .meta({ id: "DiaryWeekOut" });
 export type DiaryWeekOut = z.infer<typeof diaryWeekOut>;

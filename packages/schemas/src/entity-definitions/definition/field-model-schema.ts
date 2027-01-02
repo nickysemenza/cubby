@@ -387,6 +387,48 @@ export const buildFieldModelSchemas = <InlineFilter = unknown>(
       itemsPath: orNull(nonEmptyString()),
       /** List cell formatter chosen by the shared column compiler. */
       format: orNull(z.enum(displayFormats)),
+      /**
+       * Declarative list cell renderer metadata for recurring column patterns
+       * across web and native lists. Optional: omitted fields keep existing
+       * `format` / `value` / `renderer` behavior.
+       */
+      cell: z
+        .discriminatedUnion("kind", [
+          z.strictObject({
+            kind: z.literal("money"),
+            signed: bool().optional(),
+            tooltipPath: nonEmptyString().optional(),
+          }),
+          z.strictObject({
+            kind: z.literal("badge"),
+            tone: z
+              .enum(["positive", "warning", "destructive", "muted"])
+              .optional(),
+          }),
+          z.strictObject({
+            kind: z.literal("chips"),
+            limit: z.number().int().positive().optional(),
+          }),
+          z.strictObject({
+            kind: z.literal("entityRef"),
+            entity: nonEmptyString().optional(),
+            thumbnail: bool().optional(),
+            limit: z.number().int().positive().optional(),
+          }),
+          z.strictObject({
+            kind: z.literal("count"),
+            noun: nonEmptyString().optional(),
+            denominatorPath: nonEmptyString().optional(),
+          }),
+          z.strictObject({
+            kind: z.literal("date"),
+            relative: bool().optional(),
+          }),
+          z.strictObject({
+            kind: z.literal("code"),
+          }),
+        ])
+        .optional(),
       /** Cell semantics can differ from storage and from a presence filter. */
       value: z
         .discriminatedUnion("kind", [

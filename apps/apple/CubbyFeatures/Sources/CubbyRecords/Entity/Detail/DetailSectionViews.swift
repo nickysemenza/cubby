@@ -191,7 +191,7 @@ struct EntityHeroView<Actions: View>: View {
             }
             // The declared kind and state, each drawn once, plus Apple's current-device marker.
             let kind = descriptor.recordKind(in: row.raw)
-            let state = descriptor.recordState(in: row.raw)
+            let state = descriptor.recordState(for: row)
             let currentMarker = app.currentMarkerLabel(for: descriptor.key, row: row)
             if kind != nil || state != nil || currentMarker != nil {
                 WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {

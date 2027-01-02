@@ -197,7 +197,7 @@ package struct RecordPeekContent: View {
                     Text(descriptor.singular)
                 }
                 .font(.caption).foregroundStyle(.secondary)
-                if let state = row.flatMap({ descriptor.recordState(in: $0.raw) }) {
+                if let state = row.flatMap({ descriptor.recordState(for: $0) }) {
                     StatusPill(state: state)
                 }
                 statusView

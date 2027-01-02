@@ -614,7 +614,7 @@ describe("metadata SSR admission", () => {
       const plugin = getEntityWebPlugin("product");
       expect(plugin?.entity).toBe("product");
       expect(plugin?.detailSlots).toBeDefined();
-      expect(plugin?.listRenderers).toBeDefined();
+      expect(plugin?.listRenderers).toBeUndefined();
       expect(plugin?.controlRenderers).toBeDefined();
       expect(plugin?.editorMedia).toBeDefined();
       expect(plugin?.entityActions?.length).toBeGreaterThan(0);

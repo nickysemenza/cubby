@@ -398,12 +398,8 @@ public final class ReportSlotModel: PolledReadOwner {
             guard let presentation = WorkflowCommandCatalog.presentation(for: command.operation) else {
                 throw ReportActionError.unavailable("Undeclared user command: \(command.operation)")
             }
-            let bindings =
-                try command.bindings.map {
-                    try JSONValue(encoding: $0).objectValue?.compactMapValues(\.stringValue) ?? [:]
-                } ?? [:]
             let body = try ReportCommandForm.commandBody(
-                try JSONValue(encoding: command.body), bindings: bindings,
+                .object(command.body), bindings: command.bindings ?? [:],
                 form: form, booleanInputs: presentation.booleanInputs)
             let result = try await service.executeCommand(operation: command.operation, body: body)
             if let path = presentation.navigateRunPath,

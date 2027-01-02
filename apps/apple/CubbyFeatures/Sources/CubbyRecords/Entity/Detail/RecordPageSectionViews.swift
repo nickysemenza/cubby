@@ -463,6 +463,7 @@ struct RecordPageSectionView: View {
     let reportBatch: ReportBatchModel?
     var reportBatches: ReportBatchStore? = nil
     let runSession: RunConsoleSession?
+    var purchaseReceipt: PurchaseReceiptModel? = nil
     /// Optional slice of fact rows when splitting facts across iPhone's "All details" fold.
     var factSlice: Range<Int>? = nil
     /// Fact keys owned elsewhere on compact phone (such as Task's quick-tap Due/Assignee card).
@@ -652,10 +653,22 @@ struct RecordPageSectionView: View {
                 onRetry: retryAction,
                 loadsItself: true
             ) {
-                headerExplain(explains)
+                HStack(spacing: CubbyTokens.Space.sm) {
+                    headerExplain(explains)
+                    customAddButton
+                    viewAllButton
+                }
             } content: {
                 if !rawSlot.isEmpty {
-                    reportSlot(ReportSlot(rawValue: rawSlot), rowLimit: section.rows)
+                    let slot = ReportSlot(rawValue: rawSlot)
+                    let rowLimit = section.count == nil ? nil : section.rows
+                    if RecordPageNotice.raisesWarnings(for: slot) {
+                        reportSlot(slot, rowLimit: rowLimit) {
+                            RecordPageNotice.raisedReportWarnings(slot: slot, in: $0).filtered
+                        }
+                    } else {
+                        reportSlot(slot, rowLimit: rowLimit)
+                    }
                 } else {
                     emptyLine("Unsupported report: \(rawSlot)")
                 }
@@ -830,13 +843,10 @@ struct RecordPageSectionView: View {
                             showsFieldIcons: false
                         )
                     }
-                    relationRows(model: model)
                     if isReceipt {
-                        Separator()
-                        let totals = PurchaseReceiptTotals(
-                            row: row, heldLineCount: held(model) == nil ? nil : model.list.listedCount)
-                        // Beside a facts column the figures card there keeps this link target.
-                        if usesInlinePurchaseReceipt { totals.id("totals") } else { totals }
+                        purchaseReceiptContent
+                    } else {
+                        relationRows(model: model)
                     }
                 }
             } else {
@@ -848,6 +858,52 @@ struct RecordPageSectionView: View {
     /// A purchase's expenses read as its receipt on every device.
     private var isPurchaseReceipt: Bool { descriptor.key == .purchase && section.id == "expenses" }
 
+    @ViewBuilder
+    private var purchaseReceiptContent: some View {
+        if let receiptModel = purchaseReceipt {
+            if let receipt = receiptModel.receipt {
+                let lines = receiptModel.orderedLines
+                let held = HeldRows(limit: section.rows, total: lines.count)
+                let shown = held.map { Array(lines.prefix($0.shown)) } ?? lines
+                if lines.isEmpty {
+                    emptyLine("No receipt lines recorded yet.")
+                } else {
+                    RelatedRecordsLayout { tableWidth in
+                        if let width = tableWidth {
+                            PurchaseReceiptTable(lines: shown, available: width)
+                        } else {
+                            LazyVStack(alignment: .leading, spacing: 0) {
+                                ForEach(Array(shown.enumerated()), id: \.element.id) { index, line in
+                                    if index > 0 { Separator() }
+                                    PurchaseReceiptLineView(line: line)
+                                        .padding(.vertical, CubbyTokens.Space.xs)
+                                }
+                            }
+                        }
+                    }
+                    if let held {
+                        HeldRowsFooter(
+                            held: held, noun: "lines", identifier: "recordPage.showAll.\(section.id)",
+                            onShowAll: showAll)
+                    }
+                }
+                Separator()
+                let totals = PurchaseReceiptTotals(
+                    totals: receipt.totals,
+                    heldLineCount: held == nil ? nil : lines.count)
+                if usesInlinePurchaseReceipt { totals.id("totals") } else { totals }
+            } else if let error = receiptModel.errorMessage {
+                InlineLoadFailure(message: error) {
+                    await receiptModel.reload(replacing: false)
+                }
+            } else {
+                LoadingIndicator(label: "Loading receipt lines")
+            }
+        } else {
+            LoadingIndicator(label: "Loading receipt lines")
+        }
+    }
+
     private func held(_ model: RelationSectionModel?) -> HeldRows? {
         model.flatMap { HeldRows(limit: section.rows, total: $0.list.listedCount) }
     }
@@ -858,33 +914,20 @@ struct RecordPageSectionView: View {
             list: model.list, limit: section.rows, noun: model.target.plural.lowercased(),
             empty: model.spec.empty ?? "None yet.", sectionID: section.id,
             onShowAll: showAll,
-            arrange: isPurchaseReceipt ? PurchaseReceipt.ordered : { $0 },
             onLoadedMore: { await model.loadConnectionEvidence() }
         ) { shownRows in
             if descriptor.key == .planting && model.target.key == .gardenEntry {
                 journalRows(shownRows, model: model)
             } else {
                 RelatedRecordsLayout { tableWidth in
-                    switch (tableWidth, isPurchaseReceipt) {
-                    case (let width?, true):
-                        PurchaseReceiptTable(
-                            lines: shownRows, products: receiptProducts, purchase: row, available: width
-                        ) { rowCommand($0, model: model) }
-                    case (let width?, false):
+                    if let width = tableWidth {
                         relationTable(shownRows, model: model, width: width)
-                    case (nil, _):
+                    } else {
                         compactRows(shownRows, model: model)
                     }
                 }
             }
         }
-    }
-
-    /// The purchase's loaded Products, whose own quality gaps a receipt line reports.
-    private var receiptProducts: [String: EntityRow] {
-        Dictionary(
-            (relationSections.first { $0.id == "products" }?.list.rows ?? []).map { ($0.id, $0) },
-            uniquingKeysWith: { first, _ in first })
     }
 
     private func rowCommand(_ item: EntityRow, model: RelationSectionModel) -> some View {
@@ -940,56 +983,44 @@ struct RecordPageSectionView: View {
 
     private func compactRows(_ rows: [EntityRow], model: RelationSectionModel) -> some View {
         let contextFields = model.suppliedContextFields
-        let products = isPurchaseReceipt ? receiptProducts : [:]
         return LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, item in
                 if index > 0 {
                     Separator()
                 }
                 let hasCommand = hasRowCommand(item, model: model)
-                if isPurchaseReceipt {
-                    HStack(alignment: .top, spacing: 0) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    HStack(spacing: 0) {
                         rowCommand(item, model: model)
-                        PurchaseReceiptLine(
-                            row: item, columns: model.spec.columns, contextFields: contextFields,
-                            product: PurchaseReceipt.product(for: item).flatMap { products[$0.id] },
-                            purchase: row,
-                            showsFallbackImage: !hasCommand
-                        )
+                        NavigationLink(
+                            value: Route.entityDetail(model.target.key, id: item.id)
+                        ) {
+                            EntityRowView(
+                                key: model.target.key,
+                                row: item,
+                                columns: model.spec.columns
+                                    ?? EntityRowPresentation.defaultColumns(descriptor: model.target),
+                                contextFields: contextFields,
+                                showsFallbackImage: !hasCommand,
+                                role: .related
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier(
+                            "relation.row.\(model.target.key.rawValue).\(item.id)")
                     }
-                    .padding(.vertical, CubbyTokens.Space.xs)
-                } else {
-                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                        HStack(spacing: 0) {
-                            rowCommand(item, model: model)
-                            NavigationLink(
-                                value: Route.entityDetail(model.target.key, id: item.id)
-                            ) {
-                                EntityRowView(
-                                    key: model.target.key,
-                                    row: item,
-                                    columns: model.spec.columns
-                                        ?? EntityRowPresentation.defaultColumns(descriptor: model.target),
-                                    contextFields: contextFields,
-                                    showsFallbackImage: !hasCommand,
-                                    role: .related
-                                )
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier(
-                                "relation.row.\(model.target.key.rawValue).\(item.id)")
-                        }
-                        if model.target.key == .product {
-                            DetailQualityFoot(descriptor: model.target, row: item, compact: true)
-                                .accessibilityIdentifier("relation.quality.\(item.id)")
-                        }
-                        indirectPathsView(for: item, in: model)
-                        if usesInlinePurchaseReceipt && model.target.key == .product {
-                            PurchaseReceiptGaps(product: PurchaseReceipt.gaps(in: item, entity: .product))
-                        }
+                    if model.target.key == .product {
+                        DetailQualityFoot(descriptor: model.target, row: item, compact: true)
+                            .accessibilityIdentifier("relation.quality.\(item.id)")
                     }
-                    .padding(.vertical, CubbyTokens.Space.xs)
+                    indirectPathsView(for: item, in: model)
+                    if usesInlinePurchaseReceipt && model.target.key == .product,
+                        let gaps = purchaseReceipt?.productGaps(for: item.id), !gaps.isEmpty
+                    {
+                        PurchaseReceiptGaps(product: gaps)
+                    }
                 }
+                .padding(.vertical, CubbyTokens.Space.xs)
             }
         }
     }
@@ -1223,22 +1254,6 @@ struct RecordPageSectionView: View {
                 }
             }
 
-        case "purchase.reconciliation":
-            let handoff = DetailSlotRegistry.handoff(slot: customID, row: row)
-            webHandoffFrame(explains: explains) {
-                if let handoff {
-                    handoffRow(
-                        label: handoff.label,
-                        target: handoff.target(key: descriptor.key, id: row.id)
-                    )
-                } else {
-                    handoffRow(
-                        label: "Review reconciliation on web",
-                        sectionKey: RecordSectionKey.Purchase.reconciliation
-                    )
-                }
-            }
-
         default:
             // Respect `native-coverage.ts` handoffs first (even when the section's `draws`
             // includes reports used for figures/summaries), then mount any native slot from
@@ -1288,24 +1303,30 @@ struct RecordPageSectionView: View {
 
     @ViewBuilder
     private var runWorkSection: some View {
+        let serverPresentation = runSession?.snapshot?.presentation
         let purpose = row.raw["purpose"]?.stringValue ?? ""
         let status = row.raw["status"]?.stringValue ?? ""
-        let isLive = section.opening == .live
-        let isEnded = RunWorkPresentation.isEnded(in: row.raw)
-        let workHandoffs = RunWorkPresentation.workHandoffs(runID: row.id, purpose: purpose)
+        let isLive = serverPresentation?.isLive ?? (section.opening == .live)
+        let isEnded = RunWorkPresentation.isEnded(in: row.raw, presentation: serverPresentation)
+        let workHandoffs = RunWorkPresentation.workHandoffs(
+            runID: row.id, presentation: serverPresentation)
         let showsPhotoProgress = RunWorkPresentation.shouldShowPhotoProgress(
-            in: row.raw, review: runSession?.review)
+            in: row.raw, review: runSession?.review, presentation: serverPresentation)
         let photos = runSession.map(RunPhotoReview.init(session:)) ?? .pending
         let emptyPhotoBatchMessage = RunWorkPresentation.emptyPhotoBatchMessage(
-            in: row.raw, photos: photos)
+            in: row.raw, photos: photos, presentation: serverPresentation)
         // A finished photo run says nothing about its photos until its review has answered.
-        let awaitsPhotos = RunWorkPresentation.awaitsPhotoReview(in: row.raw)
+        let awaitsPhotos = RunWorkPresentation.awaitsPhotoReview(
+            in: row.raw, presentation: serverPresentation)
         let photosFailed = awaitsPhotos && photos == .failed
         // When `needs_review`, the repair notice at the top of the page already carries its action.
-        let showsRepairLink = purpose == "purchase_repair" && status != "needs_review"
+        let showsRepairLink =
+            serverPresentation == nil && purpose == "purchase_repair" && status != "needs_review"
         let declaredDraws = declaredSection?.draws ?? []
         let orderedSlots = RunWorkPresentation.orderedWorkSlots(
-            declaredDraws: declaredDraws, isLive: isLive)
+            declaredDraws: declaredDraws, presentation: serverPresentation)
+        let presentationBlocks = serverPresentation.map { ReportPresentation(blocks: $0.blocks) }
+        let hasPresentationBlocks = !(presentationBlocks?.blocks.isEmpty ?? true)
         let visibleSlots = orderedSlots.filter { slot in
             // A photo run that ended/failed with zero uploaded photos shows its failure once and
             // the empty-batch line with no zero-count progress blocks.
@@ -1321,91 +1342,85 @@ struct RecordPageSectionView: View {
             (reportBatch.map { !$0.isLoaded && $0.loadError == nil } ?? false)
             || (awaitsPhotos && photos == .pending)
         let hasLiveContent =
-            showsPhotoProgress
+            hasPresentationBlocks
+            || showsPhotoProgress
             || emptyPhotoBatchMessage != nil
             || photosFailed
             || showsRepairLink
             || !workHandoffs.isEmpty
             || !visibleSlots.isEmpty
             || isStillLoading
-        let outcome = hasLiveContent ? nil : RunWorkPresentation.emptyWorkOutcome(in: row.raw)
+        let outcome =
+            hasLiveContent
+            ? nil : RunWorkPresentation.emptyWorkOutcome(in: row.raw, presentation: serverPresentation)
         let hasBodyContent = hasLiveContent || outcome != nil || failureMessage != nil
 
         Group {
             if hasBodyContent {
-                RecordPageSectionFrame(
-                    section: section,
-                    place: place,
-                    countText: countText,
-                    summaryLine: summaryLine,
-                    isExpanded: isExpanded,
-                    failureMessage: failureMessage,
-                    onRetry: retryAction,
-                    loadsItself: true
-                ) {
-                    EmptyView()
-                } content: {
-                    VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-                        ForEach(openWorkSlots, id: \.self) { slot in
-                            reportSlot(slot, hidesWhenEmpty: true) {
-                                RunWorkPresentation.filterWorkReport(
-                                    slot: slot, report: $0, isLive: isLive, isEnded: isEnded)
-                            }
-                        }
+                selfLoadingRunSection {
+                    if let presentationBlocks, hasPresentationBlocks {
+                        ReportBlocksView(report: presentationBlocks)
+                    }
 
-                        // Current work: photo processing (only when active or has photos), repair
-                        // link, and filtered work slots (never `run.results` or execution IDs).
-                        if showsPhotoProgress {
-                            if let runSession {
-                                RunPhotoProgressContent(
-                                    runID: row.id, session: runSession, recovery: loads.runPhotoRecovery)
-                            }
-                            handoffRow(
-                                label: "Review photo groups on web",
-                                sectionKey: RecordSectionKey.Run.work
-                            )
-                        } else if let emptyPhotoBatchMessage {
-                            Text(emptyPhotoBatchMessage)
-                                .font(.subheadline)
-                                .foregroundStyle(CubbyTokens.foregroundSecondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .accessibilityIdentifier("run.work.emptyPhotoBatch")
-                        } else if photosFailed {
-                            InlineLoadFailure(message: "Couldn’t load this run’s photos.") {
-                                onChanged()
-                            }
-                            .accessibilityIdentifier("run.work.photosFailed")
+                    ForEach(openWorkSlots, id: \.self) { slot in
+                        reportSlot(slot, hidesWhenEmpty: true) {
+                            RunWorkPresentation.filterWorkReport(
+                                slot: slot, report: $0, isLive: isLive, isEnded: isEnded)
                         }
+                    }
 
-                        if showsRepairLink {
-                            handoffRow(
-                                label: "Open browser repair on web",
-                                sectionKey: RecordSectionKey.Run.work
-                            )
+                    // Current work: photo processing (only when active or has photos), repair
+                    // link, and filtered work slots (never `run.results` or execution IDs).
+                    if showsPhotoProgress {
+                        if let runSession {
+                            RunPhotoProgressContent(
+                                runID: row.id, session: runSession, recovery: loads.runPhotoRecovery)
                         }
+                        handoffRow(
+                            label: "Review photo groups on web",
+                            sectionKey: RecordSectionKey.Run.work
+                        )
+                    } else if let emptyPhotoBatchMessage {
+                        Text(emptyPhotoBatchMessage)
+                            .font(.subheadline)
+                            .foregroundStyle(CubbyTokens.foregroundSecondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityIdentifier("run.work.emptyPhotoBatch")
+                    } else if photosFailed {
+                        InlineLoadFailure(message: "Couldn’t load this run’s photos.") {
+                            onChanged()
+                        }
+                        .accessibilityIdentifier("run.work.photosFailed")
+                    }
 
-                        ForEach(currentWorkSlots, id: \.self) { slot in
-                            reportSlot(slot, hidesWhenEmpty: true) {
-                                RunWorkPresentation.filterWorkReport(
-                                    slot: slot, report: $0, isLive: isLive, isEnded: isEnded)
-                            }
-                        }
+                    if showsRepairLink {
+                        handoffRow(
+                            label: "Open browser repair on web",
+                            sectionKey: RecordSectionKey.Run.work
+                        )
+                    }
 
-                        ForEach(workHandoffs) { handoff in
-                            handoffRow(label: handoff.label, target: handoff.target)
+                    ForEach(currentWorkSlots, id: \.self) { slot in
+                        reportSlot(slot, hidesWhenEmpty: true) {
+                            RunWorkPresentation.filterWorkReport(
+                                slot: slot, report: $0, isLive: isLive, isEnded: isEnded)
                         }
+                    }
 
-                        if isStillLoading {
-                            LoadingIndicator(label: "Loading run work")
-                        }
+                    ForEach(workHandoffs) { handoff in
+                        handoffRow(label: handoff.label, target: handoff.target)
+                    }
 
-                        if let outcome {
-                            Text(outcome)
-                                .font(.subheadline)
-                                .foregroundStyle(CubbyTokens.foregroundSecondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .accessibilityIdentifier("run.work.outcome")
-                        }
+                    if isStillLoading {
+                        LoadingIndicator(label: "Loading run work")
+                    }
+
+                    if let outcome {
+                        Text(outcome)
+                            .font(.subheadline)
+                            .foregroundStyle(CubbyTokens.foregroundSecondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityIdentifier("run.work.outcome")
                     }
                 }
             } else {
@@ -1475,6 +1490,36 @@ struct RecordPageSectionView: View {
         let hasDebugLog =
             telemetryBatch?.presentation(for: .runImportDebugLog)?.blocks.isEmpty == false
 
+        selfLoadingRunSection {
+            if hasDiagnostics || telemetryBatch?.isLoaded != true {
+                reportSlot(.runDiagnostics, hidesWhenEmpty: true)
+            }
+            reportSlot(.runAiUsage)
+            if hasDebugLog {
+                reportSlot(.runImportDebugLog, hidesWhenEmpty: true)
+            }
+            if let imageJobs = loads.runRelations["image-jobs"] {
+                RunImageJobsFoldView(list: imageJobs)
+            }
+            if !fieldKeys.isEmpty {
+                FieldsSectionView(
+                    descriptor: descriptor,
+                    row: row,
+                    keys: fieldKeys,
+                    exactKeys: true,
+                    showsUnrecordedSummary: false,
+                    showsFieldIcons: false
+                )
+            }
+        }
+        .task {
+            await loads.loadRunRelationIfNeeded("image-jobs", client: appModel.client)
+        }
+    }
+
+    private func selfLoadingRunSection<Content: View>(
+        @ViewBuilder content: @escaping () -> Content
+    ) -> some View {
         RecordPageSectionFrame(
             section: section,
             place: place,
@@ -1488,33 +1533,7 @@ struct RecordPageSectionView: View {
             EmptyView()
         } content: {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-                if hasDiagnostics || telemetryBatch?.isLoaded != true {
-                    reportSlot(
-                        .runDiagnostics, hidesWhenEmpty: true,
-                        transform: RunTelemetryPresentation.formatDiagnostics)
-                }
-                reportSlot(.runAiUsage)
-                if hasDebugLog {
-                    reportSlot(
-                        .runImportDebugLog, hidesWhenEmpty: true,
-                        transform: RunTelemetryPresentation.formatDiagnostics)
-                }
-                if let imageJobs = loads.runRelations["image-jobs"] {
-                    RunImageJobsFoldView(list: imageJobs)
-                }
-                if !fieldKeys.isEmpty {
-                    FieldsSectionView(
-                        descriptor: descriptor,
-                        row: row,
-                        keys: fieldKeys,
-                        exactKeys: true,
-                        showsUnrecordedSummary: false,
-                        showsFieldIcons: false
-                    )
-                }
-            }
-            .task {
-                await loads.loadRunRelationIfNeeded("image-jobs", client: appModel.client)
+                content()
             }
         }
     }

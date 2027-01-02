@@ -8,7 +8,7 @@ import { absorbedRecordNotice } from "@cubby/schemas/field-envelope-presentation
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useLocation, useSearch } from "@tanstack/react-router";
-import { Suspense, useEffect, useMemo, useState } from "react";
+import { Suspense, useMemo, useState } from "react";
 import { z } from "zod";
 
 import { EntityCover } from "~/entity/components/entity-cover";
@@ -25,7 +25,6 @@ import {
   EntityEditDialog,
   type EntityEditDialogRequest,
 } from "~/entity/editing/entity-edit-dialog";
-import { hostedDraftKey, readHostedDraft } from "~/entity/editing/hosted-draft";
 import type { EditableEntity } from "~/entity/editing/types";
 import {
   entityIdentity,
@@ -48,7 +47,6 @@ import { Page, usePageDetailContext } from "~/entity/page/page";
 import { negotiatedDetail } from "~/entity/presentation/negotiated-detail";
 import { readPathValue } from "~/entity/read-path";
 import type { ProvisionalDetailRow } from "~/entity/routing/detail-loader";
-import { isHostedRecords } from "~/lib/native-workspace/records";
 import { IconTile } from "~/ui/domain/icon-tile";
 import {
   KindExplanation,
@@ -377,14 +375,6 @@ export function GenericEntityDetail<E extends GenericDetailEntity>({
       ? () => setEditing(true)
       : null,
   );
-  // A draft outlives a killed web process; its record reopens the editor.
-  useEffect(() => {
-    if (!isHostedRecords() || !onEdit || EditOverride) return;
-    const request = editRequestFor<E>(queryClient, entity, record);
-    const draftKey = hostedDraftKey(request);
-    if (draftKey && readHostedDraft(draftKey, {})) setEditing(true);
-    // oxlint-disable-next-line react/exhaustive-deps -- only a newly opened record restores; the page is keyed by record.
-  }, []);
 
   const { images } = detailFiles(entity, record);
   const heroImages = detail.hero.images ? images : undefined;

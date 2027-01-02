@@ -251,9 +251,15 @@ const driftExtras = (
 const recipeUsagesReport = async (
   db: Database,
   ingredient: { id: IngredientId; name: string; aliases: readonly string[] },
+  getUsages?: (
+    db: Database,
+    ingredientId: IngredientId,
+  ) => Promise<UsageForItems[]>,
 ) => {
-  const { getRecipeUsagesForIngredient } = await loadEntityReportDomainHooks();
-  const usages = await getRecipeUsagesForIngredient(db, ingredient.id);
+  const loadUsages =
+    getUsages ??
+    (await loadEntityReportDomainHooks()).getRecipeUsagesForIngredient;
+  const usages = await loadUsages(db, ingredient.id);
   if (usages.length === 0) return records([], "Not used in any recipes yet.");
   const { badgesOf, commandsOf } = driftExtras(usages, [
     ingredient.name,
@@ -265,7 +271,22 @@ const recipeUsagesReport = async (
   );
 };
 
-export const productRecipeAppearancesReport = async (
+interface ProductRecipeAppearancesPorts {
+  readonly loadLinkedIngredient?: (
+    db: Database,
+    productId: ProductId,
+  ) => Promise<{
+    id: IngredientId;
+    name: string;
+    aliases: readonly string[];
+  } | null>;
+  readonly getRecipeUsagesForIngredient?: (
+    db: Database,
+    ingredientId: IngredientId,
+  ) => Promise<UsageForItems[]>;
+}
+
+const defaultLoadProductLinkedIngredient = async (
   db: Database,
   productId: ProductId,
 ) => {
@@ -284,9 +305,35 @@ export const productRecipeAppearancesReport = async (
       },
     },
   });
-  const linked = row?.ingredient?.deletedAt === null ? row.ingredient : null;
+  return row?.ingredient?.deletedAt === null ? row.ingredient : null;
+};
+
+export const productRecipeAppearancesReport = async (
+  db: Database,
+  productId: ProductId,
+  ports?: ProductRecipeAppearancesPorts,
+): Promise<ReportBlock[]> => {
+  const loadLinked =
+    ports?.loadLinkedIngredient ?? defaultLoadProductLinkedIngredient;
+  const linked = await loadLinked(db, productId);
   if (!linked) return records([], "Not used in any recipes yet.");
-  return recipeUsagesReport(db, linked);
+  const blocks = await recipeUsagesReport(
+    db,
+    linked,
+    ports?.getRecipeUsagesForIngredient,
+  );
+  const hasRows = blocks.some(
+    (block) => block.kind === "records" && block.rows.length > 0,
+  );
+  if (!hasRows) return blocks;
+  return [
+    {
+      kind: "note",
+      tone: "muted",
+      text: `Recipes using ${linked.name}. The exact product may vary.`,
+    },
+    ...blocks,
+  ];
 };
 
 export const ingredientRecipeUsagesReport = async (

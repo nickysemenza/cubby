@@ -36,15 +36,15 @@ package struct EntityTableCell: View {
 
     package var body: some View {
         if field.key == descriptor.presentation.recordState?.field,
-            let state = descriptor.recordState(in: row.raw)
+            let state = descriptor.recordState(for: row)
         {
             StatusPill(state: state)
         } else if field.key == descriptor.presentation.recordProgress?.field,
-            let progress = descriptor.recordProgress(in: row.raw)
+            let progress = descriptor.recordProgress(for: row)
         {
             ProgressMeter(
                 value: progress, variant: .row,
-                paused: descriptor.recordState(in: row.raw)?.role == .paused)
+                paused: descriptor.recordState(for: row)?.role == .paused)
         } else if let reason = field.displayApplicabilityRefusal(in: row.raw) {
             Text("—").foregroundStyle(.tertiary)
                 .help(reason)

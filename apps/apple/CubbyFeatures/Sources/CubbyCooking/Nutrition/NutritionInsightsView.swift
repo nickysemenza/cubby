@@ -114,11 +114,16 @@ struct NutritionInsightsView: View {
                 if insights.loadedDays.contains(where: { !$0.nutrients.isEmpty }) {
                     SheetCard { DiaryNutrientHistory(days: insights.loadedDays, onSelectDay: onSelectDay) }
                 }
-                SheetCard { WeeklyContributorsView(days: insights.loadedDays, onSelectDay: onSelectDay) }
+                SheetCard {
+                    WeeklyContributorsView(
+                        contributors: { insights.contributors(for: $0) }, onSelectDay: onSelectDay)
+                }
                 SheetCard {
                     DiaryCompletenessSection(
                         dates: insights.dates, days: insights.days, today: HouseholdDay.string(for: .now),
-                        isMonth: insights.span == .month, onSelectDay: onSelectDay)
+                        isMonth: insights.span == .month,
+                        serverCompleteness: insights.weekInsights?.completeness,
+                        onSelectDay: onSelectDay)
                 }
             }
         } else {
@@ -174,46 +179,47 @@ struct NutritionInsightsView: View {
         .pickerStyle(.menu)
         .frame(minHeight: CubbyTokens.hitTarget)
         .accessibilityIdentifier("nutrition.insights.nutrient")
-        averageLine("Daily average", trend.average, prominent: true)
+        averageLine("Daily average", insights.periodAverage(for: nutrient), prominent: true)
         // A new period or nutrient starts with no day selected.
         NutrientTrendChart(trend: trend, dates: insights.dates, onSelectDay: onSelectDay)
             .id("\(insights.span)|\(insights.anchor)|\(nutrient.manualKey)")
         if insights.span == .month {
             Separator()
             Text("By week").cubbyEyebrow().accessibilityAddTraits(.isHeader)
-            ForEach(trend.weeks(startingOn: insights.weekStarts)) { week in
-                averageLine(
-                    "Week of \(DatePresentation.format(day: week.start, as: .monthDay) ?? week.start)",
-                    week.average, prominent: false)
+            ForEach(insights.weekStarts, id: \.self) { start in
+                if let serverTrend = insights.macroTrend(for: nutrient, weekStart: start) {
+                    averageLine(
+                        "Week of \(DatePresentation.format(day: start, as: .monthDay) ?? start)",
+                        DisplayedMacroAverage(server: serverTrend), prominent: false)
+                }
             }
         }
     }
 
     /// The average over days that can support one, then what was left out of it.
     private func averageLine(
-        _ title: String, _ average: NutrientTrend.Average, prominent: Bool
+        _ title: String, _ average: DisplayedMacroAverage, prominent: Bool
     ) -> some View {
-        let style = nutrient.style
-        let isEmpty = average.days + average.unknownDays + average.incompleteDays == 0
-        let text =
-            isEmpty
-            ? "Nothing eaten"
-            : MeasuredText.label(average.amount, style: style, estimated: average.isEstimated)
         let notes = averageNotes(average)
         return VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(title)
                     Spacer(minLength: CubbyTokens.Space.sm)
-                    Text(text).fontWeight(.semibold).monospacedDigit()
+                    Text(average.formattedAverage).fontWeight(.semibold).monospacedDigit()
                 }
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text(title)
-                    Text(text).fontWeight(.semibold).monospacedDigit()
+                    Text(average.formattedAverage).fontWeight(.semibold).monospacedDigit()
                 }
             }
             .font(prominent ? .headline : .subheadline)
             .foregroundStyle(CubbyTokens.foreground)
+            if let adherence = average.adherenceLabel {
+                Text(adherence)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(adherenceColor(average.adherenceTone))
+            }
             if !notes.isEmpty {
                 Text(notes)
                     .font(.caption)
@@ -223,16 +229,19 @@ struct NutritionInsightsView: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
-            [
-                title,
-                isEmpty
-                    ? "nothing eaten"
-                    : MeasuredText.spoken(average.amount, style: style, estimated: average.isEstimated),
-                notes,
-            ].filter { !$0.isEmpty }.joined(separator: ", "))
+            [title, average.spokenAverage, average.adherenceLabel, notes]
+                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
     }
 
-    private func averageNotes(_ average: NutrientTrend.Average) -> String {
+    private func adherenceColor(_ tone: DiaryDayRecordStateTone) -> Color {
+        switch tone {
+        case .positive: CubbyTokens.positive
+        case .warning: CubbyTokens.warningInk
+        case .muted, .neutral, .unrecognized: CubbyTokens.graphiteSecondary
+        }
+    }
+
+    private func averageNotes(_ average: DisplayedMacroAverage) -> String {
         func days(_ count: Int) -> String { "\(count) \(count == 1 ? "day" : "days")" }
         return [
             average.days > 0 ? "Over \(days(average.days)) with food eaten" : nil,
