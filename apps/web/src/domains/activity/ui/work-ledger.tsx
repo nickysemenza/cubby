@@ -1,6 +1,11 @@
+import { entityRoster } from "@cubby/schemas/entity-roster";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { type RefObject, useEffect, useRef, useState } from "react";
@@ -8,24 +13,27 @@ import { z } from "zod";
 
 import { WORK_PRIORITY_TIMEOUT_WARNING } from "~/domains/work/work-ledger-warnings";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { LikelyDuplicatesList } from "~/entity/machinery/likely-duplicates-list";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
+import { reconcileLoadedWorkLedger } from "~/integrations/tanstack-query/work-ledger-cache";
 import { formatInstant } from "~/lib/date-format";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
+import { useMediaQuery } from "~/lib/hooks/use-media-query";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
-import { formatCount } from "~/lib/number-format";
+import { formatCount, formatCurrency } from "~/lib/number-format";
 import { Picker } from "~/ui/forms/picker";
 import { SearchField } from "~/ui/forms/search-field";
 import { ActivityIcon } from "~/ui/icons/activity.gen";
-import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { RefreshIcon } from "~/ui/icons/refresh.gen";
 import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Button } from "~/ui/primitives/button";
 import { QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Overlay } from "~/ui/surfaces/overlay";
 
 import {
   RecordCaseHistory,
@@ -37,20 +45,66 @@ import {
   at,
   groupWork,
   matchesWork,
+  sortWork,
+  workGain,
   workEntries,
-  workRecordContext,
   workStates,
   type WorkEntry,
   type WorkLedgerSearch,
+  type WorkSort,
 } from "./work-ledger-model";
+import { WorkSourceStrip } from "./work-source-strip";
 
 type SearchChange = (
   patch: Partial<WorkLedgerSearch>,
   replace?: boolean,
 ) => void;
 
-const columns =
-  "grid grid-cols-[1.5rem_minmax(0,1fr)_auto] items-start gap-x-2 sm:grid-cols-[2rem_minmax(0,1fr)_minmax(6rem,0.34fr)_8rem]";
+const workColumns = [
+  { key: "rank", label: "#", className: "w-9 text-right", sort: "rank" },
+  { key: "work", label: "Work", className: "@[56rem]/queue:w-[35%]", sort: "work" },
+  {
+    key: "why",
+    label: "Why it’s here",
+    className: "hidden @[56rem]/queue:table-cell",
+  },
+  {
+    key: "source",
+    label: "Source",
+    className: "hidden w-28 @[40rem]/queue:table-cell",
+    sort: "source",
+  },
+  {
+    key: "score",
+    label: "Score",
+    className: "hidden w-14 text-right @[32rem]/queue:table-cell",
+    sort: "score",
+  },
+  {
+    key: "gain",
+    label: "Gain",
+    className: "hidden w-14 text-right @[32rem]/queue:table-cell",
+    sort: "gain",
+  },
+  {
+    key: "waiting",
+    label: "Waiting",
+    className: "hidden w-16 text-right @[61rem]/queue:table-cell",
+    sort: "waiting",
+  },
+  {
+    key: "amount",
+    label: "Amount",
+    className: "hidden w-16 text-right @[61rem]/queue:table-cell",
+    sort: "amount",
+  },
+  { key: "next", label: "Next", className: "w-[6.5rem] @[40rem]/queue:w-32", sort: "next" },
+] as const satisfies readonly {
+  key: string;
+  label: string;
+  className: string;
+  sort?: WorkSort;
+}[];
 
 function LedgerSearch({
   query,
@@ -99,110 +153,81 @@ function WorkRow({
   selected,
   onSelect,
   position,
+  rank,
 }: {
   entry: WorkEntry;
   selected: boolean;
   onSelect: () => void;
   position: number;
+  rank?: number;
 }) {
-  const rank = entry.kind === "record" ? entry.rank : undefined;
-  const recordContext =
-    entry.kind === "record" ? workRecordContext(entry.row) : "";
+  const row = entry.kind === "record" ? entry.row : undefined;
+  const gain = workGain(entry);
+  const score = row?.dataQuality?.score;
+  const title = entry.record?.name ?? entry.title;
+  const detail = title === entry.title ? entry.step : entry.title;
+  const mobileFacts = [
+    entry.resource,
+    score != null ? `score ${score}` : null,
+    row?.waitingDays == null ? null : `${row.waitingDays}d`,
+    row?.amount == null ? null : formatCurrency(row.amount),
+  ]
+    .filter(Boolean)
+    .join(" · ");
   return (
-    <li className="border-b border-hairline-soft last:border-b-0">
-      <button
-        data-work-position={position}
-        type="button"
-        aria-pressed={selected}
-        onClick={onSelect}
-        className={cn(
-          columns,
-          "group/row relative w-full min-w-0 px-3 py-2 text-left outline-none focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset max-sm:min-h-11",
-          selected ? "bg-fill-2" : "hover:bg-fill-1",
+    <tr
+      className={cn(
+        "border-b border-hairline-soft align-top last:border-b-0",
+        selected ? "bg-fill-2" : "hover:bg-fill-1",
+      )}
+    >
+      <td className="py-2 pl-2 text-right font-mono text-xs text-muted-foreground tabular-nums">
+        {rank === undefined ? "—" : formatCount(rank)}
+      </td>
+      <th scope="row" className="px-2 text-left font-normal">
+        <button
+          data-work-position={position}
+          type="button"
+          aria-pressed={selected}
+          onClick={onSelect}
+          className="grid min-h-11 w-full min-w-0 content-center gap-0.5 py-2 text-left break-words outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0"
+        >
+          <span className="text-sm font-semibold text-foreground-strong">
+            {title}
+          </span>
+          <span className="text-xs text-muted-foreground">{detail}</span>
+          <span className="text-xs text-muted-foreground lg:hidden">
+            {mobileFacts}
+          </span>
+        </button>
+      </th>
+      <td className="hidden px-2 py-2 text-xs text-muted-foreground @[56rem]/queue:table-cell">
+        <ShortcodeProse>{entry.explanation}</ShortcodeProse>
+      </td>
+      <td className="hidden px-2 py-2 text-xs text-muted-foreground @[40rem]/queue:table-cell">
+        {entry.resource}
+      </td>
+      <td className="hidden px-2 py-2 text-right font-mono text-xs tabular-nums @[32rem]/queue:table-cell">
+        {score == null ? "—" : score}
+      </td>
+      <td className={cn("hidden px-2 py-2 text-right font-mono text-xs tabular-nums @[32rem]/queue:table-cell", gain != null && gain > 0 && "font-semibold text-positive")}>
+        {gain === null ? "—" : gain > 0 ? `+${gain}` : gain}
+      </td>
+      <td className="hidden px-2 py-2 text-right font-mono text-xs tabular-nums @[61rem]/queue:table-cell">
+        {row?.waitingDays == null ? "—" : `${row.waitingDays}d`}
+      </td>
+      <td className="hidden px-2 py-2 text-right font-mono text-xs tabular-nums @[61rem]/queue:table-cell">
+        {row?.amount == null ? "—" : formatCurrency(row.amount)}
+      </td>
+      <td className="px-2 py-2">
+        <WorkEntryStatus entry={entry} />
+        {entry.next && (
+          <div className="hidden text-xs text-muted-foreground @[56rem]/queue:block">
+            {entry.next}
+          </div>
         )}
-      >
-        <span
-          className={cn(
-            "pt-0.5 font-mono text-xs tabular-nums",
-            selected ? "text-link" : "text-muted-foreground",
-          )}
-        >
-          {rank !== undefined ? (
-            <>
-              <span className="sr-only">Forecast position </span>
-              {formatCount(rank)}
-            </>
-          ) : (
-            <span aria-hidden>—</span>
-          )}
-        </span>
-        <span className="grid min-w-0">
-          <span
-            className="block truncate text-sm font-semibold text-foreground-strong"
-            title={entry.title}
-          >
-            {entry.title}
-          </span>
-          <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs text-muted-foreground">
-            <span className="min-w-0 truncate" title={entry.step}>
-              {entry.step}
-            </span>
-            {recordContext && (
-              <span className="shrink-0 font-mono text-2xs tabular-nums">
-                {recordContext}
-              </span>
-            )}
-          </span>
-          <span className="block truncate text-xs text-muted-foreground sm:hidden">
-            {entry.resource}
-          </span>
-        </span>
-        <span
-          title={entry.resource}
-          className="hidden min-w-0 truncate pt-0.5 text-xs text-muted-foreground sm:block"
-        >
-          {entry.resource}
-        </span>
-        <span className="flex items-center justify-end gap-1">
-          <WorkEntryStatus entry={entry} />
-          <ChevronRightIcon
-            aria-hidden
-            className={cn(
-              "size-3 shrink-0",
-              selected
-                ? "text-link"
-                : "text-muted-foreground opacity-0 group-hover/row:opacity-100",
-            )}
-          />
-        </span>
-      </button>
-    </li>
-  );
-}
-
-function WorkResources({
-  resources,
-  value,
-  onChange,
-}: {
-  resources: readonly string[];
-  value?: string;
-  onChange: (value?: string) => void;
-}) {
-  const options = [...new Set([...resources, ...(value ? [value] : [])])]
-    .sort((a, b) => a.localeCompare(b))
-    .map((resource) => ({ value: resource, label: resource }));
-  return (
-    <Picker
-      mode="choose"
-      label="Resource"
-      className="w-full shrink-0 sm:w-44"
-      options={[{ value: "all", label: "All resources" }, ...options]}
-      value={value ?? "all"}
-      onValueChange={(next) =>
-        onChange(next === "all" ? undefined : (next ?? undefined))
-      }
-    />
+      </td>
+    </tr>
   );
 }
 
@@ -319,7 +344,7 @@ function useLedgerReads(search: WorkLedgerSearch) {
     enabled,
   });
   const decisions = useInfiniteQuery({
-    ...workDecisionsQuery({ limit: search.state === "decision" ? 50 : 8 }),
+    ...workDecisionsQuery({ limit: 50, domain: search.domain }),
     enabled,
   });
   return { ledger, scoped, background, overview, schedule, decisions };
@@ -378,11 +403,18 @@ function useLedgerSelection({
   const [explicit, setExplicit] = useState(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const ledgerRef = useRef<HTMLElement>(null);
-  const held = selection?.record === search.record ? selection : undefined;
+  const scopeRef = useRef<HTMLElement>(null);
+  const held =
+    selection?.record === search.record &&
+    (!search.item || selection?.entry.key === search.item)
+      ? selection
+      : undefined;
   const linked = entries.filter((entry) => entry.record?.id === search.record);
-  const initial = search.record
-    ? (linked.find((entry) => entry.kind === "record") ?? linked[0])
-    : shown[0];
+  const initial = search.item
+    ? entries.find((entry) => entry.key === search.item)
+    : search.record
+      ? (linked.find((entry) => entry.kind === "record") ?? linked[0])
+      : undefined;
   const fresh = held
     ? entries.find((entry) => entry.key === held.entry.key)
     : initial;
@@ -395,7 +427,9 @@ function useLedgerSelection({
   useEffect(() => {
     if (!selected) return;
     const openedFromLink =
-      !held && search.record && selected.record?.id === search.record;
+      !held &&
+      (search.item === selected.key ||
+        (search.record && selected.record?.id === search.record));
     const updatedRecord =
       selected.kind === "record" &&
       held?.entry.kind === "record" &&
@@ -413,13 +447,19 @@ function useLedgerSelection({
   const updateFilters: SearchChange = (patch) => {
     setSelection(undefined);
     setExplicit(false);
-    onSearch({ ...patch, record: undefined });
+    onSearch({ ...patch, record: undefined, item: undefined });
   };
   const close = () => {
     setSelection(undefined);
     setExplicit(false);
-    onSearch({ record: undefined }, true);
-    requestAnimationFrame(() => ledgerRef.current?.focus());
+    const position = shown.findIndex((entry) => entry.key === selected?.key);
+    onSearch({ record: undefined, item: undefined }, true);
+    requestAnimationFrame(() => {
+      const trigger = ledgerRef.current?.querySelector<HTMLElement>(
+        `[data-work-position="${position}"]`,
+      );
+      (trigger ?? ledgerRef.current)?.focus({ preventScroll: true });
+    });
   };
   const pick = (entry: WorkEntry, moveFocus = false) => {
     const record = entry.kind === "record" ? entry.record?.id : undefined;
@@ -429,13 +469,16 @@ function useLedgerSelection({
       priorityUnavailable: isPriorityUnavailable(entry, false),
     });
     setExplicit(true);
-    if (record !== search.record) onSearch({ record }, true);
-    if (moveFocus && window.matchMedia("(max-width: 1023px)").matches)
-      requestAnimationFrame(() => headingRef.current?.focus());
+    if (record !== search.record || search.item !== entry.key)
+      onSearch({ record, item: entry.key }, true);
+    if (moveFocus) requestAnimationFrame(() => headingRef.current?.focus());
   };
   useScopedHotkeys(
     (event) => {
-      if (event.key === "Escape" && (selection || search.record)) {
+      if (
+        event.key === "Escape" &&
+        (selection || search.record || search.item)
+      ) {
         close();
         return true;
       }
@@ -445,6 +488,14 @@ function useLedgerSelection({
           ? -1
           : 0;
       if (!step || shown.length === 0) return false;
+      if (
+        event.key.startsWith("Arrow") &&
+        !(
+          event.target instanceof Element &&
+          event.target.closest("[data-work-position]")
+        )
+      )
+        return false;
       const current = shown.findIndex((entry) => entry.key === selected?.key);
       const index = Math.max(0, Math.min(shown.length - 1, current + step));
       const target = shown[index];
@@ -455,15 +506,16 @@ function useLedgerSelection({
         ?.focus();
       return true;
     },
-    { scopeRef: ledgerRef },
+    { scopeRef },
   );
 
   return {
     selected,
     priorityUnavailable,
-    detailOpen: Boolean(explicit || search.record),
+    detailOpen: Boolean(explicit || search.record || search.item),
     headingRef,
     ledgerRef,
+    scopeRef,
     updateFilters,
     close,
     pick,
@@ -481,14 +533,12 @@ function useLedgerSelection({
 function LedgerToolbar({
   search,
   reads,
-  resources,
-  detailOpen,
+  entities,
   onFilter,
 }: {
   search: WorkLedgerSearch;
   reads: LedgerReads;
-  resources: readonly string[];
-  detailOpen: boolean;
+  entities: readonly NonNullable<WorkLedgerSearch["entity"]>[];
   onFilter: SearchChange;
 }) {
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
@@ -503,9 +553,7 @@ function LedgerToolbar({
   const observed = ledger.data?.pages[0]?.observedAt;
   const quiet = overview.data?.data?.sharedLimits.quietHours;
   return (
-    <header
-      className={cn("mb-3 grid min-w-0 gap-2", detailOpen && "max-lg:hidden")}
-    >
+    <header className="mb-3 grid min-w-0 gap-2">
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           <span className="inline-flex items-center gap-1.5">
@@ -538,6 +586,16 @@ function LedgerToolbar({
           >
             Maintenance
           </Link>
+          <Link
+            to="/system/background"
+            search={{ view: "retailers" }}
+            className="text-link hover:underline"
+          >
+            Capture review and files
+          </Link>
+          <Link to="/finance/triage" className="text-link hover:underline">
+            Bank triage
+          </Link>
           <Link to="/system/runs" className="text-link hover:underline">
             Runs
           </Link>
@@ -565,38 +623,84 @@ function LedgerToolbar({
         </nav>
       </div>
       {diagnosticsOpen && <LedgerDiagnostics />}
-      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-        <div
-          aria-label="Filter by state"
-          className="flex max-w-full min-w-0 items-center gap-1 overflow-x-auto whitespace-nowrap"
-        >
-          {[{ value: undefined, label: "All work" }, ...workStates].map(
-            ({ value, label }) => (
-              <Button
-                key={label}
-                size="sm"
-                variant={value === search.state ? "secondary" : "ghost"}
-                aria-pressed={value === search.state}
-                className="shrink-0 max-sm:min-h-11"
-                onClick={() => onFilter({ state: value })}
-              >
-                {label}
-              </Button>
-            ),
-          )}
-        </div>
-        <div className="flex w-full min-w-0 flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
-          <WorkResources
-            resources={resources}
-            value={search.resource}
-            onChange={(resource) => onFilter({ resource })}
-          />
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="w-full sm:w-auto">
           <LedgerSearch
             key={search.query ?? ""}
             query={search.query ?? ""}
             onSearch={(query) => onFilter({ query })}
           />
         </div>
+        <Picker
+          mode="choose"
+          compact
+          label="Record type"
+          className="min-w-32 max-sm:flex-1 sm:w-36"
+          options={[
+            { value: "all", label: "All types" },
+            ...entities.map((entity) => ({
+              value: entity,
+              label: entityRoster[entity].plural,
+            })),
+          ]}
+          value={search.entity ?? "all"}
+          onValueChange={(next) =>
+            onFilter({ entity: entities.find((entity) => entity === next) })
+          }
+        />
+        <Picker
+          mode="choose"
+          compact
+          label="State"
+          className="min-w-32 max-sm:flex-1 sm:w-36"
+          options={[{ value: "all", label: "Any state" }, ...workStates]}
+          value={search.state ?? "all"}
+          onValueChange={(next) =>
+            onFilter({ state: workStates.find(({ value }) => value === next)?.value, ...(next === "decision" ? {} : { domain: undefined }) })
+          }
+        />
+        {search.state === "decision" && (
+          <Picker
+            mode="choose"
+            compact
+            label="Decision domain"
+            className="w-32"
+            options={[
+              { value: "all", label: "All decisions" },
+              { value: "finance", label: "Finance" },
+            ]}
+            value={search.domain ?? "all"}
+            onValueChange={(next) => onFilter({ domain: next === "finance" ? "finance" : undefined })}
+          />
+        )}
+        <Button
+          variant="outline"
+          size="sm"
+          aria-pressed={Boolean(search.knownGain)}
+          onClick={() =>
+            onFilter({ knownGain: search.knownGain ? undefined : true })
+          }
+        >
+          Known gain
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          aria-pressed={Boolean(search.group)}
+          onClick={() => onFilter({ group: search.group ? undefined : true })}
+        >
+          Group by record
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          aria-pressed={Boolean(search.possible)}
+          onClick={() =>
+            onFilter({ possible: search.possible ? undefined : true })
+          }
+        >
+          Possible duplicates
+        </Button>
       </div>
       {quiet?.active && (
         <p className="text-xs text-muted-foreground">{quiet.summary}</p>
@@ -608,32 +712,6 @@ function LedgerToolbar({
         ))}
     </header>
   );
-}
-
-function LedgerGroupNote({
-  label,
-  searched,
-  observed,
-}: {
-  label: string;
-  searched: boolean;
-  observed?: string;
-}) {
-  if (label === "Ranked outcomes" && !searched)
-    return "Ranked estimate · actual picks depend on availability";
-  if (label === "In progress" && observed) return `Observed ${at(observed)}`;
-  if (label === "Scans & recurring work") return "Cadence estimates";
-  if (label === "Priority" || label === "Member decisions")
-    return (
-      <Link
-        to="/work"
-        search={{ tab: "decide" }}
-        className="text-link hover:underline"
-      >
-        Open Decide
-      </Link>
-    );
-  return null;
 }
 
 function LedgerEmpty({
@@ -677,111 +755,134 @@ function LedgerEmpty({
 function LedgerRows({
   reads,
   search,
-  groups,
+  ranks,
   shown,
   selection,
 }: {
   reads: LedgerReads;
   search: WorkLedgerSearch;
-  groups: ReturnType<typeof groupWork>;
+  ranks: ReadonlyMap<string, number>;
   shown: readonly WorkEntry[];
   selection: ReturnType<typeof useLedgerSelection>;
 }) {
-  const { ledger, background, decisions } = reads;
-  const position = new Map(shown.map((entry, index) => [entry.key, index]));
-  const filteringDecisions = search.state === "decision";
+  const { ledger, decisions } = reads;
+  const sort = search.sort ?? "rank";
   return (
     <section
       ref={selection.ledgerRef}
       tabIndex={-1}
       aria-label="Ranked outcomes and current work"
       className={cn(
-        "min-w-0 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-        selection.detailOpen && "max-lg:hidden",
+        "@container/queue min-w-0 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
       )}
     >
-      <div
-        className={cn(
-          columns,
-          "border-b border-hairline-soft bg-fill-1 px-3 py-2 text-xs font-medium text-muted-foreground",
-        )}
-      >
-        <span aria-label="Forecast position">#</span>
-        <span>Outcome &amp; current step</span>
-        <span className="hidden sm:inline">Resource</span>
-        <span className="text-right">State</span>
-      </div>
-      {groups.map(({ label, items }) => (
-        <section
-          key={label}
-          aria-label={label}
-          className="border-b border-hairline-soft last:border-b-0"
-        >
-          <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 bg-canvas px-3 py-1.5">
-            <h2 className="text-xs font-semibold text-foreground-strong">
-              {label}
-            </h2>
-            <span className="text-xs text-muted-foreground">
-              <LedgerGroupNote
-                label={label}
-                searched={Boolean(search.query)}
-                observed={background.data?.observedAt}
-              />
-            </span>
-          </div>
-          <ol>
-            {items.map((entry) => (
-              <WorkRow
-                key={entry.key}
-                entry={entry}
-                selected={selection.selected?.key === entry.key}
-                position={position.get(entry.key) ?? 0}
-                onSelect={() => selection.pick(entry, true)}
-              />
-            ))}
-          </ol>
-        </section>
-      ))}
+      <table className="w-full table-fixed [overflow-wrap:anywhere]">
+        <caption className="sr-only">Work queue</caption>
+        <thead className="border-b border-hairline-soft bg-fill-1 text-xs font-medium text-muted-foreground">
+          <tr>
+            {workColumns.map((column) => {
+              const key = "sort" in column ? column.sort : undefined;
+              const active = sort === key;
+              return (
+                <th
+                  key={column.key}
+                  scope="col"
+                  aria-sort={
+                    active
+                      ? search.descending
+                        ? "descending"
+                        : "ascending"
+                      : undefined
+                  }
+                  className={cn(
+                    "px-2 py-2 text-left font-medium",
+                    column.className,
+                  )}
+                >
+                  {key ? (
+                    <button
+                      type="button"
+                      aria-label={
+                        key === "rank"
+                          ? "Rank"
+                          : `Sort by ${column.label.toLowerCase()}`
+                      }
+                      className="min-h-6 hover:text-link focus-visible:ring-2 focus-visible:ring-ring"
+                      onClick={() =>
+                        selection.updateFilters({
+                          sort: key,
+                          descending:
+                            active && !search.descending ? true : undefined,
+                        })
+                      }
+                    >
+                      {column.label}
+                      {active && (
+                        <span aria-hidden>
+                          {search.descending ? " ↓" : " ↑"}
+                        </span>
+                      )}
+                    </button>
+                  ) : (
+                    column.label
+                  )}
+                </th>
+              );
+            })}
+          </tr>
+        </thead>
+        <tbody>
+          {shown.map((entry, position) => (
+            <WorkRow
+              key={entry.key}
+              entry={entry}
+              rank={ranks.get(entry.key)}
+              selected={selection.selected?.key === entry.key}
+              position={position}
+              onSelect={() => selection.pick(entry, true)}
+            />
+          ))}
+        </tbody>
+      </table>
       {shown.length === 0 && (
         <LedgerEmpty
           isPending={ledger.isPending || decisions.isPending}
-          filtered={Boolean(search.query || search.state || search.resource)}
+          filtered={Boolean(
+            search.query ||
+            search.state ||
+            search.resource ||
+            search.entity ||
+            search.knownGain,
+          )}
           hasNextPage={ledger.hasNextPage || decisions.hasNextPage}
           clear={() =>
             selection.updateFilters({
               query: undefined,
               state: undefined,
               resource: undefined,
+              entity: undefined,
+              knownGain: undefined,
             })
           }
         />
       )}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline-soft px-3 py-2 text-xs text-muted-foreground">
-        <span>
+      <div className="flex flex-wrap items-center gap-2 border-t border-hairline-soft px-3 py-2 text-xs text-muted-foreground">
+        <span className="mr-auto">
           {countLabel(shown.length, "row", { formatted: true })} shown
         </span>
-        {decisions.hasNextPage &&
-          (filteringDecisions || search.query ? (
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={decisions.isFetching}
-              onClick={() => void decisions.fetchNextPage()}
-            >
-              {decisions.isFetchingNextPage
-                ? "Reading decisions…"
-                : "Load more decisions"}
-            </Button>
-          ) : (
-            <Link
-              to="/work"
-              search={{ tab: "decide" }}
-              className="text-link hover:underline"
-            >
-              All decisions
-            </Link>
-          ))}
-        {ledger.hasNextPage && !filteringDecisions && (
+        {decisions.hasNextPage && (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={decisions.isFetching}
+            onClick={() => void decisions.fetchNextPage()}
+          >
+            {decisions.isFetchingNextPage
+              ? "Reading decisions…"
+              : "Load more decisions"}
+          </Button>
+        )}
+        {ledger.hasNextPage && search.state !== "decision" && (
           <Button
             size="sm"
             variant="outline"
@@ -852,6 +953,8 @@ export function WorkLedger({
   search: WorkLedgerSearch;
   onSearch: SearchChange;
 }) {
+  const client = useQueryClient();
+  const compact = useMediaQuery("(max-width: 1023px)");
   const reads = useLedgerReads(search);
   const { ledger, scoped, background, overview, schedule, decisions } = reads;
   const live = background.data?.items ?? [];
@@ -872,10 +975,25 @@ export function WorkLedger({
     questions,
     ranked: !search.query,
   });
-  const groups = groupWork(
-    entries.filter((entry) => matchesWork(entry, search)),
+  const ranked = groupWork(
+    entries.filter(
+      (entry) => entry.kind !== "schedule" && entry.kind !== "goal",
+    ),
+  ).flatMap(({ items }) => items);
+  const ranks = new Map(ranked.map((entry, index) => [entry.key, index + 1]));
+  const sorted = sortWork(
+    ranked.filter((entry) => matchesWork(entry, search)),
+    ranks,
+    search,
   );
-  const shown = groups.flatMap(({ items }) => items);
+  const grouped = new Map<string, WorkEntry[]>();
+  for (const entry of sorted) {
+    const key = entry.record?.id ?? entry.key;
+    const group = grouped.get(key) ?? [];
+    group.push(entry);
+    grouped.set(key, group);
+  }
+  const shown = search.group ? [...grouped.values()].flat() : sorted;
   const selection = useLedgerSelection({
     entries,
     shown,
@@ -892,69 +1010,125 @@ export function WorkLedger({
           scoped.data?.partial.includes(WORK_PRIORITY_TIMEOUT_WARNING) ===
             true)),
   });
+  const sources = entries.filter(
+    (entry) => entry.kind === "goal" || entry.kind === "schedule",
+  );
   const { selected, detailOpen, close, headingRef, priorityUnavailable } =
     selection;
   const record = search.record ? parseShortcode(search.record) : null;
 
+  const details = selected ? (
+    <WorkCasebook
+      key={selected.key}
+      entry={selected}
+      rank={ranks.get(selected.key)}
+      live={live}
+      questions={questions}
+      recent={overview.data?.data?.recentEvents ?? []}
+      sourceObservation={overview.data ?? undefined}
+      priorityUnavailable={priorityUnavailable}
+      recordReason={
+        selected.kind === "record" && selected.record?.id === search.record
+          ? scoped.data?.items.find((row) => row.key === selected.row.key)
+              ?.reason
+          : undefined
+      }
+      headingRef={headingRef}
+      onClose={compact ? undefined : close}
+      onRetain={selection.retain}
+      onPriorityChange={(outcome) => {
+        void reconcileLoadedWorkLedger(client, new Set([outcome.id]));
+        if (search.record === outcome.id) void scoped.refetch();
+      }}
+    />
+  ) : record ? (
+    <UnrankedRecordCase
+      record={record}
+      scoped={scoped}
+      headingRef={headingRef}
+      onClose={close}
+    />
+  ) : (
+    <p className="px-4 py-3 text-sm text-muted-foreground">
+      Select an outcome to inspect its evidence and next step.
+    </p>
+  );
+
   return (
-    <section className="min-w-0" aria-label="Work ledger">
+    <section
+      ref={selection.scopeRef}
+      className="min-w-0"
+      aria-label="Work queue"
+    >
+      <div className="mb-3">
+        <WorkSourceStrip
+          entries={ranked}
+          sources={sources}
+          resource={search.resource}
+          coverage={Boolean(overview.data?.data && !overview.data.meta.stale)}
+          onFilter={(resource) => selection.updateFilters({ resource })}
+          onSelect={(entry) => selection.pick(entry, true)}
+        />
+      </div>
       <LedgerToolbar
         search={search}
         reads={reads}
-        resources={entries.map((entry) => entry.resource)}
+        entities={[
+          ...new Set([
+            ...ranked.flatMap((entry) =>
+              entry.record ? [entry.record.entity] : [],
+            ),
+            ...(search.entity ? [search.entity] : []),
+          ]),
+        ].sort((a, b) =>
+          entityRoster[a].plural.localeCompare(entityRoster[b].plural),
+        )}
         onFilter={selection.updateFilters}
-        detailOpen={detailOpen}
       />
-      <div className="grid min-w-0 items-start overflow-clip rounded-sheet border border-border bg-sheet lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
-        <LedgerRows
-          reads={reads}
-          search={search}
-          groups={groups}
-          shown={shown}
-          selection={selection}
+      {search.possible ? (
+        <LikelyDuplicatesList
+          confidence="possible"
+          domain={search.domain}
+          showHeader={false}
         />
-        <aside
-          aria-label="Casebook"
+      ) : (
+        <div
           className={cn(
-            "min-w-0 self-stretch border-hairline-soft bg-sheet lg:border-l",
-            !detailOpen && "max-lg:hidden",
+            "grid min-w-0 items-start overflow-clip rounded-sheet border border-border bg-sheet",
+            detailOpen &&
+              !compact &&
+              "lg:grid-cols-[minmax(0,1.65fr)_minmax(19rem,1fr)]",
           )}
         >
-          {selected ? (
-            <WorkCasebook
-              key={selected.key}
-              entry={selected}
-              live={live}
-              questions={questions}
-              recent={overview.data?.data?.recentEvents ?? []}
-              sourceObservation={overview.data ?? undefined}
-              priorityUnavailable={priorityUnavailable}
-              recordReason={
-                selected.kind === "record" &&
-                selected.record?.id === search.record
-                  ? scoped.data?.items.find(
-                      (row) => row.key === selected.row.key,
-                    )?.reason
-                  : undefined
-              }
-              headingRef={headingRef}
-              onClose={detailOpen ? close : undefined}
-              onRetain={selection.retain}
-            />
-          ) : record ? (
-            <UnrankedRecordCase
-              record={record}
-              scoped={scoped}
-              headingRef={headingRef}
-              onClose={close}
-            />
-          ) : (
-            <p className="px-4 py-3 text-sm text-muted-foreground">
-              Select an outcome to inspect its evidence and next step.
-            </p>
-          )}
-        </aside>
-      </div>
+          <LedgerRows
+            reads={reads}
+            search={search}
+            ranks={ranks}
+            shown={shown}
+            selection={selection}
+          />
+          {detailOpen &&
+            (compact ? (
+              <Overlay
+                open
+                title="Work details"
+                onOpenChange={(open) => {
+                  if (!open) close();
+                }}
+                size="lg"
+              >
+                {details}
+              </Overlay>
+            ) : (
+              <aside
+                aria-label="Casebook"
+                className="min-w-0 self-stretch border-l border-hairline-soft bg-sheet"
+              >
+                {details}
+              </aside>
+            ))}
+        </div>
+      )}
     </section>
   );
 }

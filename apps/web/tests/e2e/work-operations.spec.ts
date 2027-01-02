@@ -8,7 +8,7 @@ import { expect, test } from "./support/e2e-test";
 
 const createdIdentity = z.object({ item: z.object({ id: z.string() }) });
 
-test("open the Work ledger and follow a record's Work link", async ({
+test("open the Work queue and follow a record's Work link", async ({
   page,
 }) => {
   const product = await entityApi(page.request).create(
@@ -79,8 +79,8 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
   await page.setViewportSize({ width: 1440, height: 1100 });
   await gotoAuthenticatedPage(page, "/work?tab=decide");
   await expect(
-    page.getByRole("heading", { name: "Needs you", level: 2 }),
-  ).toBeVisible();
+    page.getByRole("combobox", { name: "State" }),
+  ).toContainText("Decisions");
   await expect(page.getByTestId("work-health")).toHaveCount(0);
   await expect(page.getByRole("tab")).toHaveCount(0);
   await gotoAuthenticatedPage(page, "/system/background");

@@ -14,12 +14,17 @@ export const workLedgerRow = workQueueOutSchema.shape.items.element.safeExtend({
   priority: workPriority.nullable(),
   rankReason: z.string().min(1),
   resource: z.string().min(1),
+  waitingDays: z.int().optional(),
+  rank: z.object({ tier: z.int().min(0).max(2), score: z.number() }).optional(),
   scoreAfter: z.int().min(0).max(100).nullable(),
 });
 
 export const workLedgerOutput = z.object({
   items: z.array(workLedgerRow),
   nextCursor: z.string().nullable(),
+  boundary: z
+    .object({ tier: z.int().min(0).max(2), score: z.number(), key: z.string() })
+    .optional(),
   observedAt: z.iso.datetime(),
   partial: z.array(z.string()),
 });

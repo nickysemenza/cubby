@@ -30,10 +30,7 @@ import { readAcceptedProductListingEvidence } from "~/domains/product/server/rep
 import { publicProductListingUrl } from "~/domains/product/server/repo/public-product-listing-source";
 import { eligiblePublicResearchProducts } from "~/domains/product/server/repo/unattended-product-research";
 import type { CaptureMember } from "~/domains/retailer-capture/server/repo/grants";
-import {
-  canShowResearchScore,
-  researchHistoryRecords,
-} from "~/domains/work/server/repo/quality-work";
+import { researchHistoryRecords } from "~/domains/work/server/repo/quality-work";
 import { mapConcurrently } from "~/lib/concurrency-limiter";
 import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -341,10 +338,8 @@ async function visibleScores(
   records: readonly { entity: WorkResearchRow["entity"]; id: string }[],
 ) {
   const score = new Map<string, number | null>();
-  const groups = scoredEntities.filter(
-    (entity) =>
-      canShowResearchScore(entity) &&
-      records.some((item) => item.entity === entity),
+  const groups = scoredEntities.filter((entity) =>
+    records.some((item) => item.entity === entity),
   );
   await mapConcurrently(groups, 2, async (entity) => {
     const ids = await resolveLiveShortcodes(

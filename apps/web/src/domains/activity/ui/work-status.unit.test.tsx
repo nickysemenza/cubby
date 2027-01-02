@@ -175,7 +175,6 @@ function renderWork({
       domain={domain}
       tab={questions ? "decide" : "engineering"}
       setTab={() => {}}
-      onStarted={() => {}}
     />,
     { wrapper: harness.wrapper },
   );
@@ -289,7 +288,7 @@ describe("Work inbox", () => {
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     fireEvent.click(within(recent).getByText("1 more with this order number"));
-    expect(within(recent).getAllByText("Ask Pi")).toHaveLength(2);
+    expect(within(recent).queryByText("Ask Pi")).toBeNull();
     expect(queue.getByText("Optional questions")).toBeVisible();
     expect(offsets).toEqual([0, 50]);
     fireEvent.click(queue.getByText("Question 51?"));

@@ -2,7 +2,10 @@ import type { BackgroundGoalEntry } from "@cubby/schemas/background-overview";
 import type { BackgroundWork } from "@cubby/schemas/background-work";
 import { dataCheck, dataCheckLabel } from "@cubby/schemas/data-quality";
 import type { Entity } from "@cubby/schemas/entity";
-import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
+import type {
+  NeedsYouDomain,
+  NeedsYouQuestionWire,
+} from "@cubby/schemas/needs-you";
 import type {
   ScheduledJob,
   ScheduledJobs,
@@ -28,9 +31,17 @@ type WorkState = (typeof workStates)[number]["value"];
 
 export type WorkLedgerSearch = {
   record?: string;
+  item?: string;
   query?: string;
   state?: WorkState;
   resource?: string;
+  entity?: Entity;
+  domain?: NeedsYouDomain;
+  sort?: WorkSort;
+  descending?: boolean;
+  knownGain?: boolean;
+  group?: boolean;
+  possible?: boolean;
 };
 
 export type WorkReference = {
@@ -112,6 +123,10 @@ function goalResource(id: BackgroundGoalEntry["id"]) {
       return "Shop";
     case "parcels":
       return "Delivery";
+    case "itemize_purchases":
+      return "Chrome";
+    case "match_payments":
+      return "Bank";
     case "research_products":
       return "Research";
     default:
@@ -136,13 +151,22 @@ function goalEntry(goal: BackgroundGoalEntry): WorkEntry {
 }
 
 function liveEntry(item: LiveWork): WorkEntry {
+  const producer = item.producer ?? "";
   return {
     kind: "live",
     item,
     key: `live:${item.id}`,
     title: item.label,
     step: item.reason,
-    resource: item.actor === "agent" ? "Agent" : "Background",
+    resource: producer.startsWith("mail_")
+      ? "Mail"
+      : producer === "shop_sync" || producer === "provider:shop"
+        ? "Shop"
+        : ["browser_repair", "provider:chrome"].includes(producer)
+          ? "Chrome"
+          : item.actor === "agent" || producer === "provider:ai"
+            ? "Agent"
+            : "Background",
     state: item.state,
     stateLabel: item.state === "active" ? "Claimed" : undefined,
     explanation: item.reason,
@@ -285,11 +309,69 @@ export function groupWork(entries: readonly WorkEntry[]) {
 export function matchesWork(entry: WorkEntry, search: WorkLedgerSearch) {
   if (search.state && entry.state !== search.state) return false;
   if (search.resource && entry.resource !== search.resource) return false;
+  if (search.entity && entry.record?.entity !== search.entity) return false;
+  if (search.knownGain && workGain(entry) === null) return false;
   if (!search.query || entry.kind === "record") return true;
   const query = search.query.toLowerCase();
   return [entry.title, entry.step, entry.resource, entry.record?.id].some(
     (value) => value?.toLowerCase().includes(query),
   );
+}
+
+export type WorkSort =
+  | "rank"
+  | "work"
+  | "source"
+  | "score"
+  | "gain"
+  | "waiting"
+  | "amount"
+  | "next";
+
+export function workGain(entry: WorkEntry) {
+  if (entry.kind !== "record") return null;
+  const score = entry.row.dataQuality?.score;
+  const after = entry.row.scoreAfter;
+  return score == null || after == null ? null : after - score;
+}
+
+export function sortWork(
+  entries: readonly WorkEntry[],
+  ranks: ReadonlyMap<string, number>,
+  search: WorkLedgerSearch,
+) {
+  const value = (entry: WorkEntry) => {
+    const row = entry.kind === "record" ? entry.row : undefined;
+    switch (search.sort ?? "rank") {
+      case "rank":
+        return ranks.get(entry.key);
+      case "work":
+        return entry.record?.name ?? entry.title;
+      case "source":
+        return entry.resource;
+      case "score":
+        return row?.dataQuality?.score;
+      case "gain":
+        return workGain(entry);
+      case "waiting":
+        return row?.waitingDays;
+      case "amount":
+        return row?.amount;
+      case "next":
+        return entry.stateLabel ?? entry.state;
+    }
+  };
+  return entries.toSorted((left, right) => {
+    const a = value(left);
+    const b = value(right);
+    if (a == null) return b == null ? 0 : 1;
+    if (b == null) return -1;
+    const order =
+      typeof a === "number" && typeof b === "number"
+        ? a - b
+        : String(a).localeCompare(String(b));
+    return search.descending ? -order : order;
+  });
 }
 
 export function qualitySummary(row: WorkLedgerRow) {

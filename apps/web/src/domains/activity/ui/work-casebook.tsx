@@ -7,32 +7,40 @@ import {
   dataCheckLabel,
   dataExceptionReasonLabel,
 } from "@cubby/schemas/data-quality";
+import { runShortcode } from "@cubby/schemas/identifiers";
 import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
 import type { WorkLedgerRow } from "@cubby/schemas/work-ledger";
+import type {
+  WorkOutcome,
+  WorkPriorityOutput,
+} from "@cubby/schemas/work-priority";
 import { supportsWorkPriority } from "@cubby/schemas/work-priority";
 import { workQueueRecordInput } from "@cubby/schemas/work-queue";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState, type ReactNode, type RefObject } from "react";
 
 import { ReconcileWorkRecord } from "~/domains/browser-companion/ui/chrome-actions";
 import { useChromeBridgeStatus } from "~/domains/browser-companion/ui/chrome-bridge";
+import { RunCommands } from "~/domains/run/ui/run-commands";
+import {
+  ResearchActions,
+  useResearchActions,
+} from "~/domains/work-queue/ui/research-table";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { isLikelyDuplicatesCluster } from "~/entity/machinery/likely-duplicates-model";
-import {
-  ComparedRefs,
-  comparedRefs,
-  NeedsYouDetail,
-} from "~/entity/machinery/needs-you-parts";
+import { comparedRefs } from "~/entity/machinery/needs-you-parts";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
+import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
+import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { StateBadge } from "~/ui/domain/state-badge";
-import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { Button } from "~/ui/primitives/button";
-import { QueryError } from "~/ui/primitives/error-display";
+import { ActionFailureNotice, QueryError } from "~/ui/primitives/error-display";
 
 import { WorkAttempts } from "./work-attempts";
-import { WorkMailControls, WorkPriorityControls } from "./work-ledger-controls";
+import { WorkInlineDecision } from "./work-decision-sheet";
+import { WorkPriorityControls } from "./work-ledger-controls";
 import {
   at,
   qualitySummary,
@@ -290,8 +298,6 @@ function GoalCase({
   goal: Extract<WorkEntry, { kind: "goal" }>["goal"];
   recent: readonly BackgroundRecentEvent[];
 }) {
-  const goalId = goal.id;
-  const mail = goalId === "find_old_order_email" || goalId === "read_new_mail";
   return (
     <>
       <CaseSection title="Scope & dependencies">
@@ -332,11 +338,6 @@ function GoalCase({
           </ul>
         )}
       </CaseSection>
-      {mail && (
-        <CaseSection title="Source controls">
-          <WorkMailControls goalId={goalId} />
-        </CaseSection>
-      )}
       {recent.length > 0 && (
         <CaseSection title="Recent receipts">
           <ol className="grid gap-2 border-l border-hairline-soft pl-3 text-sm">
@@ -380,10 +381,12 @@ function GoalCase({
 
 function CaseHeading({
   entry,
+  rank,
   headingRef,
   onClose,
 }: {
   entry: WorkEntry;
+  rank?: number;
   headingRef: RefObject<HTMLHeadingElement | null>;
   onClose?: () => void;
 }) {
@@ -393,16 +396,21 @@ function CaseHeading({
   return (
     <header className="grid gap-2 px-4 py-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        {rank !== undefined && (
+          <span className="font-mono text-xs text-muted-foreground">
+            #{rank}
+          </span>
+        )}
         <span className="text-xs text-muted-foreground">{entry.resource}</span>
         <WorkEntryStatus entry={entry} />
         {onClose && (
           <Button
             size="xs"
             variant="ghost"
-            className="ml-auto lg:hidden"
+            className="ml-auto max-lg:min-h-11"
             onClick={onClose}
           >
-            Back to ledger
+            Close details
           </Button>
         )}
       </div>
@@ -459,8 +467,73 @@ function CaseCurrentStep({ entry }: { entry: WorkEntry }) {
   );
 }
 
+function WorkProductActions({ id }: { id: string }) {
+  const read = useQuery(
+    workQueue.research.queryOptions({ entity: "product", query: id }),
+  );
+  const { settlement, requestAction } = useResearchActions();
+  const row = read.data?.items.find((item) => item.id === id);
+  if (read.isError) return <QueryError query={read} title="Research actions" />;
+  return row ? (
+    <ResearchActions
+      row={row}
+      actionState={settlement}
+      onAction={(item, request) => void requestAction(item, request)}
+    />
+  ) : null;
+}
+
+function WorkRunControls({ runId }: { runId: string }) {
+  const read = useQuery(
+    runOperations.work.queryOptions({ runId: runShortcode.parse(runId) }),
+  );
+  if (read.isError) return <QueryError query={read} title="Run controls" />;
+  const commands = read.data?.availableCommands?.filter(({ id }) =>
+    [
+      "cancel",
+      "abort_agent",
+      "retry",
+      "retry_failed_slice",
+      "retry_dispatch",
+    ].includes(id),
+  );
+  return commands?.length ? (
+    <RunCommands runId={runId} commands={commands} />
+  ) : null;
+}
+
+function LiveWorkControls({ item }: { item: LiveWork }) {
+  const start = useMutation(machinery.runNow.mutationOptions());
+  return (
+    <CaseSection title="Actions">
+      {item.canRunNow && (
+        <Button
+          size="sm"
+          className="w-fit"
+          disabled={start.isPending || start.data?.started}
+          onClick={() => start.mutate({ itemId: item.id })}
+        >
+          {start.isSuccess
+            ? "Requested"
+            : start.isPending
+              ? "Requesting…"
+              : "Run now"}
+        </Button>
+      )}
+      {start.data?.started === false && (
+        <output>Work is no longer ready to run.</output>
+      )}
+      {start.isError && (
+        <ActionFailureNotice error={start.error} title="Couldn’t start work" />
+      )}
+      {item.run && <WorkRunControls runId={item.run.id} />}
+    </CaseSection>
+  );
+}
+
 export function WorkCasebook({
   entry,
+  rank,
   live,
   questions = [],
   recent,
@@ -470,8 +543,10 @@ export function WorkCasebook({
   headingRef,
   onClose,
   onRetain,
+  onPriorityChange,
 }: {
   entry: WorkEntry;
+  rank?: number;
   live: readonly LiveWork[];
   questions?: readonly NeedsYouQuestionWire[];
   recent: readonly BackgroundRecentEvent[];
@@ -481,6 +556,7 @@ export function WorkCasebook({
   headingRef: RefObject<HTMLHeadingElement | null>;
   onClose?: () => void;
   onRetain: () => void;
+  onPriorityChange?: (outcome: WorkOutcome, result: WorkPriorityOutput) => void;
 }) {
   const record = entry.record;
   const related = record
@@ -521,10 +597,23 @@ export function WorkCasebook({
       aria-labelledby="work-casebook-heading"
       className="lg:sticky lg:top-0 lg:max-h-[calc(100dvh-var(--app-sidebar-header-height))] lg:overflow-y-auto"
     >
-      <CaseHeading entry={entry} headingRef={headingRef} onClose={onClose} />
+      <CaseHeading
+        entry={entry}
+        rank={rank}
+        headingRef={headingRef}
+        onClose={onClose}
+      />
       <CaseCurrentStep entry={entry} />
+      {entry.kind === "live" && (entry.item.canRunNow || entry.item.run) && (
+        <LiveWorkControls item={entry.item} />
+      )}
       {entry.kind === "record" && (
         <CaseSection title="Open step">
+          {entry.row.entity === "product" &&
+            entry.row.id &&
+            entry.row.family === "research" && (
+              <WorkProductActions id={entry.row.id} />
+            )}
           <WorkRecordNext
             row={entry.row}
             reason={recordReason ?? entry.row.reason}
@@ -534,22 +623,7 @@ export function WorkCasebook({
         </CaseSection>
       )}
       {entry.kind === "decision" && (
-        <CaseSection title="Decision">
-          <NeedsYouDetail item={entry.question} />
-          <ComparedRefs refs={comparedRefs(entry.question)} />
-          <Link
-            to="/work"
-            search={
-              isLikelyDuplicatesCluster(entry.question.clusterKey)
-                ? { cluster: entry.question.clusterKey }
-                : { question: entry.question.id }
-            }
-            className="inline-flex w-fit items-center gap-1 text-sm font-medium text-link hover:underline"
-          >
-            Review decision{" "}
-            <ChevronRightIcon aria-hidden className="size-3.5" />
-          </Link>
-        </CaseSection>
+        <WorkInlineDecision item={entry.question} />
       )}
       {entry.kind === "record" &&
         (hasPriorityControl || canReconcile || isChrome) && (
@@ -558,14 +632,15 @@ export function WorkCasebook({
               <WorkPriorityControls
                 row={entry.row}
                 onRetain={onRetain}
+                onPriorityChange={onPriorityChange}
                 allowNew={canStartPriority}
               />
             )}
             {canReconcile && <RecordReconciliation record={record} />}
             {isChrome && (
               <Link
-                to="/work"
-                search={{ tab: "laptop" }}
+                to="/system/background"
+                search={{ view: "retailers" }}
                 className="w-fit text-sm text-link hover:underline"
               >
                 Chrome controls

@@ -27,7 +27,6 @@ import { productResearchAcquisition } from "~/domains/product/server/repo/resear
 import { PRODUCT_RESEARCH_CHECKS } from "~/domains/product/server/repo/unattended-product-research";
 import { hasHistoricalRepairTurn } from "~/domains/retailer-capture/server/repo/repair-retry";
 import { catalogEvidence } from "~/domains/work/server/repo/catalog-visibility";
-import { canShowResearchScore } from "~/domains/work/server/repo/quality-work";
 import {
   readWorkPriorities,
   workLedgerPrioritiesSql,
@@ -171,6 +170,8 @@ function presentCandidate(
     priority,
     rankReason,
     resource: resourceFor(item),
+    waitingDays: createdDay === null ? undefined : waitingDays,
+    rank: { tier: candidate.tier, score: candidate.score },
     scoreAfter: null,
     gaps,
     reason:
@@ -187,9 +188,7 @@ async function attachVisibleQuality(
     items.filter((row) => row.id !== null),
     (row) => row.entity ?? "",
   );
-  const entities = scoredEntities.filter(
-    (entity) => canShowResearchScore(entity) && pages[entity]?.length,
-  );
+  const entities = scoredEntities.filter((entity) => pages[entity]?.length);
   await mapConcurrently(entities, 2, async (entity) => {
     const page = pages[entity] ?? [];
     const warning = `Visible ${entity} quality did not load in time.`;
@@ -334,16 +333,20 @@ export async function readWorkLedgerWith(
   );
   await attachVisibleQuality(db, items, partial);
   const last = page.at(-1);
+  const boundary =
+    last && unique.length > pageSize
+      ? { tier: last.tier, score: last.score, key: last.key }
+      : undefined;
   return {
     items,
-    nextCursor:
-      last && unique.length > pageSize
-        ? ledgerCursor.encode({
-            scope,
-            rankedAt: rankedAt.toISOString(),
-            after: { tier: last.tier, score: last.score, key: last.key },
-          })
-        : null,
+    boundary,
+    nextCursor: boundary
+      ? ledgerCursor.encode({
+          scope,
+          rankedAt: rankedAt.toISOString(),
+          after: boundary,
+        })
+      : null,
     observedAt: now.toISOString(),
     partial: [...new Set(partial)],
   };

@@ -764,12 +764,7 @@ describe("Work integration", () => {
     });
 
     const { unmount } = render(
-      <WorkPage
-        fromRetiredJobs={false}
-        tab="decide"
-        setTab={() => {}}
-        onStarted={() => {}}
-      />,
+      <WorkPage fromRetiredJobs={false} tab="decide" setTab={() => {}} />,
       { wrapper: harness.wrapper },
     );
 
@@ -855,12 +850,7 @@ describe("Work integration", () => {
     });
 
     render(
-      <WorkPage
-        fromRetiredJobs={false}
-        tab="decide"
-        setTab={() => {}}
-        onStarted={() => {}}
-      />,
+      <WorkPage fromRetiredJobs={false} tab="decide" setTab={() => {}} />,
       { wrapper: harness.wrapper },
     );
 

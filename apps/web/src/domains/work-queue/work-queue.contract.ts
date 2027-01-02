@@ -54,7 +54,9 @@ export const workQueueContract = defineContract(
     }),
     researchAction: mutation({
       native: { method: "researchAction" },
-      note: "Direct member action on a visible Research attempt",
+      exposure: "capability",
+      description:
+        "Run an offered Chrome research action for a visible attempt. Use the attempt's Run and, when required, its connected device.",
       input: productResearchActionInput,
       output: productResearchActionOut,
       invalidates: ["runOnly"],
@@ -111,7 +113,7 @@ export const workQueueContract = defineContract(
         "Move up a visible Work outcome for the current member, undo a move up, or dismiss a boost. A boost lasts through verification or dismissal. Requires the current revision and leaves checks and source authority intact.",
       input: workPriorityInput,
       output: workPriorityOutput,
-      invalidates: ["connections"],
+      invalidates: [],
     }),
     retry: mutation({
       exposure: "capability",
