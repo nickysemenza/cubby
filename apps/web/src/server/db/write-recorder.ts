@@ -56,6 +56,8 @@ import {
   writeRecorderTableRoster,
 } from "~/server/db/write-recorder-tables";
 
+const FOOD_EDIT_UNDO_SECTION = "food-edit-undo";
+
 export type UndoTouchedSummary = {
   readonly touchedIdsByTable: ReadonlyMap<string, readonly string[]>;
   readonly entityLiveChanges: readonly {
@@ -969,6 +971,12 @@ async function prepareReceiptUndoPlan(
     ok: false,
     conflicts: [receiptConflict(reason, detail)],
   });
+  if (receipt.section === FOOD_EDIT_UNDO_SECTION) {
+    return fail(
+      "receipt_tampered",
+      "receipt is a food-edit receipt, not a merge receipt",
+    );
+  }
   if (Number(receipt.recorderVersion) !== WRITE_RECORDER_VERSION) {
     return fail(
       "unsupported_version",
@@ -1143,6 +1151,7 @@ async function checkReceiptUndoState(
     SELECT DISTINCT r.id::text AS id, r."entityKind", r."survivorId"::text AS "survivorId", r.seq
     FROM "WriteReceipt" r
     WHERE r.id <> ${receipt.id}::uuid AND r."sealedAt" IS NOT NULL AND r."undoneAt" IS NULL
+      AND (r.section IS NULL OR r.section <> ${FOOD_EDIT_UNDO_SECTION})
       AND r.seq > ${Number(receipt.seq)}
       AND (
         (${receipt.entityKind}::text IS NOT NULL AND ${receipt.survivorId}::uuid IS NOT NULL
@@ -1471,6 +1480,7 @@ export async function inspectLatestUndoableMerge(
   const res = await executable(db).execute<{ id: string }>(sql`
     SELECT id::text AS id FROM "WriteReceipt"
     WHERE "entityKind" = ${entityKind} AND "survivorId" = ${survivorId}::uuid AND "sealedAt" IS NOT NULL
+      AND (section IS NULL OR section <> ${FOOD_EDIT_UNDO_SECTION})
     ORDER BY (CASE WHEN "undoneAt" IS NULL THEN 0 ELSE 1 END) ASC, seq DESC
     LIMIT 1
   `);

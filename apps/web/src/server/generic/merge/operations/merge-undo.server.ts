@@ -208,6 +208,14 @@ export async function runUndoMerge(
       changedRecords: [],
     };
   }
+  if (header.section === "food-edit-undo") {
+    return {
+      status: "refused",
+      ...base,
+      reason: "This receipt is a food-edit receipt, not a merge receipt.",
+      changedRecords: [],
+    };
+  }
   if (header.entityKind !== entity || header.survivorId !== survivorId) {
     return {
       status: "refused",

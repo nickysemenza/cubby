@@ -1,0 +1,275 @@
+import type { DiaryHistorySubject } from "@cubby/schemas/diary";
+import type {
+  FoodEditUndoConflict,
+  FoodEditUndoRecalculation,
+  UndoFoodEditOut,
+} from "@cubby/schemas/food-edit-undo";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { exactRippleTags } from "~/integrations/tanstack-query/cache-tags";
+import { foodEditUndo } from "~/integrations/tanstack-query/generated/domains/foodEditUndo.gen";
+import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
+import { WarningIcon } from "~/ui/icons/warning.gen";
+import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
+
+type RefusalState = {
+  readonly reason: string;
+  readonly conflicts: readonly FoodEditUndoConflict[];
+};
+
+function FoodEditUndoConflicts({
+  refusal,
+}: {
+  readonly refusal: RefusalState;
+}) {
+  return (
+    <output
+      data-testid="food-edit-undo-refusal"
+      className="flex min-w-0 flex-col gap-1 rounded-md border border-warning bg-warning-surface p-2.5 text-xs text-warning-ink"
+    >
+      <div className="flex min-w-0 items-start gap-1.5">
+        <WarningIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+        <span className="min-w-0 leading-snug font-medium break-words">
+          {refusal.reason}
+        </span>
+      </div>
+      {refusal.conflicts.length > 0 && (
+        <ul className="flex min-w-0 flex-col gap-1 pl-5">
+          {refusal.conflicts.map((conflict, index) => {
+            const parsed = conflict.id ? parseShortcode(conflict.id) : null;
+            const linkRef =
+              conflict.entity &&
+              conflict.id &&
+              parsed &&
+              parsed.type === conflict.entity
+                ? { entity: conflict.entity, id: conflict.id }
+                : null;
+            return (
+              <li
+                key={`${conflict.kind}:${conflict.blockingReceiptId ?? conflict.id ?? index}`}
+                className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5"
+              >
+                {linkRef ? (
+                  <EntityRefLink
+                    entity={linkRef.entity}
+                    id={linkRef.id}
+                    name={conflict.label ?? undefined}
+                  />
+                ) : null}
+                <span className="text-muted-foreground">{conflict.detail}</span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </output>
+  );
+}
+
+function PendingRecalculationNotice({
+  recalculation,
+  isPending,
+  onRetry,
+}: {
+  readonly recalculation: FoodEditUndoRecalculation;
+  readonly isPending: boolean;
+  readonly onRetry: () => void;
+}) {
+  return (
+    <output
+      data-testid="food-edit-undo-pending"
+      className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-warning bg-warning-surface p-2.5 text-xs text-warning-ink"
+    >
+      <div className="min-w-0 space-y-0.5">
+        <p className="font-medium">
+          {recalculation.message ?? "Edit undone · Nutrition update pending"}
+        </p>
+        {recalculation.error ? (
+          <p className="text-muted-foreground">{recalculation.error}</p>
+        ) : null}
+      </div>
+      <Button
+        type="button"
+        variant="outline"
+        size="xs"
+        disabled={isPending}
+        onClick={onRetry}
+      >
+        {isPending ? "Retrying…" : "Retry nutrition update"}
+      </Button>
+    </output>
+  );
+}
+
+export function FoodEditUndoBanner({
+  subject,
+}: {
+  readonly subject: DiaryHistorySubject;
+}) {
+  const queryClient = useQueryClient();
+  const [sessionOutcome, setSessionOutcome] = useState<UndoFoodEditOut | null>(
+    null,
+  );
+  const [recalcOverride, setRecalcOverride] =
+    useState<FoodEditUndoRecalculation | null>(null);
+
+  const latest = useQuery(
+    foodEditUndo.latestFoodEdit.queryOptions({ subject }),
+  );
+
+  const refreshFoodData = async () => {
+    await invalidateOperationTags(
+      queryClient,
+      exactRippleTags([
+        ["foodEditUndo"],
+        ["product"],
+        ["ingredient"],
+        ["recipe"],
+        ["meal"],
+        ["diary"],
+      ]),
+    );
+  };
+
+  const undoMutation = useMutation({
+    ...foodEditUndo.undoFoodEdit.mutationOptions(),
+    onSuccess: async (result) => {
+      setSessionOutcome(result);
+      setRecalcOverride(
+        result.status === "undone" ? result.recalculation : null,
+      );
+      await refreshFoodData();
+    },
+  });
+
+  const retryMutation = useMutation({
+    ...foodEditUndo.retryFoodEditRecalculation.mutationOptions(),
+    onSuccess: async (result) => {
+      setRecalcOverride(result.recalculation);
+      await refreshFoodData();
+    },
+  });
+
+  if (latest.isError) {
+    return (
+      <InlineLoadFailure
+        error={latest.error}
+        onRetry={() => void latest.refetch()}
+      />
+    );
+  }
+
+  const data = latest.data;
+  const activeRecalc =
+    recalcOverride ??
+    (sessionOutcome?.status === "undone"
+      ? sessionOutcome.recalculation
+      : data && (data.status === "undoable" || data.status === "already_undone")
+        ? data.recalculation
+        : null);
+
+  if (sessionOutcome?.status === "refused") {
+    return (
+      <FoodEditUndoConflicts
+        refusal={{
+          reason: sessionOutcome.reason,
+          conflicts: sessionOutcome.conflicts,
+        }}
+      />
+    );
+  }
+
+  if (sessionOutcome?.status === "undone") {
+    if (activeRecalc?.status === "pending") {
+      return (
+        <PendingRecalculationNotice
+          recalculation={activeRecalc}
+          isPending={retryMutation.isPending}
+          onRetry={() => retryMutation.mutate({ subject })}
+        />
+      );
+    }
+    return (
+      <output
+        data-testid="food-edit-undo-done"
+        className="block rounded-md border border-border bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground"
+      >
+        Edit undone · {sessionOutcome.summary}
+      </output>
+    );
+  }
+
+  if (!data || data.status === "none") return null;
+
+  if (data.status === "already_undone") {
+    if (activeRecalc?.status === "pending") {
+      return (
+        <PendingRecalculationNotice
+          recalculation={activeRecalc}
+          isPending={retryMutation.isPending}
+          onRetry={() => retryMutation.mutate({ subject })}
+        />
+      );
+    }
+    return null;
+  }
+
+  if (data.status === "blocked") {
+    return (
+      <FoodEditUndoConflicts
+        refusal={{ reason: data.reason, conflicts: data.conflicts }}
+      />
+    );
+  }
+
+  return (
+    <Stack gap="xs" className="min-w-0">
+      <div
+        data-testid="food-edit-undo-ready"
+        className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-2.5 py-2"
+      >
+        <div className="min-w-0 space-y-0.5">
+          <p className="text-xs font-medium">Last edit · {data.summary}</p>
+          <Description size="xs">
+            Restores the prior values against current logged portions.
+          </Description>
+        </div>
+        <Row gap="xs">
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            disabled={undoMutation.isPending}
+            onClick={() =>
+              undoMutation.mutate({ subject, receiptId: data.receiptId })
+            }
+          >
+            {undoMutation.isPending ? "Undoing…" : "Undo"}
+          </Button>
+        </Row>
+      </div>
+      {undoMutation.isError ? (
+        <InlineLoadFailure
+          error={undoMutation.error}
+          onRetry={() =>
+            undoMutation.mutate({ subject, receiptId: data.receiptId })
+          }
+        />
+      ) : null}
+      {activeRecalc?.status === "pending" ? (
+        <PendingRecalculationNotice
+          recalculation={activeRecalc}
+          isPending={retryMutation.isPending}
+          onRetry={() => retryMutation.mutate({ subject })}
+        />
+      ) : null}
+    </Stack>
+  );
+}

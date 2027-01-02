@@ -4,6 +4,7 @@ import { TIER1_NUTRIENTS, type NutrientKey } from "@cubby/schemas/usda-food";
 import { useState } from "react";
 
 import { EvidenceNotes } from "~/domains/nutrition/ui/evidence-notes";
+import { FoodEditUndoBanner } from "~/domains/nutrition/ui/food-edit-undo-banner";
 import { FoodHistory } from "~/domains/nutrition/ui/food-history";
 import { FullNutrientBreakdown } from "~/domains/nutrition/ui/full-nutrient-breakdown";
 import {
@@ -511,7 +512,14 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
 export const IngredientFoodHistory: DetailSlotComponent<"ingredient"> = ({
   record: ingredient,
 }) => (
-  <FoodHistory subject={{ kind: "ingredient", ingredientId: ingredient.id }} />
+  <Stack gap="sm">
+    <FoodHistory
+      subject={{ kind: "ingredient", ingredientId: ingredient.id }}
+    />
+    <FoodEditUndoBanner
+      subject={{ kind: "ingredient", ingredientId: ingredient.id }}
+    />
+  </Stack>
 );
 
 /**

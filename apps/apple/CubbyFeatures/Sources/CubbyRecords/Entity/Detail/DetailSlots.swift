@@ -36,6 +36,9 @@ enum DetailSlotRegistry {
                     {
                         FoodHistoryButton(subject: .product(.init(productId: ProductCode(row.id))))
                     }
+                    FoodEditUndoSection(
+                        subject: .product(.init(productId: ProductCode(row.id))),
+                        onChanged: onChanged)
                     ProductNutritionDetailSlot(row: row)
                     RelatedRecipes(row: row).id(row.id)
                 })
@@ -56,6 +59,9 @@ enum DetailSlotRegistry {
             return AnyView(
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                     FoodHistoryButton(subject: .ingredient(.init(ingredientId: row.id)))
+                    FoodEditUndoSection(
+                        subject: .ingredient(.init(ingredientId: row.id)),
+                        onChanged: onChanged)
                     IngredientNutritionProductSlot(row: row)
                     RelatedRecipes(row: row).id(row.id)
                 })

@@ -754,9 +754,10 @@ describe("MCP catalog schemas", () => {
       "ranking.update_experience.experienceId",
       "ranking_read.experiences.experienceId",
       "ranking_read.next_match.focusTargetIds",
-      // A WriteReceipt has no shortcode; entity.undo_merge takes the receipt
-      // UUID returned by entity_read.latest_undoable_merge or the audit entry.
+      // A WriteReceipt has no shortcode; entity.undo_merge and nutrition.undo_food_edit
+      // take the receipt UUID returned by their latest-undoable inspection or audit entry.
       "entity.undo_merge.receiptId",
+      "nutrition.undo_food_edit.receiptId",
       // Research handoff actions take the connected Chrome device UUID returned
       // by workQueue.research for existing native and web callers.
       "activity.research_action.deviceId",

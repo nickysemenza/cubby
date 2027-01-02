@@ -47,12 +47,16 @@ const DECLARED_UUID_OUTPUT_PATHS = new Set([
   // A fold has no shortcode. Preview and finance.undo_duplicate_fold take
   // this receipt handle alongside the surviving Purchase's public shortcode.
   "finance_read.reconcileId",
-  // A WriteReceipt has no shortcode; entity.undo_merge takes `receiptId`
-  // directly (and `blockingReceiptId` names the later live receipt blocking it).
+  // A WriteReceipt has no shortcode; entity.undo_merge and nutrition.undo_food_edit
+  // take `receiptId` directly (and `blockingReceiptId` names the later live receipt blocking it).
   "entity.receiptId",
   "entity.changedRecords[].blockingReceiptId",
   "entity_read.receiptId",
   "entity_read.changedRecords[].blockingReceiptId",
+  "nutrition.receiptId",
+  "nutrition.conflicts[].blockingReceiptId",
+  "nutrition_read.receiptId",
+  "nutrition_read.conflicts[].blockingReceiptId",
   // Image processing jobs are internal queue handles, not Image entity links.
   "image.jobIds[]",
   // A recipe line and its option child rows have no shortcode; nutrition.patch_line

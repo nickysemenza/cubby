@@ -7,6 +7,7 @@ import type {
 import { type FunctionComponent, useMemo } from "react";
 
 import { EvidenceNotes } from "~/domains/nutrition/ui/evidence-notes";
+import { FoodEditUndoBanner } from "~/domains/nutrition/ui/food-edit-undo-banner";
 import { FoodHistory } from "~/domains/nutrition/ui/food-history";
 import { FullNutrientBreakdown } from "~/domains/nutrition/ui/full-nutrient-breakdown";
 import { NutrientDensityStats } from "~/domains/nutrition/ui/nutrient-density-stats";
@@ -111,11 +112,17 @@ export const ProductNutrition: DetailSlotComponent<"product"> = ({
       <Stack gap="sm">
         <Description>{display.title}</Description>
         <FoodHistory subject={{ kind: "product", productId: product.id }} />
+        <FoodEditUndoBanner
+          subject={{ kind: "product", productId: product.id }}
+        />
       </Stack>
     );
   return (
     <Stack gap="md">
       <FoodHistory subject={{ kind: "product", productId: product.id }} />
+      <FoodEditUndoBanner
+        subject={{ kind: "product", productId: product.id }}
+      />
       <ProductNutritionLabel
         nutrients={nutrients}
         mappings={mappings}

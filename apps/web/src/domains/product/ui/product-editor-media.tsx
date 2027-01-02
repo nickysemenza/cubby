@@ -15,6 +15,7 @@ import { useFormState, useWatch } from "react-hook-form";
 import { z } from "zod";
 
 import { FoodEditImpactBanner } from "~/domains/nutrition/ui/food-edit-impact-banner";
+import { FoodEditUndoBanner } from "~/domains/nutrition/ui/food-edit-undo-banner";
 import type {
   EntityEditorMediaInput,
   EntityEditorMediaOutput,
@@ -176,9 +177,12 @@ function ProductNutritionEditImpact({
       ? (kcal / servingGrams) * 100
       : undefined;
   return (
-    <FoodEditImpactBanner
-      subject={{ kind: "product", productId }}
-      proposedKcalPer100g={proposedKcalPer100g}
-    />
+    <>
+      <FoodEditImpactBanner
+        subject={{ kind: "product", productId }}
+        proposedKcalPer100g={proposedKcalPer100g}
+      />
+      <FoodEditUndoBanner subject={{ kind: "product", productId }} />
+    </>
   );
 }

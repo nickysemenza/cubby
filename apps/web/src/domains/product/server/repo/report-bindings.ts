@@ -1,5 +1,6 @@
 import { and, count, eq } from "drizzle-orm";
 
+import { foodEditUndoOperatorBlocks } from "~/domains/nutrition/server/repo/food-edit-undo-engine";
 import { kitValueReport } from "~/domains/product/server/repo/kit-value";
 import { productPricesReport } from "~/domains/product/server/repo/product-prices-report";
 import { productOperatorReport } from "~/domains/product/server/repo/report-product-operator";
@@ -66,7 +67,7 @@ export const reportBindings = {
   }),
   "product.operator": reportBuilder(async (db, code) => {
     const dbc = getDb(db);
-    const [[fits], [uses], report] = await Promise.all([
+    const [[fits], [uses], [prodRow], report] = await Promise.all([
       dbc
         .select({ count: count() })
         .from(productFit)
@@ -77,30 +78,41 @@ export const reportBindings = {
         .from(productUse)
         .innerJoin(product, eq(product.id, productUse.productId))
         .where(and(eq(product.shortcode, code), notDeleted(productUse))),
+      dbc
+        .select({ id: product.id })
+        .from(product)
+        .where(and(eq(product.shortcode, code), notDeleted(product)))
+        .limit(1),
       productOperatorReport(db, code),
     ]);
-    return fits?.count || uses?.count
-      ? {
-          ...report,
-          blocks: [
-            ...report.blocks,
+    const undoBlocks = prodRow
+      ? await foodEditUndoOperatorBlocks(db, "product", prodRow.id, code)
+      : [];
+    const wardrobeBlocks =
+      fits?.count || uses?.count
+        ? [
             {
-              kind: "stats",
+              kind: "stats" as const,
               title: "Wardrobe history",
               figures: [
                 {
                   label: "Current fit judgments",
                   value: fits?.count ?? 0,
-                  format: "count",
+                  format: "count" as const,
                 },
                 {
                   label: "Logged member days",
                   value: uses?.count ?? 0,
-                  format: "count",
+                  format: "count" as const,
                 },
               ],
             },
-          ],
+          ]
+        : [];
+    return wardrobeBlocks.length > 0 || undoBlocks.length > 0
+      ? {
+          ...report,
+          blocks: [...report.blocks, ...wardrobeBlocks, ...undoBlocks],
         }
       : report;
   }),

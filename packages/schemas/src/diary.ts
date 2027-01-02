@@ -301,7 +301,7 @@ export const diaryMoveOut = z
 // ---------------------------------------------------------------------------
 
 /** A catalog food or recipe whose eating history is read. */
-const diaryHistorySubject = z
+export const diaryHistorySubject = z
   .discriminatedUnion("kind", [
     z.object({ kind: z.literal("product"), productId: productShortcode }),
     z.object({

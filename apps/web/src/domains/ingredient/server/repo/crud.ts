@@ -13,6 +13,7 @@ import {
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { recordIngredientFoodEditReceipt } from "~/domains/nutrition/server/repo/food-edit-undo-record";
 import { isPipeTableMetadata } from "~/lib/recipe-normalization";
 import { wasm } from "~/lib/wasm";
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -21,6 +22,7 @@ import {
   databaseForTransaction,
   unwrapDb,
   withTransactionDatabase,
+  withTransactionOn,
 } from "~/server/db/helpers/core";
 import { updateAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -31,6 +33,7 @@ import {
 } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
 import { ENTITY_STORED_WRITES } from "~/server/generated/entity-write-bindings.gen";
+import { withAuditReceipts } from "~/server/generic/audit-log/repo/audit-receipts";
 import {
   lexicalEligibility,
   lexicalRelevance,
@@ -144,6 +147,7 @@ async function validateDerivedIngredientTriple(
 const ingredientCrud = createEntityCrud({
   table: ingredient,
   entity: "ingredient",
+  lock: true,
   scaffold: ingredientScaffold,
   output: rawIngredientWithRecipesAndProduct,
   toUpdate: (data: IngredientPreparedUpdate) => data,
@@ -175,8 +179,7 @@ export const createIngredient = ingredientCrud.createWriter(
   (output) => output,
 );
 
-/** Ingredient imports can join the caller's transaction for atomic recipe edits. */
-export const updateIngredient = ingredientCrud.updateWriter(
+const baseUpdateIngredient = ingredientCrud.updateWriter(
   async (
     tx,
     id: IngredientId,
@@ -241,6 +244,87 @@ export const updateIngredient = ingredientCrud.updateWriter(
     return { id: prepared.id, data: nextData };
   },
   (output) => output,
+);
+
+const readIngredientFoodColumns = async (
+  tx: DrizzleTransaction,
+  id: IngredientId,
+  lock = false,
+) => {
+  const query = unwrapDb(tx)
+    .select({
+      derivedFromIngredientId: ingredient.derivedFromIngredientId,
+      yieldFactor: ingredient.yieldFactor,
+      nutritionMode: ingredient.nutritionMode,
+      derivedPart: ingredient.derivedPart,
+      naKinds: ingredient.naKinds,
+    })
+    .from(ingredient)
+    .where(and(eq(ingredient.id, id), notDeleted(ingredient)));
+  const [row] = await (lock ? query.for("update") : query.limit(1));
+  return row ?? null;
+};
+
+async function runIngredientUpdateWithReceipt<T>(
+  db: Database | DrizzleTransaction,
+  id: IngredientId,
+  actor: Parameters<typeof baseUpdateIngredient>[3],
+  run: (tx: DrizzleTransaction) => Promise<T>,
+): Promise<T> {
+  return withTransactionOn(db, async (tx) => {
+    const beforeRow = await readIngredientFoodColumns(tx, id, true);
+    const { result, auditIds } = await withAuditReceipts(() => run(tx));
+    const afterRow = await readIngredientFoodColumns(tx, id, false);
+    if (beforeRow && afterRow) {
+      await recordIngredientFoodEditReceipt(tx, actor, {
+        ingredientId: id,
+        beforeRow,
+        afterRow,
+        auditLogId: auditIds.at(-1) ?? null,
+      });
+    }
+    return result;
+  });
+}
+
+const updateIngredientWithOutput: typeof baseUpdateIngredient.withOutput = (
+  output,
+  db,
+  id,
+  data,
+  actor,
+) =>
+  runIngredientUpdateWithReceipt(db, id, actor, (tx) =>
+    baseUpdateIngredient.withOutput(output, tx, id, data, actor),
+  );
+
+/** Ingredient imports can join the caller's transaction for atomic recipe edits. */
+export const updateIngredient: typeof baseUpdateIngredient = Object.assign(
+  (
+    db: Parameters<typeof baseUpdateIngredient>[0],
+    id: IngredientId,
+    data: Parameters<typeof baseUpdateIngredient>[2],
+    actor: Parameters<typeof baseUpdateIngredient>[3],
+  ) =>
+    runIngredientUpdateWithReceipt(db, id, actor, (tx) =>
+      baseUpdateIngredient(tx, id, data, actor),
+    ),
+  {
+    read: Object.assign(
+      (
+        fields: Parameters<typeof baseUpdateIngredient.read>[0],
+        db: Parameters<typeof baseUpdateIngredient.read>[1],
+        id: IngredientId,
+        data: Parameters<typeof baseUpdateIngredient.read>[3],
+        actor: Parameters<typeof baseUpdateIngredient.read>[4],
+      ) =>
+        runIngredientUpdateWithReceipt(db, id, actor, (tx) =>
+          baseUpdateIngredient.read(fields, tx, id, data, actor),
+        ),
+      baseUpdateIngredient.read,
+    ),
+    withOutput: updateIngredientWithOutput,
+  },
 );
 
 /**
