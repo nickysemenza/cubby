@@ -793,6 +793,80 @@ export function priceAiUsage(
   };
 }
 
+const FREE_BILLING_REASONS = new Set<AiCostEvidence["billingReason"]>([
+  "plan",
+  "subscriber_credit",
+  "included",
+  "cache",
+  "local",
+]);
+
+function computeDiscountRatesAmount(
+  rates: NonNullable<AiCostEvidence["adjustment"]>["rates"],
+  usage: AiTokenUsage,
+): number | null {
+  if (!rates) return null;
+  if (usage.inputTokens == null && usage.outputTokens == null) return null;
+  if (usage.cacheReadTokens && rates.cache_read === undefined) return null;
+  if (usage.cacheWriteTokens && rates.cache_write === undefined) return null;
+  return tokenCostAtRates(
+    rates,
+    tokenCount(usage.inputTokens),
+    tokenCount(usage.outputTokens),
+    tokenCount(usage.cacheReadTokens),
+    tokenCount(usage.cacheWriteTokens),
+  );
+}
+
+function buildChargedEvidence({
+  chargedCost,
+  free,
+  adjustedEstimate,
+  useDiscountRates,
+  rates,
+  standardEvidence,
+  billing,
+}: {
+  chargedCost: number | null;
+  free: boolean;
+  adjustedEstimate: boolean;
+  useDiscountRates: boolean;
+  rates: NonNullable<AiCostEvidence["adjustment"]>["rates"];
+  standardEvidence: AiCostEvidence["standard"];
+  billing: Partial<AiCostEvidence> & { chargedCost?: number | null };
+}): AiCostEvidence["charged"] {
+  if (chargedCost === null) return null;
+  if (adjustedEstimate) {
+    return {
+      source: "estimate",
+      pricingSource: "caller",
+      ...(useDiscountRates && rates && standardEvidence?.pricingSnapshot
+        ? {
+            pricingSnapshot: {
+              ...standardEvidence.pricingSnapshot,
+              rates,
+            },
+          }
+        : {}),
+    };
+  }
+  if (free) {
+    return {
+      source: "estimate",
+      pricingSource: "caller",
+    };
+  }
+  if (billing.charged) return billing.charged;
+  return {
+    source: "estimate",
+    pricingSource:
+      billing.chargedCost != null ? "caller" : standardEvidence?.pricingSource,
+    ...(standardEvidence?.pricingSnapshot
+      ? { pricingSnapshot: standardEvidence.pricingSnapshot }
+      : {}),
+  };
+}
+
 /** Apply only explicit billing evidence; provider identity never implies a discount. */
 export function accountAiUsage(
   standard: { amount: number | null; evidence: AiCostEvidence["standard"] },
@@ -801,26 +875,9 @@ export function accountAiUsage(
   usage: AiTokenUsage,
 ) {
   const reason = billing.billingReason;
-  const free =
-    reason === "plan" ||
-    reason === "subscriber_credit" ||
-    reason === "included" ||
-    reason === "cache" ||
-    reason === "local";
+  const free = FREE_BILLING_REASONS.has(reason);
   const rates = billing.adjustment?.rates;
-  const ratesAmount =
-    rates &&
-    (usage.inputTokens != null || usage.outputTokens != null) &&
-    (!usage.cacheReadTokens || rates.cache_read !== undefined) &&
-    (!usage.cacheWriteTokens || rates.cache_write !== undefined)
-      ? tokenCostAtRates(
-          rates,
-          tokenCount(usage.inputTokens),
-          tokenCount(usage.outputTokens),
-          tokenCount(usage.cacheReadTokens),
-          tokenCount(usage.cacheWriteTokens),
-        )
-      : null;
+  const ratesAmount = computeDiscountRatesAmount(rates, usage);
   const explicitAmount = billing.adjustment?.chargedAmount;
   const reportedAmount =
     billing.charged?.source === "provider_reported"
@@ -828,46 +885,25 @@ export function accountAiUsage(
       : undefined;
   const useDiscountRates =
     explicitAmount == null && reportedAmount == null && rates !== undefined;
+  const fallbackAmount = rates
+    ? ratesAmount
+    : (billing.chargedCost ?? standard.amount);
   const chargedCost = free
     ? 0
-    : (explicitAmount ??
-      reportedAmount ??
-      (rates ? ratesAmount : (billing.chargedCost ?? standard.amount)));
+    : (explicitAmount ?? reportedAmount ?? fallbackAmount);
   const adjustedEstimate =
     !free &&
     (useDiscountRates ||
       (explicitAmount != null && explicitAmount !== reportedAmount));
-  const charged: AiCostEvidence["charged"] =
-    chargedCost === null
-      ? null
-      : adjustedEstimate
-        ? {
-            source: "estimate",
-            pricingSource: "caller",
-            ...(useDiscountRates && rates && standard.evidence?.pricingSnapshot
-              ? {
-                  pricingSnapshot: {
-                    ...standard.evidence.pricingSnapshot,
-                    rates,
-                  },
-                }
-              : {}),
-          }
-        : free
-          ? {
-              source: "estimate",
-              pricingSource: "caller",
-            }
-          : (billing.charged ?? {
-              source: "estimate",
-              pricingSource:
-                billing.chargedCost != null
-                  ? "caller"
-                  : standard.evidence?.pricingSource,
-              ...(standard.evidence?.pricingSnapshot
-                ? { pricingSnapshot: standard.evidence.pricingSnapshot }
-                : {}),
-            });
+  const charged = buildChargedEvidence({
+    chargedCost,
+    free,
+    adjustedEstimate,
+    useDiscountRates,
+    rates,
+    standardEvidence: standard.evidence,
+    billing,
+  });
   const costEvidence: AiCostEvidence = {
     standard: standard.evidence,
     charged,

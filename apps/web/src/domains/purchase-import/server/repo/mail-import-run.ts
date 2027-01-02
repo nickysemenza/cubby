@@ -4242,6 +4242,15 @@ async function admitRecheck(
   return admitMailImport(db, input, claim);
 }
 
+function groupLeaderLookup<T extends { id: string }>(
+  groups: readonly (readonly T[])[],
+): (row: T) => string {
+  const groupOf = new Map(
+    groups.flatMap((group) => group.map((row) => [row.id, group[0]!.id])),
+  );
+  return (row) => groupOf.get(row.id) ?? row.id;
+}
+
 /**
  * Admits never-imported `pending` Emails newest first, ahead of the UUID
  * recheck sweep, so fresh mail never waits behind old unsettled backlog. It
@@ -4320,13 +4329,10 @@ async function admitNewestPendingEmails(
         errors,
         claim,
       );
-      const groupOf = new Map(
-        groups.flatMap((group) => group.map((row) => [row.id, group[0]!.id])),
-      );
       await admitBatchesWithSplit(
         packAdmissionBatches(groups, PENDING_ADMISSION_BATCH_SIZE),
         {
-          groupOf: (row) => groupOf.get(row.id) ?? row.id,
+          groupOf: groupLeaderLookup(groups),
           beforeAttempt: async () => {
             checkPassPageTime(claim);
             if (!(await hasMailImportRunCapacity(db)))
@@ -4938,11 +4944,6 @@ export async function importPendingEmails(
               errors,
               options.claim,
             );
-            const groupOf = new Map(
-              groups.flatMap((group) =>
-                group.map((row) => [row.id, group[0]!.id]),
-              ),
-            );
             await admitBatch(
               groups.flat(),
               (items) =>
@@ -4955,7 +4956,7 @@ export async function importPendingEmails(
                   messageIds: items.map(({ id }) => id),
                 }),
               "",
-              (row) => groupOf.get(row.id) ?? row.id,
+              groupLeaderLookup(groups),
             );
           };
         },

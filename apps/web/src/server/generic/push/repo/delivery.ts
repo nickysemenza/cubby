@@ -664,6 +664,161 @@ async function signInContent(db: Database, creationKey: string) {
   };
 }
 
+type ClaimedAlertRow = z.output<typeof claimRow>;
+type LivePushInstall = NonNullable<Awaited<ReturnType<typeof livePushInstall>>>;
+
+async function claimNextAlertBatch(
+  db: Database,
+  token: string,
+): Promise<ClaimedAlertRow[]> {
+  return withTransactionDatabase(db, async (tx) => {
+    const result = await getDb(tx).execute<z.input<typeof claimRow>>(sql`
+      WITH candidate AS (
+        SELECT di.id FROM "DeviceInstall" di
+        JOIN "Device" d ON d.id = di."deviceId" AND ${notDeleted(alias(device, "d"))}
+        WHERE ${notDeleted(alias(deviceInstall, "di"))} AND di."backgroundAlerts"
+        AND (SELECT a."availableAt" FROM "DeviceAlertDelivery" a
+          WHERE a."deviceId" = di.id AND a."acceptedAt" IS NULL
+          ORDER BY a."createdAt", a.id LIMIT 1) <= now()
+        ORDER BY di.id FOR UPDATE OF di SKIP LOCKED LIMIT 1
+      ), first_batch AS (
+        SELECT a."batchId", a.registration, a."createdAt" + interval '2 minutes' AS cutoff FROM "DeviceAlertDelivery" a JOIN candidate c ON c.id = a."deviceId"
+        WHERE a."acceptedAt" IS NULL ORDER BY a."createdAt", a.id LIMIT 1
+      )
+      UPDATE "DeviceAlertDelivery" a SET "batchId" = coalesce((SELECT "batchId" FROM first_batch), ${crypto.randomUUID()}::uuid),
+        "claimToken" = ${token}::uuid, "availableAt" = now() + interval '5 minutes'
+      FROM candidate c WHERE a."deviceId" = c.id AND a."acceptedAt" IS NULL
+        AND ((a."batchId" = (SELECT "batchId" FROM first_batch)) OR ((SELECT "batchId" FROM first_batch) IS NULL AND a."batchId" IS NULL AND a.registration = (SELECT registration FROM first_batch) AND a."createdAt" <= (SELECT cutoff FROM first_batch)))
+        AND NOT EXISTS (SELECT 1 FROM "DeviceAlertDelivery" busy WHERE busy."deviceId" = c.id AND busy."claimToken" IS NOT NULL AND busy."availableAt" > now() AND busy."acceptedAt" IS NULL)
+      RETURNING a.id, a."deviceId", a."auditId", a."batchId", a.registration, a."creationKey",
+        (1000 * extract(epoch from now() - a."createdAt"))::float8 AS "ageMs"`);
+    return z.array(claimRow).parse(result.rows);
+  });
+}
+
+async function resolveClaimedAlertPayload(
+  db: Database,
+  claimed: readonly ClaimedAlertRow[],
+  first: ClaimedAlertRow,
+  current: LivePushInstall,
+): Promise<{
+  content: KernelJson | null;
+  collapseId: string;
+}> {
+  // Milestones and questions are admitted in batches of their own, never with result receipts.
+  const key = first.creationKey;
+  if (key.startsWith(SHIPMENT_MILESTONE_KEY_PREFIX)) {
+    const own = await shipmentMilestoneContent(db, key, current.member);
+    return {
+      content: own?.content ?? null,
+      collapseId: own?.collapseId ?? first.batchId,
+    };
+  }
+  if (
+    key.startsWith(RUN_QUESTIONS_KEY_PREFIX) ||
+    key.startsWith(DAILY_QUESTIONS_KEY_PREFIX)
+  ) {
+    const own = await questionContent(db, key, current.ledgerPartyId);
+    return {
+      content: own?.content ?? null,
+      collapseId: own?.collapseId ?? first.batchId,
+    };
+  }
+  if (key.startsWith(SIGN_IN_KEY_PREFIX)) {
+    const own = await signInContent(db, key);
+    return {
+      content: own?.content ?? null,
+      collapseId: own?.collapseId ?? first.batchId,
+    };
+  }
+  const receipts = await getDb(db)
+    .select({
+      entityKind: auditLog.entityKind,
+      entityId: auditLog.entityId,
+      runId: auditLog.runId,
+    })
+    .from(auditLog)
+    .where(
+      inArray(
+        auditLog.id,
+        claimed.map((row) => row.auditId),
+      ),
+    )
+    .orderBy(auditLog.createdAt, auditLog.id);
+  const content = await resultContent(
+    db,
+    receipts.map((r) => ({
+      ...r,
+      entityKind: entitySchema.parse(r.entityKind),
+    })),
+    current.member,
+  );
+  return { content, collapseId: first.batchId };
+}
+
+function nextAlertAvailableAt(ageMs: number): Date {
+  const quietEnd = ageMs >= 10 * 60_000 ? quietHoursEnd() : null;
+  if (quietEnd) return quietEnd;
+  const backoff =
+    Math.min(10 * 60_000, Math.max(60_000, ageMs)) * (0.75 + Math.random() / 2);
+  return new Date(Date.now() + backoff);
+}
+
+async function dispatchOneAlertBatch(
+  db: Database,
+  ports: PushPorts,
+): Promise<boolean> {
+  const token = crypto.randomUUID();
+  const claimed = await claimNextAlertBatch(db, token);
+  const first = claimed[0];
+  if (!first) return false;
+
+  const live = await livePushInstall(db, first.deviceId);
+  const current =
+    live &&
+    live.row.backgroundAlerts &&
+    live.registration.generation === first.registration
+      ? live
+      : null;
+
+  const payload = current
+    ? await resolveClaimedAlertPayload(db, claimed, first, current)
+    : null;
+  const outcome = payload?.content
+    ? await sendDeviceAlert(
+        db,
+        first.deviceId,
+        payload.content,
+        payload.collapseId,
+        {
+          ...ports,
+          requireEnabled: true,
+          expectedRegistration: first.registration,
+        },
+      )
+    : { accepted: true, error: null, registration: undefined };
+
+  const settled = outcome.accepted || outcome.registration === undefined;
+  await getDb(db)
+    .update(deviceAlertDelivery)
+    .set({
+      claimToken: null,
+      lastError: outcome.error,
+      availableAt: nextAlertAvailableAt(first.ageMs),
+      ...(settled ? { acceptedAt: new Date() } : {}),
+    })
+    .where(
+      and(
+        inArray(
+          deviceAlertDelivery.id,
+          claimed.map((r) => r.id),
+        ),
+        eq(deviceAlertDelivery.claimToken, token),
+      ),
+    );
+  return true;
+}
+
 /**
  * Frozen batch membership and a fenced lease survive a crash before or after
  * APNs acceptance. Admission offers every install each record, because the
@@ -677,123 +832,8 @@ export async function dispatchBackgroundAlerts(
   ports: PushPorts = {},
 ): Promise<Date | null> {
   for (let page = 0; page < 8; page++) {
-    const token = crypto.randomUUID();
-    const claimed = await withTransactionDatabase(db, async (tx) => {
-      const result = await getDb(tx).execute<z.input<typeof claimRow>>(sql`
-        WITH candidate AS (
-          SELECT di.id FROM "DeviceInstall" di
-          JOIN "Device" d ON d.id = di."deviceId" AND ${notDeleted(alias(device, "d"))}
-          WHERE ${notDeleted(alias(deviceInstall, "di"))} AND di."backgroundAlerts"
-          AND (SELECT a."availableAt" FROM "DeviceAlertDelivery" a
-            WHERE a."deviceId" = di.id AND a."acceptedAt" IS NULL
-            ORDER BY a."createdAt", a.id LIMIT 1) <= now()
-          ORDER BY di.id FOR UPDATE OF di SKIP LOCKED LIMIT 1
-        ), first_batch AS (
-          SELECT a."batchId", a.registration, a."createdAt" + interval '2 minutes' AS cutoff FROM "DeviceAlertDelivery" a JOIN candidate c ON c.id = a."deviceId"
-          WHERE a."acceptedAt" IS NULL ORDER BY a."createdAt", a.id LIMIT 1
-        )
-        UPDATE "DeviceAlertDelivery" a SET "batchId" = coalesce((SELECT "batchId" FROM first_batch), ${crypto.randomUUID()}::uuid),
-          "claimToken" = ${token}::uuid, "availableAt" = now() + interval '5 minutes'
-        FROM candidate c WHERE a."deviceId" = c.id AND a."acceptedAt" IS NULL
-          AND ((a."batchId" = (SELECT "batchId" FROM first_batch)) OR ((SELECT "batchId" FROM first_batch) IS NULL AND a."batchId" IS NULL AND a.registration = (SELECT registration FROM first_batch) AND a."createdAt" <= (SELECT cutoff FROM first_batch)))
-          AND NOT EXISTS (SELECT 1 FROM "DeviceAlertDelivery" busy WHERE busy."deviceId" = c.id AND busy."claimToken" IS NOT NULL AND busy."availableAt" > now() AND busy."acceptedAt" IS NULL)
-        RETURNING a.id, a."deviceId", a."auditId", a."batchId", a.registration, a."creationKey",
-          (1000 * extract(epoch from now() - a."createdAt"))::float8 AS "ageMs"`);
-      return z.array(claimRow).parse(result.rows);
-    });
-    const first = claimed[0];
-    if (!first) break;
-    const live = await livePushInstall(db, first.deviceId);
-    const current =
-      live &&
-      live.row.backgroundAlerts &&
-      live.registration.generation === first.registration
-        ? live
-        : null;
-    // Milestones and questions are admitted in batches of their own, never with result receipts.
-    const key = first.creationKey;
-    const isMilestone = key.startsWith(SHIPMENT_MILESTONE_KEY_PREFIX);
-    const isQuestion = [
-      RUN_QUESTIONS_KEY_PREFIX,
-      DAILY_QUESTIONS_KEY_PREFIX,
-    ].some((prefix) => key.startsWith(prefix));
-    const isSignIn = key.startsWith(SIGN_IN_KEY_PREFIX);
-    const own = !current
-      ? null
-      : isMilestone
-        ? await shipmentMilestoneContent(db, key, current.member)
-        : isQuestion
-          ? await questionContent(db, key, current.ledgerPartyId)
-          : isSignIn
-            ? await signInContent(db, key)
-            : null;
-    const isResult = !isMilestone && !isQuestion && !isSignIn;
-    const receipts =
-      current && isResult
-        ? await getDb(db)
-            .select({
-              entityKind: auditLog.entityKind,
-              entityId: auditLog.entityId,
-              runId: auditLog.runId,
-            })
-            .from(auditLog)
-            .where(
-              inArray(
-                auditLog.id,
-                claimed.map((row) => row.auditId),
-              ),
-            )
-            .orderBy(auditLog.createdAt, auditLog.id)
-        : [];
-    const content = !current
-      ? null
-      : !isResult
-        ? (own?.content ?? null)
-        : await resultContent(
-            db,
-            receipts.map((r) => ({
-              ...r,
-              entityKind: entitySchema.parse(r.entityKind),
-            })),
-            current.member,
-          );
-    const outcome = content
-      ? await sendDeviceAlert(
-          db,
-          first.deviceId,
-          content,
-          own?.collapseId ?? first.batchId,
-          {
-            ...ports,
-            requireEnabled: true,
-            expectedRegistration: first.registration,
-          },
-        )
-      : { accepted: true, error: null, registration: undefined };
-    const settled = outcome.accepted || outcome.registration === undefined;
-    await getDb(db)
-      .update(deviceAlertDelivery)
-      .set({
-        claimToken: null,
-        lastError: outcome.error,
-        availableAt:
-          (first.ageMs >= 10 * 60_000 ? quietHoursEnd() : null) ??
-          new Date(
-            Date.now() +
-              Math.min(10 * 60_000, Math.max(60_000, first.ageMs)) *
-                (0.75 + Math.random() / 2),
-          ),
-        ...(settled ? { acceptedAt: new Date() } : {}),
-      })
-      .where(
-        and(
-          inArray(
-            deviceAlertDelivery.id,
-            claimed.map((r) => r.id),
-          ),
-          eq(deviceAlertDelivery.claimToken, token),
-        ),
-      );
+    const dispatched = await dispatchOneAlertBatch(db, ports);
+    if (!dispatched) break;
   }
   // An unbatched arrival cannot advance a frozen batch's retry or claim deadline.
   const next = await getDb(db)

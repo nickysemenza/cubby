@@ -105,6 +105,7 @@ import {
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
+import { detachLiveLinksFrom } from "~/server/generic/entity-links/repo/detach-live-links";
 import {
   assertLiveLinkEndpoints,
   linkValues,
@@ -936,20 +937,8 @@ async function detachProjectResources(
     projectId,
     uniqueProductIds,
     actor,
-    async (tx) => {
-      const removed = await tx
-        .update(entityLink)
-        .set({ deletedAt: new Date() })
-        .where(
-          and(
-            eq(entityLink.fromEntityId, projectId),
-            inArray(entityLink.toEntityId, uniqueProductIds),
-            liveLinks("projectTool"),
-          ),
-        )
-        .returning({ id: entityLink.id });
-      return removed.length;
-    },
+    async (tx) =>
+      detachLiveLinksFrom(tx, "projectTool", projectId, uniqueProductIds),
   );
 }
 

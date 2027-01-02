@@ -300,6 +300,37 @@ function assertAdvertisedSize(response: Response, maxBytes: number): void {
   }
 }
 
+/** Read a ReadableStream into a contiguous buffer, failing once `maxBytes` is crossed. */
+export async function readBoundedStream(
+  body: ReadableStream<Uint8Array> | null,
+  maxBytes: number,
+  onLimitExceeded: () => Error,
+): Promise<Uint8Array<ArrayBuffer>> {
+  if (!body) return new Uint8Array(new ArrayBuffer(0));
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        const error = onLimitExceeded();
+        await reader.cancel(error).catch(() => {
+          // SILENT: a cleanup failure must not replace the size diagnostic.
+        });
+        throw error;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return concatBytes(chunks);
+}
+
 export async function readResponseWithLimit(
   response: Response,
   maxBytes: number,
@@ -311,41 +342,24 @@ export async function readResponseWithLimit(
     await response.body?.cancel(error).catch(() => {});
     throw error;
   }
-  if (!response.body) return new Uint8Array();
-
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        const error = new ExternalFetchError(
-          `External response exceeds ${maxBytes} bytes`,
-          "body-too-large",
-        );
-        await reader.cancel(error).catch(() => {
-          // SILENT: a cleanup failure must not replace the size diagnostic.
-        });
-        throw error;
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-
-  return concatBytes(chunks);
+  return readBoundedStream(
+    response.body,
+    maxBytes,
+    () =>
+      new ExternalFetchError(
+        `External response exceeds ${maxBytes} bytes`,
+        "body-too-large",
+      ),
+  );
 }
 
 /** Join byte chunks into one contiguous buffer. */
-export function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
+export function concatBytes(
+  chunks: readonly Uint8Array[],
+): Uint8Array<ArrayBuffer> {
   let total = 0;
   for (const chunk of chunks) total += chunk.byteLength;
-  const result = new Uint8Array(total);
+  const result = new Uint8Array(new ArrayBuffer(total));
   let offset = 0;
   for (const chunk of chunks) {
     result.set(chunk, offset);

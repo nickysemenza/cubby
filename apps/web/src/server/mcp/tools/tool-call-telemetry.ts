@@ -193,6 +193,85 @@ export function installToolCallTelemetryHandler(server: McpServer): void {
   });
 }
 
+type ParsedTelemetryExtra = z.infer<typeof telemetryExtraSchema>;
+
+function buildToolCallSpanAttributes(
+  callName: string | undefined,
+  registeredAtCall: boolean,
+  traceCtx: ReturnType<typeof parseMcpTraceContext>,
+  telemetry: ParsedTelemetryExtra | undefined,
+) {
+  return {
+    "rpc.system": "mcp",
+    "rpc.method": "tools/call",
+    "mcp.tool.name": callName ?? "unknown",
+    "mcp.tool.registered": registeredAtCall,
+    ...(traceCtx
+      ? {
+          "mcp.trace.parent_trace_id": traceCtx.traceId,
+          "mcp.trace.parent_span_id": traceCtx.spanId,
+          "mcp.trace.sampled": traceCtx.sampled,
+        }
+      : {}),
+    ...(telemetry?.identity.forwardedClient
+      ? { "mcp.client.forwarded": telemetry.identity.forwardedClient }
+      : {}),
+  };
+}
+
+function recordToolCallEvents(args: {
+  telemetry: ParsedTelemetryExtra;
+  toolName: string;
+  callName: string | undefined;
+  outcome: "success" | "error";
+  registeredAtCall: boolean;
+  errorKind: McpToolErrorKind | undefined;
+  errorReason: string | undefined;
+  durationMs: number;
+  resultBytes: number;
+  sqlStatements: number;
+  entities: () => readonly Entity[];
+}) {
+  try {
+    const call = {
+      release: getSourceRelease().commit,
+      toolName: args.toolName,
+      outcome: args.outcome,
+      registeredAtCall: args.registeredAtCall,
+      ...(args.callName && args.callName !== args.toolName
+        ? { action: args.callName.slice(args.toolName.length + 1) }
+        : {}),
+      ...(args.errorKind ? { errorKind: args.errorKind } : {}),
+      ...(args.errorReason ? { errorReason: args.errorReason } : {}),
+      ...args.telemetry.identity,
+    };
+    const [entity, ...others] = args.entities();
+    args.telemetry.emit({
+      ...call,
+      eventId: crypto.randomUUID(),
+      entity,
+      durationMs: args.durationMs,
+      resultBytes: args.resultBytes,
+      sqlStatements: args.sqlStatements,
+    });
+    // One attribution-only row per further entity: the entity
+    // breakdown counts it, call totals do not.
+    for (const other of others) {
+      args.telemetry.emit({
+        ...call,
+        eventId: crypto.randomUUID(),
+        entity: other,
+        attributionOnly: true,
+      });
+    }
+  } catch (error) {
+    log.error("failed to record tool call", {
+      toolName: args.callName,
+      error,
+    });
+  }
+}
+
 export function observeToolCall(
   {
     toolName,
@@ -224,7 +303,10 @@ export function observeToolCall(
     withTrace(spanName, async (span) =>
       withDatabaseOperationMetrics(async (dbMetrics) => {
         const startedAt = performance.now();
-        const telemetry = telemetryExtraSchema.safeParse(rawTelemetry);
+        const parsedTelemetry = telemetryExtraSchema.safeParse(rawTelemetry);
+        const telemetry = parsedTelemetry.success
+          ? parsedTelemetry.data
+          : undefined;
         if (traceCtx) {
           span.addLink?.({
             traceId: traceCtx.traceId,
@@ -233,24 +315,14 @@ export function observeToolCall(
           });
         }
 
-        span.setAttributes({
-          "rpc.system": "mcp",
-          "rpc.method": "tools/call",
-          "mcp.tool.name": callName ?? "unknown",
-          "mcp.tool.registered": registeredAtCall,
-          ...(traceCtx
-            ? {
-                "mcp.trace.parent_trace_id": traceCtx.traceId,
-                "mcp.trace.parent_span_id": traceCtx.spanId,
-                "mcp.trace.sampled": traceCtx.sampled,
-              }
-            : {}),
-          ...(telemetry.success && telemetry.data.identity.forwardedClient
-            ? {
-                "mcp.client.forwarded": telemetry.data.identity.forwardedClient,
-              }
-            : {}),
-        });
+        span.setAttributes(
+          buildToolCallSpanAttributes(
+            callName,
+            registeredAtCall,
+            traceCtx,
+            telemetry,
+          ),
+        );
 
         let outcome: "success" | "error" = "error";
         // A dispatch that throws never produced a result to classify.
@@ -265,7 +337,7 @@ export function observeToolCall(
             callResult?.isError === true ? toolError(callResult) : null;
           errorKind = error?.kind;
           errorReason = error?.reason;
-          if (span.isRecording || (toolName && telemetry.success)) {
+          if (span.isRecording || (toolName && telemetry)) {
             const resultAttrs = toolCallResultTraceAttributes(result);
             resultBytes = resultAttrs["mcp.result.serialized_bytes"] ?? 0;
             if (span.isRecording) {
@@ -285,44 +357,20 @@ export function observeToolCall(
             Math.round(performance.now() - startedAt),
           );
           span.setAttribute("mcp.tool.duration_ms", durationMs);
-          if (toolName && telemetry.success) {
-            try {
-              const call = {
-                release: getSourceRelease().commit,
-                toolName,
-                outcome,
-                registeredAtCall,
-                ...(callName && callName !== toolName
-                  ? { action: callName.slice(toolName.length + 1) }
-                  : {}),
-                ...(errorKind ? { errorKind } : {}),
-                ...(errorReason ? { errorReason } : {}),
-                ...telemetry.data.identity,
-              };
-              const [entity, ...others] = entities();
-              telemetry.data.emit({
-                ...call,
-                eventId: crypto.randomUUID(),
-                entity,
-                durationMs,
-                resultBytes,
-                sqlStatements: dbMetrics.queryCount,
-              });
-              // One attribution-only row per further entity: the entity
-              // breakdown counts it, call totals do not.
-              for (const other of others)
-                telemetry.data.emit({
-                  ...call,
-                  eventId: crypto.randomUUID(),
-                  entity: other,
-                  attributionOnly: true,
-                });
-            } catch (error) {
-              log.error("failed to record tool call", {
-                toolName: callName,
-                error,
-              });
-            }
+          if (toolName && telemetry) {
+            recordToolCallEvents({
+              telemetry,
+              toolName,
+              callName,
+              outcome,
+              registeredAtCall,
+              errorKind,
+              errorReason,
+              durationMs,
+              resultBytes,
+              sqlStatements: dbMetrics.queryCount,
+              entities,
+            });
           }
         }
       }),

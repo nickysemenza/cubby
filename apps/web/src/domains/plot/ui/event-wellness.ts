@@ -23,33 +23,12 @@ const WEEKDAY_LABELS = [
 
 /**
  * Gregorian weekday (0 = Sun .. 6 = Sat) for a timezone-free `YYYY-MM-DD`
- * civil date. Uses `Date.UTC` purely as a calendar function — never invents a
+ * civil date. Derived from the Unix epoch (Thursday = 4) without inventing a
  * venue or host timezone.
  */
 export function plainDateWeekday(plainDate: string): number {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(plainDate)) {
-    throw new RangeError(`Invalid plain date: ${plainDate}`);
-  }
-  const [year, month, day] = plainDate.split("-").map(Number);
-  if (
-    year === undefined ||
-    month === undefined ||
-    day === undefined ||
-    !Number.isInteger(year) ||
-    !Number.isInteger(month) ||
-    !Number.isInteger(day)
-  ) {
-    throw new RangeError(`Invalid plain date: ${plainDate}`);
-  }
-  const date = new Date(Date.UTC(year, month - 1, day));
-  if (
-    date.getUTCFullYear() !== year ||
-    date.getUTCMonth() !== month - 1 ||
-    date.getUTCDate() !== day
-  ) {
-    throw new RangeError(`Invalid plain date: ${plainDate}`);
-  }
-  return date.getUTCDay();
+  const daysFromEpoch = plainDateDaysBetween("1970-01-01", plainDate);
+  return (((daysFromEpoch + 4) % 7) + 7) % 7;
 }
 
 /** Inclusive list of `YYYY-MM-DD` civil dates from `from` through `to`. */

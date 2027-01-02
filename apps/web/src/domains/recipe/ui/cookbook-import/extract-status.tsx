@@ -331,75 +331,117 @@ export function ExtractStageStrip({ book }: { book: Book }) {
   );
 }
 
-/** Derive the import pipeline steps (`Save book -> Import recipes -> Add photos -> Done`). */
-function deriveImportStages(book: Book): ProgressStepItem[] | null {
+type ImportStageCounts = {
+  importing: boolean;
+  doneRecipes: number;
+  failedRecipes: number;
+  settledRecipes: number;
+  attachedPhotos: number;
+  failedPhotos: number;
+};
+
+function countImportStageProgress(book: Book): ImportStageCounts {
   const importing =
     book.importStage !== undefined ||
     book.importProgress !== undefined ||
     book.photoProgress !== undefined;
-  const doneRecipes = [...book.results.values()].filter(
-    (result) => result.status === "done",
+  const results = [...book.results.values()];
+  const doneRecipes = results.filter((r) => r.status === "done").length;
+  const failedRecipes = results.filter((r) => r.status === "error").length;
+  const photos = [...book.photos.values()];
+  const attachedPhotos = photos.filter(
+    (p) =>
+      p.status === "attached" ||
+      p.status === "reused" ||
+      p.status === "skipped-existing",
   ).length;
-  const failedRecipes = [...book.results.values()].filter(
-    (result) => result.status === "error",
+  const failedPhotos = photos.filter(
+    (p) => p.status === "error" || p.status === "missing-bytes",
   ).length;
-  const settledRecipes = doneRecipes + failedRecipes;
-  const attachedPhotos = [...book.photos.values()].filter(
-    (photo) =>
-      photo.status === "attached" ||
-      photo.status === "reused" ||
-      photo.status === "skipped-existing",
-  ).length;
-  const failedPhotos = [...book.photos.values()].filter(
-    (photo) => photo.status === "error" || photo.status === "missing-bytes",
-  ).length;
+  return {
+    importing,
+    doneRecipes,
+    failedRecipes,
+    settledRecipes: doneRecipes + failedRecipes,
+    attachedPhotos,
+    failedPhotos,
+  };
+}
 
-  if (!importing && settledRecipes === 0) return null;
+function deriveRecipeImportState(
+  book: Book,
+  counts: ImportStageCounts,
+): ProgressStepState {
+  if (book.importStage === "saving") return "pending";
+  const progress = book.importProgress;
+  if (progress && progress.done < progress.total) return "active";
+  if (counts.failedRecipes > 0) return "error";
+  if (counts.settledRecipes > 0 || progress) return "completed";
+  return "pending";
+}
+
+function derivePhotoImportState(
+  book: Book,
+  counts: ImportStageCounts,
+  importState: ProgressStepState,
+  hasPhotoWork: boolean,
+): ProgressStepState {
+  const progress = book.photoProgress;
+  const inProgress = progress !== undefined && progress.done < progress.total;
+  const stageActive =
+    book.importStage === "photos" &&
+    (!progress || progress.done < progress.total);
+  if (inProgress || stageActive) return "active";
+  if (counts.failedPhotos > 0) return "error";
+  if (hasPhotoWork) return "completed";
+  if (book.importStage === "saving" || importState === "active") {
+    return "pending";
+  }
+  return "completed";
+}
+
+function formatProgressRatio(
+  progress: { done: number; total: number } | undefined,
+  done: number,
+  total: number,
+): string | undefined {
+  if (progress) return `${progress.done}/${progress.total}`;
+  return total > 0 ? `${done}/${total}` : undefined;
+}
+
+/** Derive the import pipeline steps (`Save book -> Import recipes -> Add photos -> Done`). */
+function deriveImportStages(book: Book): ProgressStepItem[] | null {
+  const counts = countImportStageProgress(book);
+  if (!counts.importing && counts.settledRecipes === 0) return null;
 
   const saveState: ProgressStepState =
     book.importStage === "saving" ? "active" : "completed";
+  const importState = deriveRecipeImportState(book, counts);
+  const importDetail = formatProgressRatio(
+    book.importProgress,
+    counts.doneRecipes,
+    counts.settledRecipes,
+  );
 
-  const importProgress = book.importProgress;
-  const importState: ProgressStepState =
-    book.importStage === "saving"
-      ? "pending"
-      : importProgress && importProgress.done < importProgress.total
-        ? "active"
-        : failedRecipes > 0
-          ? "error"
-          : settledRecipes > 0 || importProgress
-            ? "completed"
-            : "pending";
-  const importDetail = importProgress
-    ? `${importProgress.done}/${importProgress.total}`
-    : settledRecipes > 0
-      ? `${doneRecipes}/${settledRecipes}`
-      : undefined;
-
-  const photoProgress = book.photoProgress;
   const hasPhotoWork =
-    photoProgress !== undefined || attachedPhotos > 0 || failedPhotos > 0;
-  const photoState: ProgressStepState =
-    (photoProgress && photoProgress.done < photoProgress.total) ||
-    (book.importStage === "photos" &&
-      (!photoProgress || photoProgress.done < photoProgress.total))
-      ? "active"
-      : failedPhotos > 0
-        ? "error"
-        : hasPhotoWork
-          ? "completed"
-          : book.importStage === "saving" || importState === "active"
-            ? "pending"
-            : "completed";
-  const photoDetail = photoProgress
-    ? `${photoProgress.done}/${photoProgress.total}`
-    : attachedPhotos + failedPhotos > 0
-      ? `${attachedPhotos}/${attachedPhotos + failedPhotos}`
-      : undefined;
+    book.photoProgress !== undefined ||
+    counts.attachedPhotos > 0 ||
+    counts.failedPhotos > 0;
+  const photoState = derivePhotoImportState(
+    book,
+    counts,
+    importState,
+    hasPhotoWork,
+  );
+  const photoDetail = formatProgressRatio(
+    book.photoProgress,
+    counts.attachedPhotos,
+    counts.attachedPhotos + counts.failedPhotos,
+  );
 
-  const doneState: ProgressStepState = importing
+  const doneState: ProgressStepState = counts.importing
     ? "pending"
-    : failedRecipes > 0 || failedPhotos > 0
+    : counts.failedRecipes > 0 || counts.failedPhotos > 0
       ? "error"
       : "completed";
 
@@ -412,7 +454,7 @@ function deriveImportStages(book: Book): ProgressStepItem[] | null {
       ...(importDetail ? { detail: importDetail } : {}),
     },
   ];
-  if (hasPhotoWork || importing) {
+  if (hasPhotoWork || counts.importing) {
     steps.push({
       key: "photos",
       label: "Photos",

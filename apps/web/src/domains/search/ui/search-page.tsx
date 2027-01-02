@@ -814,38 +814,7 @@ function useSearchPageKeyboard({
   }, [enabled, onOpen, onSelect, searchInputRef, selection, visibleGroups]);
 }
 
-function SearchPageMainContent({
-  mode,
-  inventoryOnly,
-  draft,
-  queryTerms,
-  primaryResults,
-  relatedResults,
-  media,
-  directPhotos,
-  similarPhotos,
-  mediaDebouncing,
-  selection,
-  onSelect,
-  onOpen,
-  isInitialLoading,
-  isRefreshing,
-  isRelatedLoading,
-  primaryError,
-  onRetryPrimary,
-  photoError,
-  photoLoading,
-  onRetryPhotos,
-  relatedError,
-  relatedData,
-  showRelatedStatus,
-  onRetryRelated,
-  relatedHeadingId,
-  documentsHeadingId,
-  onPreview,
-  onPrefetch,
-  onPrefetchEnd,
-}: {
+type SearchPageMainContentProps = {
   mode: SearchMode;
   inventoryOnly: boolean;
   draft: string;
@@ -879,166 +848,305 @@ function SearchPageMainContent({
   onPreview: SearchPreviewHandler;
   onPrefetch: SearchPreviewHandler;
   onPrefetchEnd: SearchPreviewHandler;
-}) {
-  if (mode === "related") {
-    return (
-      <Stack gap="sm" className="min-w-0">
-        <Row align="baseline" justify="between" className="px-1">
-          <h2 className="inline-flex items-center gap-1.5 font-heading text-sm font-semibold text-foreground">
-            <AiIcon className="size-3.5 text-primary" />
-            Related by meaning
-          </h2>
-          <span className="text-xs text-muted-foreground">
-            Matches beyond direct text hits
-          </span>
-        </Row>
-        {draft.trim().length < 3 ? (
-          <div className="rounded-md border border-border py-10 text-center text-sm text-muted-foreground">
-            Type at least 3 characters for meaning-based search.
-          </div>
-        ) : isRelatedLoading && relatedResults.length === 0 ? (
-          <SearchResultsFeedback state="loading" onRetry={onRetryRelated} />
-        ) : relatedError ? (
-          <SearchServiceNotice
-            visible
-            error={relatedError}
-            title="Related matches"
-            onRetry={onRetryRelated}
-          />
-        ) : relatedData?.status === "unavailable" ? (
-          <SearchServiceNotice
-            visible
-            title="Related matches"
-            error={null}
-            status={relatedData.status}
-            reason={relatedData.reason}
-            detail={relatedData.detail}
-            onRetry={onRetryRelated}
-          />
-        ) : relatedResults.length === 0 ? (
-          <div className="rounded-md border border-border py-10 text-center text-sm text-muted-foreground">
-            {inventoryOnly
-              ? "No related matches in inventory."
-              : "No additional semantic matches beyond direct results."}
-          </div>
-        ) : (
-          <SearchResults
-            data={relatedResults}
-            queryTerms={queryTerms}
-            selection={selection}
-            onSelect={onSelect}
-            onOpen={onOpen}
-            isLoading={false}
-            error={null}
-            onRetry={onRetryRelated}
-            onPreview={onPreview}
-            onPrefetch={onPrefetch}
-            onPrefetchEnd={onPrefetchEnd}
-          />
-        )}
-      </Stack>
-    );
-  }
+};
 
-  if (mode === "photos") {
-    return (
-      <Stack gap="md" className="min-w-0">
-        {photoError ? (
-          <SearchServiceNotice
-            visible
-            title="Direct photo search"
-            error={photoError}
-            onRetry={onRetryPhotos}
-          />
-        ) : null}
-        {directPhotos.length > 0 && (
-          <DirectPhotoResults photos={directPhotos} queryTerms={queryTerms} />
-        )}
-        {draft.trim().length < 3 ? (
-          <div className="rounded-md border border-border py-10 text-center text-sm text-muted-foreground">
-            Type at least 3 characters for similar images.
-          </div>
-        ) : (photoLoading || mediaDebouncing || media.photosPending) &&
-          media.photos.length === 0 ? (
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
-            {SKELETON_ROW_KEYS.map((key) => (
-              <Skeleton key={key} className="aspect-square w-full" />
-            ))}
-          </div>
-        ) : media.photosError ? (
-          <SearchServiceNotice
-            visible
-            error={media.photosError}
-            title="Photo search"
-            onRetry={media.refetchPhotos}
-          />
-        ) : media.photosStatus === "unavailable" ? (
-          <SearchServiceNotice
-            visible
-            title="Photo search"
-            error={null}
-            status="unavailable"
-            reason={media.photosReason}
-            detail={media.photosDetail}
-            onRetry={media.refetchPhotos}
-          />
-        ) : similarPhotos.length > 0 ? (
-          <PhotoSearchSection
-            photos={similarPhotos}
-            queryTerms={queryTerms}
-            expanded
-          />
-        ) : directPhotos.length > 0 || photoError ? null : (
-          <div className="rounded-md border border-border py-10 text-center text-sm text-muted-foreground">
-            No matching photos for &ldquo;{draft.trim()}&rdquo;.
-          </div>
-        )}
-      </Stack>
-    );
-  }
+function SearchEmptyBox({ children }: { children: ReactNode }) {
+  return (
+    <div className="rounded-md border border-border py-10 text-center text-sm text-muted-foreground">
+      {children}
+    </div>
+  );
+}
 
-  if (mode === "documents") {
+function SearchRelatedModeBody(
+  props: Pick<
+    SearchPageMainContentProps,
+    | "inventoryOnly"
+    | "draft"
+    | "queryTerms"
+    | "relatedResults"
+    | "selection"
+    | "onSelect"
+    | "onOpen"
+    | "isRelatedLoading"
+    | "relatedError"
+    | "relatedData"
+    | "onRetryRelated"
+    | "onPreview"
+    | "onPrefetch"
+    | "onPrefetchEnd"
+  >,
+) {
+  if (props.draft.trim().length < 3) {
     return (
-      <Stack gap="md" className="min-w-0">
-        {draft.trim().length < 3 ? (
-          <div className="rounded-md border border-border py-10 text-center text-sm text-muted-foreground">
-            Type at least 3 characters for PDF document search.
-          </div>
-        ) : (mediaDebouncing || media.documentsPending) &&
-          media.documents.length === 0 ? (
-          <SearchResultsFeedback
-            state="loading"
-            onRetry={media.refetchDocuments}
-          />
-        ) : media.documentsError ? (
-          <SearchServiceNotice
-            visible
-            error={media.documentsError}
-            title="PDF document search"
-            onRetry={media.refetchDocuments}
-          />
-        ) : media.documentsStatus === "unavailable" ? (
-          <SearchServiceNotice
-            visible
-            title="PDF document search"
-            error={null}
-            status="unavailable"
-            detail={media.documentsDetail}
-            onRetry={media.refetchDocuments}
-          />
-        ) : media.documents.length > 0 ? (
-          <DocumentSearchResults
-            results={media.documents}
-            queryTerms={queryTerms}
-          />
-        ) : (
-          <div className="rounded-md border border-border py-10 text-center text-sm text-muted-foreground">
-            No matching PDF documents for &ldquo;{draft.trim()}&rdquo;.
-          </div>
-        )}
-      </Stack>
+      <SearchEmptyBox>
+        Type at least 3 characters for meaning-based search.
+      </SearchEmptyBox>
     );
   }
+  if (props.isRelatedLoading && props.relatedResults.length === 0) {
+    return (
+      <SearchResultsFeedback state="loading" onRetry={props.onRetryRelated} />
+    );
+  }
+  if (props.relatedError) {
+    return (
+      <SearchServiceNotice
+        visible
+        error={props.relatedError}
+        title="Related matches"
+        onRetry={props.onRetryRelated}
+      />
+    );
+  }
+  if (props.relatedData?.status === "unavailable") {
+    return (
+      <SearchServiceNotice
+        visible
+        title="Related matches"
+        error={null}
+        status={props.relatedData.status}
+        reason={props.relatedData.reason}
+        detail={props.relatedData.detail}
+        onRetry={props.onRetryRelated}
+      />
+    );
+  }
+  if (props.relatedResults.length === 0) {
+    return (
+      <SearchEmptyBox>
+        {props.inventoryOnly
+          ? "No related matches in inventory."
+          : "No additional semantic matches beyond direct results."}
+      </SearchEmptyBox>
+    );
+  }
+  return (
+    <SearchResults
+      data={props.relatedResults}
+      queryTerms={props.queryTerms}
+      selection={props.selection}
+      onSelect={props.onSelect}
+      onOpen={props.onOpen}
+      isLoading={false}
+      error={null}
+      onRetry={props.onRetryRelated}
+      onPreview={props.onPreview}
+      onPrefetch={props.onPrefetch}
+      onPrefetchEnd={props.onPrefetchEnd}
+    />
+  );
+}
+
+function SearchRelatedModeContent(props: SearchPageMainContentProps) {
+  return (
+    <Stack gap="sm" className="min-w-0">
+      <Row align="baseline" justify="between" className="px-1">
+        <h2 className="inline-flex items-center gap-1.5 font-heading text-sm font-semibold text-foreground">
+          <AiIcon className="size-3.5 text-primary" />
+          Related by meaning
+        </h2>
+        <span className="text-xs text-muted-foreground">
+          Matches beyond direct text hits
+        </span>
+      </Row>
+      <SearchRelatedModeBody {...props} />
+    </Stack>
+  );
+}
+
+function SearchSimilarPhotosBody(
+  props: Pick<
+    SearchPageMainContentProps,
+    | "draft"
+    | "queryTerms"
+    | "media"
+    | "directPhotos"
+    | "similarPhotos"
+    | "mediaDebouncing"
+    | "photoError"
+    | "photoLoading"
+  >,
+) {
+  if (props.draft.trim().length < 3) {
+    return (
+      <SearchEmptyBox>
+        Type at least 3 characters for similar images.
+      </SearchEmptyBox>
+    );
+  }
+  if (
+    (props.photoLoading ||
+      props.mediaDebouncing ||
+      props.media.photosPending) &&
+    props.media.photos.length === 0
+  ) {
+    return (
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+        {SKELETON_ROW_KEYS.map((key) => (
+          <Skeleton key={key} className="aspect-square w-full" />
+        ))}
+      </div>
+    );
+  }
+  if (props.media.photosError) {
+    return (
+      <SearchServiceNotice
+        visible
+        error={props.media.photosError}
+        title="Photo search"
+        onRetry={props.media.refetchPhotos}
+      />
+    );
+  }
+  if (props.media.photosStatus === "unavailable") {
+    return (
+      <SearchServiceNotice
+        visible
+        title="Photo search"
+        error={null}
+        status="unavailable"
+        reason={props.media.photosReason}
+        detail={props.media.photosDetail}
+        onRetry={props.media.refetchPhotos}
+      />
+    );
+  }
+  if (props.similarPhotos.length > 0) {
+    return (
+      <PhotoSearchSection
+        photos={props.similarPhotos}
+        queryTerms={props.queryTerms}
+        expanded
+      />
+    );
+  }
+  if (props.directPhotos.length > 0 || props.photoError) return null;
+  return (
+    <SearchEmptyBox>
+      No matching photos for &ldquo;{props.draft.trim()}&rdquo;.
+    </SearchEmptyBox>
+  );
+}
+
+function SearchPhotosModeContent(props: SearchPageMainContentProps) {
+  return (
+    <Stack gap="md" className="min-w-0">
+      {props.photoError ? (
+        <SearchServiceNotice
+          visible
+          title="Direct photo search"
+          error={props.photoError}
+          onRetry={props.onRetryPhotos}
+        />
+      ) : null}
+      {props.directPhotos.length > 0 && (
+        <DirectPhotoResults
+          photos={props.directPhotos}
+          queryTerms={props.queryTerms}
+        />
+      )}
+      <SearchSimilarPhotosBody {...props} />
+    </Stack>
+  );
+}
+
+function SearchDocumentsModeContent(props: SearchPageMainContentProps) {
+  const { draft, media, mediaDebouncing, queryTerms } = props;
+  let body: ReactNode;
+  if (draft.trim().length < 3) {
+    body = (
+      <SearchEmptyBox>
+        Type at least 3 characters for PDF document search.
+      </SearchEmptyBox>
+    );
+  } else if (
+    (mediaDebouncing || media.documentsPending) &&
+    media.documents.length === 0
+  ) {
+    body = (
+      <SearchResultsFeedback state="loading" onRetry={media.refetchDocuments} />
+    );
+  } else if (media.documentsError) {
+    body = (
+      <SearchServiceNotice
+        visible
+        error={media.documentsError}
+        title="PDF document search"
+        onRetry={media.refetchDocuments}
+      />
+    );
+  } else if (media.documentsStatus === "unavailable") {
+    body = (
+      <SearchServiceNotice
+        visible
+        title="PDF document search"
+        error={null}
+        status="unavailable"
+        detail={media.documentsDetail}
+        onRetry={media.refetchDocuments}
+      />
+    );
+  } else if (media.documents.length > 0) {
+    body = (
+      <DocumentSearchResults
+        results={media.documents}
+        queryTerms={queryTerms}
+      />
+    );
+  } else {
+    body = (
+      <SearchEmptyBox>
+        No matching PDF documents for &ldquo;{draft.trim()}&rdquo;.
+      </SearchEmptyBox>
+    );
+  }
+  return (
+    <Stack gap="md" className="min-w-0">
+      {body}
+    </Stack>
+  );
+}
+
+function primaryEmptyHint(
+  inventoryOnly: boolean,
+  isRelatedLoading: boolean,
+  relatedCount: number,
+): string | undefined {
+  if (inventoryOnly) return "No direct matches in inventory.";
+  if (isRelatedLoading) return "Checking related matches by meaning…";
+  if (relatedCount > 0) {
+    return "No direct matches. Related matches are shown below.";
+  }
+  return undefined;
+}
+
+function SearchAllModeContent(props: SearchPageMainContentProps) {
+  const {
+    inventoryOnly,
+    queryTerms,
+    primaryResults,
+    relatedResults,
+    media,
+    similarPhotos,
+    selection,
+    onSelect,
+    onOpen,
+    isInitialLoading,
+    isRefreshing,
+    isRelatedLoading,
+    primaryError,
+    onRetryPrimary,
+    relatedError,
+    relatedData,
+    showRelatedStatus,
+    onRetryRelated,
+    relatedHeadingId,
+    documentsHeadingId,
+    onPreview,
+    onPrefetch,
+    onPrefetchEnd,
+  } = props;
 
   return (
     <Stack gap="md" className="min-w-0">
@@ -1055,15 +1163,11 @@ function SearchPageMainContent({
         onPreview={onPreview}
         onPrefetch={onPrefetch}
         onPrefetchEnd={onPrefetchEnd}
-        emptyHint={
-          inventoryOnly
-            ? "No direct matches in inventory."
-            : isRelatedLoading
-              ? "Checking related matches by meaning…"
-              : relatedResults.length > 0
-                ? "No direct matches. Related matches are shown below."
-                : undefined
-        }
+        emptyHint={primaryEmptyHint(
+          inventoryOnly,
+          isRelatedLoading,
+          relatedResults.length,
+        )}
       />
 
       {relatedResults.length > 0 ? (
@@ -1162,6 +1266,15 @@ function SearchPageMainContent({
       />
     </Stack>
   );
+}
+
+function SearchPageMainContent(props: SearchPageMainContentProps) {
+  if (props.mode === "related") return <SearchRelatedModeContent {...props} />;
+  if (props.mode === "photos") return <SearchPhotosModeContent {...props} />;
+  if (props.mode === "documents") {
+    return <SearchDocumentsModeContent {...props} />;
+  }
+  return <SearchAllModeContent {...props} />;
 }
 
 function SearchModeTabs({
@@ -1452,6 +1565,19 @@ function SearchResults({
   );
 }
 
+type SearchResultRowSharedProps = {
+  expanded: boolean;
+  selectedId: string | undefined;
+  queryTerms: readonly string[];
+  reserveToggleSlot: boolean;
+  onSelect: (id: string) => void;
+  onOpen: (id: string) => void;
+  onPreview: SearchPreviewHandler;
+  onPrefetch: SearchPreviewHandler;
+  onPrefetchEnd: SearchPreviewHandler;
+  onToggle: () => void;
+};
+
 function SearchResultRowShell({
   group,
   matchHit,
@@ -1470,23 +1596,13 @@ function SearchResultRowShell({
   onPrefetchEnd,
   onToggle,
   children,
-}: {
+}: SearchResultRowSharedProps & {
   group: SearchResultGroup;
   matchHit: SearchHit;
   regionId: string;
   hasChildren: boolean;
   subtitleParts: readonly string[];
   linkedProductTitle?: string;
-  expanded: boolean;
-  selectedId: string | undefined;
-  queryTerms: readonly string[];
-  reserveToggleSlot: boolean;
-  onSelect: (id: string) => void;
-  onOpen: (id: string) => void;
-  onPreview: SearchPreviewHandler;
-  onPrefetch: SearchPreviewHandler;
-  onPrefetchEnd: SearchPreviewHandler;
-  onToggle: () => void;
   children?: ReactNode;
 }) {
   const item = group.primary;
@@ -1599,18 +1715,8 @@ function SearchRow({
   onPrefetch,
   onPrefetchEnd,
   onToggle,
-}: {
+}: SearchResultRowSharedProps & {
   group: Extract<SearchResultGroup, { kind: "entity" }>;
-  expanded: boolean;
-  selectedId: string | undefined;
-  queryTerms: readonly string[];
-  reserveToggleSlot: boolean;
-  onSelect: (id: string) => void;
-  onOpen: (id: string) => void;
-  onPreview: SearchPreviewHandler;
-  onPrefetch: SearchPreviewHandler;
-  onPrefetchEnd: SearchPreviewHandler;
-  onToggle: () => void;
 }) {
   const item = group.primary;
   const hasSiblings = searchGroupHasFoldedSiblings(group);

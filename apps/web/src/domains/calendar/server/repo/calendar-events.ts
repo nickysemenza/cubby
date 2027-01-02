@@ -30,7 +30,7 @@ import {
 } from "~/server/db/google-calendar-schema";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { entityExternalId, ledgerParty, outing } from "~/server/db/schema";
+import { entityExternalId, outing } from "~/server/db/schema";
 
 import { loadHouseholdMemberShortcodes } from "./calendar-members";
 import { UID_DOMAIN } from "./contracts";
@@ -39,7 +39,10 @@ import {
   type ExpansionWindow,
   expandCalendarEvents,
 } from "./google-calendar-recurrence";
-import { readEventRecords } from "./google-calendar-sync";
+import {
+  queryGoogleCalendarSourcesWithSync,
+  readEventRecords,
+} from "./google-calendar-sync";
 
 /**
  * Google Calendar events for the unified calendar. Feed reads use entity
@@ -401,42 +404,30 @@ async function loadCalendarEventSnapshot(
   signal?: AbortSignal,
 ): Promise<CalendarEventItem[]> {
   const q = getDb(db);
-  const sourceRows = await q
-    .select({
-      id: googleCalendarSource.id,
-      accountId: googleCalendarSource.accountId,
-      remoteCalendarId: googleCalendarSource.remoteCalendarId,
-      kind: googleCalendarSource.kind,
-      name: googleCalendarSource.name,
-      color: googleCalendarSource.backgroundColor,
-      timeZone: googleCalendarSource.timeZone,
-      memberId: ledgerParty.shortcode,
-      generation: googleCalendarSync.activeGeneration,
-      synced: googleCalendarSync.lastSuccessAt,
-      materializedStartDate: googleCalendarSync.materializedStartDate,
-      materializedEndDateExclusive:
-        googleCalendarSync.materializedEndDateExclusive,
-    })
-    .from(googleCalendarSource)
-    .leftJoin(
-      googleCalendarSync,
-      eq(googleCalendarSync.sourceId, googleCalendarSource.id),
-    )
-    .leftJoin(
-      ledgerParty,
-      and(
-        eq(ledgerParty.id, googleCalendarSource.memberId),
-        notDeleted(ledgerParty),
-      ),
-    )
-    .where(
-      and(
-        eq(googleCalendarSource.enabled, true),
-        eq(googleCalendarSource.isCubbySubscription, false),
-        isNotNull(googleCalendarSource.accountId),
-        isNull(googleCalendarSource.unavailableAt),
-      ),
-    );
+  const joinedSourceRows = await queryGoogleCalendarSourcesWithSync(
+    db,
+    and(
+      eq(googleCalendarSource.enabled, true),
+      eq(googleCalendarSource.isCubbySubscription, false),
+      isNull(googleCalendarSource.unavailableAt),
+    ),
+  );
+  const sourceRows = joinedSourceRows.map(
+    ({ source, sync, memberShortcode }) => ({
+      id: source.id,
+      accountId: source.accountId,
+      remoteCalendarId: source.remoteCalendarId,
+      kind: source.kind,
+      name: source.name,
+      color: source.backgroundColor,
+      timeZone: source.timeZone,
+      memberId: memberShortcode,
+      generation: sync?.activeGeneration ?? null,
+      synced: sync?.lastSuccessAt ?? null,
+      materializedStartDate: sync?.materializedStartDate ?? null,
+      materializedEndDateExclusive: sync?.materializedEndDateExclusive ?? null,
+    }),
+  );
   signal?.throwIfAborted();
   const sources = sourceRows.filter((source) =>
     calendarSelected(input, source.id),

@@ -57,6 +57,7 @@ import { Separator } from "~/ui/primitives/separator";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 
 import {
+  buildGraphAdjacency,
   buildGroupAssignments,
   CARD_HEIGHT,
   CARD_WIDTH,
@@ -84,10 +85,7 @@ import {
 import "@xyflow/react/dist/style.css";
 import "./graph-canvas.css";
 import "./dependency-graph.css";
-import {
-  buildUndirectedAdjacency,
-  frameAroundMembers,
-} from "./graph-layout-geometry";
+import { frameAroundMembers } from "./graph-layout-geometry";
 
 const MIN_ZOOM = 0.15;
 const MAX_ZOOM = 2.5;
@@ -923,10 +921,10 @@ export function DependencyGraphCanvas({
   }, [baseLayout.groupFrames, activeOverrides, groups, effectivePositions]);
 
   const { adjacency, edgesByNode, edgeById } = useMemo(() => {
-    const adj = buildUndirectedAdjacency(
-      graph.nodes.map((node) => node.id),
-      graph.edges.map((edge) => [edge.source, edge.target] as const),
-    );
+    const adj = buildGraphAdjacency({
+      nodes: graph.nodes,
+      edges: graph.edges,
+    });
     const byNode = new Map<string, string[]>();
     const byId = new Map<string, GraphEdge>();
 

@@ -371,16 +371,22 @@ function placeLayeredGraph(
   return positions;
 }
 
+export function buildGraphAdjacency(
+  graph: Pick<PreparedGraph, "nodes" | "edges">,
+): Map<string, Set<string>> {
+  return buildUndirectedAdjacency(
+    graph.nodes.map((node) => node.id),
+    graph.edges.map((edge) => [edge.source, edge.target] as const),
+  );
+}
+
 function placeRadialGraph(
   graph: PreparedGraph,
   focus?: string,
 ): Record<string, LayoutRect> {
   if (graph.nodes.length === 0) return {};
 
-  const adjacency = buildUndirectedAdjacency(
-    graph.nodes.map((node) => node.id),
-    graph.edges.map((edge) => [edge.source, edge.target] as const),
-  );
+  const adjacency = buildGraphAdjacency(graph);
   const rootId =
     (focus && graph.nodes.some((node) => node.id === focus)
       ? focus

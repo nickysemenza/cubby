@@ -65,6 +65,7 @@ import {
 } from "~/server/entity-kernel/repo/relation-preflight";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
+import { detachLiveLinksFrom } from "~/server/generic/entity-links/repo/detach-live-links";
 import {
   assertLiveLinkEndpoints,
   linkValues,
@@ -726,47 +727,56 @@ export async function attachPurchaseProducts(
   });
 }
 
+export async function detachPurchaseLinks(
+  db: Database,
+  purchaseId: PurchaseId,
+  kind: "purchaseProduct" | "purchasePaymentAccount",
+  targetIds: readonly string[],
+  auditField: "linkedProductIds" | "paymentAccountIds",
+  loadShortcodes: (tx: DrizzleTransaction, id: PurchaseId) => Promise<string[]>,
+  actor: ActorContext,
+): Promise<RelationMutationOut> {
+  const uniqueIds = uniq([...targetIds]);
+  return withTransaction(db, async (tx) => {
+    await acquireMoneyLock(tx);
+    const before = await loadShortcodes(tx, purchaseId);
+    const changed = await detachLiveLinksFrom(tx, kind, purchaseId, uniqueIds);
+    const after = await loadShortcodes(tx, purchaseId);
+    if (changed > 0) {
+      await logAuditEntry(tx, actor, {
+        entityKind: "purchase",
+        entityId: purchaseId,
+        action: "update",
+        changes: { [auditField]: { from: before, to: after } },
+      });
+    }
+    return {
+      changed,
+      attached: after.length,
+      alreadySatisfied: uniqueIds.length - changed,
+    };
+  });
+}
+
 export async function detachPurchaseProducts(
   db: Database,
   purchaseId: PurchaseId,
   productIds: ProductId[],
   actor: ActorContext,
 ): Promise<RelationMutationOut> {
-  const uniqueProductIds = uniq(productIds);
-  return withTransaction(db, async (tx) => {
-    await acquireMoneyLock(tx);
-    const before = await liveProductShortcodes(tx, purchaseId);
-    const removed = await tx
-      .update(entityLink)
-      .set({ deletedAt: new Date() })
-      .where(
-        and(
-          eq(entityLink.fromEntityId, purchaseId),
-          inArray(entityLink.toEntityId, uniqueProductIds),
-          liveLinks("purchaseProduct"),
-        ),
-      )
-      .returning({ id: entityLink.id });
-    const after = await liveProductShortcodes(tx, purchaseId);
-
-    if (removed.length > 0) {
-      await logAuditEntry(tx, actor, {
-        entityKind: "purchase",
-        entityId: purchaseId,
-        action: "update",
-        changes: { linkedProductIds: { from: before, to: after } },
-      });
-    }
-    // Unlike attach, a requested id here was never confirmed live — it may
-    // never have been linked at all. Either way (never linked, or linked and
-    // already removed), the outcome is the same "no live edge", so whatever
-    // wasn't removed was already in the detached state being asked for.
-    return {
-      changed: removed.length,
-      attached: after.length,
-      alreadySatisfied: uniqueProductIds.length - removed.length,
-    };
-  });
+  // Unlike attach, a requested id here was never confirmed live — it may
+  // never have been linked at all. Either way (never linked, or linked and
+  // already removed), the outcome is the same "no live edge", so whatever
+  // wasn't removed was already in the detached state being asked for.
+  return detachPurchaseLinks(
+    db,
+    purchaseId,
+    "purchaseProduct",
+    productIds,
+    "linkedProductIds",
+    liveProductShortcodes,
+    actor,
+  );
 }
 
 export const purchaseProductsRelationAdapter = linkRelationAdapter<

@@ -85,39 +85,12 @@ export function AiProposalList({
 
   const visible = rows.filter((row) => !removed.has(row.id));
 
-  const settle = useCallback(
-    async (id: string, run: (id: string) => void | Promise<void>) => {
-      if (settlingRef.current.has(id)) return;
-      settlingRef.current.add(id);
-      setRemoved((prev) => new Set(prev).add(id));
-      try {
-        await run(id);
-      } catch {
-        // SILENT: `run` (the caller's onAccept/onReject) is a mutation that
-        // already surfaces its own failure (global MutationCache toast, or
-        // the caller's own onError); this catch only puts the row back since
-        // the write failed and the row is still real, rather than leaving
-        // the person believing it was handled.
-        setRemoved((prev) => {
-          const next = new Set(prev);
-          next.delete(id);
-          return next;
-        });
-      } finally {
-        settlingRef.current.delete(id);
-      }
-    },
-    [],
-  );
-
-  const settleMany = useCallback(
+  const settleIds = useCallback(
     async (
-      targets: readonly AiProposalRow[],
+      rawIds: readonly string[],
       run: (id: string) => void | Promise<void>,
     ) => {
-      const ids = targets
-        .map((row) => row.id)
-        .filter((id) => !settlingRef.current.has(id));
+      const ids = rawIds.filter((id) => !settlingRef.current.has(id));
       if (ids.length === 0) return;
       for (const id of ids) settlingRef.current.add(id);
       setRemoved((prev) => {
@@ -129,7 +102,11 @@ export function AiProposalList({
         try {
           await run(id);
         } catch {
-          // SILENT: `run` already surfaces its own failure; restore only the failed row.
+          // SILENT: `run` (the caller's onAccept/onReject) is a mutation that
+          // already surfaces its own failure (global MutationCache toast, or
+          // the caller's own onError); this catch only puts the row back since
+          // the write failed and the row is still real, rather than leaving
+          // the person believing it was handled.
           setRemoved((prev) => {
             const next = new Set(prev);
             next.delete(id);
@@ -141,6 +118,24 @@ export function AiProposalList({
       }
     },
     [],
+  );
+
+  const settle = useCallback(
+    (id: string, run: (id: string) => void | Promise<void>) =>
+      settleIds([id], run),
+    [settleIds],
+  );
+
+  const settleMany = useCallback(
+    (
+      targets: readonly AiProposalRow[],
+      run: (id: string) => void | Promise<void>,
+    ) =>
+      settleIds(
+        targets.map((row) => row.id),
+        run,
+      ),
+    [settleIds],
   );
 
   if (visible.length === 0) return null;

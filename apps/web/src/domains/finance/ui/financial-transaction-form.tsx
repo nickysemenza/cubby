@@ -150,45 +150,35 @@ function formatPurchaseSummary(state: PurchasePaymentStateOut): string {
   return parts.join(" · ");
 }
 
-export function FinancialTransactionFormFields({
+function clearExpectedPurchaseRevision(
+  form: UseFormReturn<FinancialTransactionFormValues>,
+) {
+  form.setValue("expectedPurchaseRevision", undefined, { shouldDirty: false });
+  form.setValue("expectedPurchaseRevisionPurchaseId", undefined, {
+    shouldDirty: false,
+  });
+}
+
+function usePurchasePaymentGuard({
   form,
-  mode = "create",
+  mode,
+  selectedPurchaseId,
+  watchedRevision,
+  watchedRevisionPurchaseId,
   error,
   onConflictResolved,
   onSaveBlockedChange,
 }: {
   form: UseFormReturn<FinancialTransactionFormValues>;
-  mode?: EditMode;
-  error?: unknown;
+  mode: EditMode;
+  selectedPurchaseId: PurchaseShortcode | null;
+  watchedRevision: string | undefined;
+  watchedRevisionPurchaseId: string | undefined;
+  error: unknown;
   onConflictResolved?: () => void;
   onSaveBlockedChange?: (blocked: boolean) => void;
 }) {
   const queryClient = useQueryClient();
-  useEntityMetadata("financialTransaction");
-  const financialTransactionSourceRefsField = requiredFieldModel(
-    queryClient,
-    "financialTransaction",
-    "sourceRefs",
-  );
-  const idPrefix = useId();
-  const merchant = useWatch({ control: form.control, name: "merchant" }) ?? "";
-  const purchaseId =
-    useWatch({ control: form.control, name: "purchaseId" }) ?? "";
-  const watchedRevision = useWatch({
-    control: form.control,
-    name: "expectedPurchaseRevision",
-  });
-  const watchedRevisionPurchaseId = useWatch({
-    control: form.control,
-    name: "expectedPurchaseRevisionPurchaseId",
-  });
-  const parsedPurchase = parseShortcode(purchaseId.trim());
-  const selectedPurchaseId =
-    parsedPurchase?.type === "purchase" ? parsedPurchase.shortcode : null;
-  const [debouncedMerchant] = useDebouncedValue(merchant, { wait: 350 });
-  const [allPurchasesVendorId, setAllPurchasesVendorId] = useState<
-    string | null
-  >(null);
   const [purchaseGuard, setPurchaseGuard] = useState<PurchaseGuardState>({
     status: "idle",
   });
@@ -228,12 +218,7 @@ export function FinancialTransactionFormFields({
     if (mode !== "create" || selectedPurchaseId === null) {
       loadedPurchaseRef.current = null;
       setPurchaseGuard({ status: "idle" });
-      form.setValue("expectedPurchaseRevision", undefined, {
-        shouldDirty: false,
-      });
-      form.setValue("expectedPurchaseRevisionPurchaseId", undefined, {
-        shouldDirty: false,
-      });
+      clearExpectedPurchaseRevision(form);
       return;
     }
     const controller = new AbortController();
@@ -241,12 +226,7 @@ export function FinancialTransactionFormFields({
       reloadNonce > 0 && loadedPurchaseRef.current === selectedPurchaseId;
     const isRetry = reloadNonce > 0;
     setPurchaseGuard({ status: "loading", purchaseId: selectedPurchaseId });
-    form.setValue("expectedPurchaseRevision", undefined, {
-      shouldDirty: false,
-    });
-    form.setValue("expectedPurchaseRevisionPurchaseId", undefined, {
-      shouldDirty: false,
-    });
+    clearExpectedPurchaseRevision(form);
     void financialTransaction.purchasePaymentState
       .call({ purchaseId: selectedPurchaseId }, { signal: controller.signal })
       .then((next) => {
@@ -258,9 +238,7 @@ export function FinancialTransactionFormFields({
         form.setValue(
           "expectedPurchaseRevisionPurchaseId",
           selectedPurchaseId,
-          {
-            shouldDirty: false,
-          },
+          { shouldDirty: false },
         );
         setPurchaseGuard({
           status: "ready",
@@ -278,12 +256,7 @@ export function FinancialTransactionFormFields({
       })
       .catch((loadError: unknown) => {
         if (controller.signal.aborted) return;
-        form.setValue("expectedPurchaseRevision", undefined, {
-          shouldDirty: false,
-        });
-        form.setValue("expectedPurchaseRevisionPurchaseId", undefined, {
-          shouldDirty: false,
-        });
+        clearExpectedPurchaseRevision(form);
         setPurchaseGuard({
           status: "error",
           purchaseId: selectedPurchaseId,
@@ -335,6 +308,172 @@ export function FinancialTransactionFormFields({
   }, [onSaveBlockedChange, saveBlocked]);
 
   useEffect(() => () => onSaveBlockedChange?.(false), [onSaveBlockedChange]);
+
+  return {
+    purchaseGuard,
+    errorDetails,
+    hasStalePurchaseConflict,
+    triggerReload,
+  };
+}
+
+function StalePurchaseConflictBanner({
+  errorMessage,
+  purchaseGuard,
+  selectedPurchaseId,
+  onReload,
+}: {
+  errorMessage: string | undefined;
+  purchaseGuard: PurchaseGuardState;
+  selectedPurchaseId: PurchaseShortcode | null;
+  onReload: () => void;
+}) {
+  const isLoading =
+    purchaseGuard.status === "loading" &&
+    purchaseGuard.purchaseId === selectedPurchaseId;
+  const isError =
+    purchaseGuard.status === "error" &&
+    purchaseGuard.purchaseId === selectedPurchaseId;
+  return (
+    <section
+      role="alert"
+      aria-label="Purchase changed"
+      className="mb-4 space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm"
+    >
+      <p className="font-medium text-foreground">
+        Purchase changed since this form opened
+      </p>
+      <p className="text-muted-foreground">
+        {errorMessage ??
+          "This Purchase changed since the form opened. Reload the Purchase before saving."}{" "}
+        Your entered values are kept.
+      </p>
+      {isError ? (
+        <p className="text-xs text-destructive">{purchaseGuard.message}</p>
+      ) : null}
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        data-draft-review-action=""
+        disabled={isLoading}
+        onClick={onReload}
+      >
+        {isLoading ? "Reloading Purchase…" : "Reload Purchase"}
+      </Button>
+    </section>
+  );
+}
+
+function PurchaseGuardStatus({
+  purchaseGuard,
+  selectedPurchaseId,
+  onReload,
+}: {
+  purchaseGuard: PurchaseGuardState;
+  selectedPurchaseId: PurchaseShortcode | null;
+  onReload: () => void;
+}) {
+  if (
+    purchaseGuard.status === "idle" ||
+    purchaseGuard.purchaseId !== selectedPurchaseId
+  ) {
+    return null;
+  }
+  if (purchaseGuard.status === "loading") {
+    return (
+      <output className="block text-xs text-muted-foreground">
+        Checking current Purchase state…
+      </output>
+    );
+  }
+  if (purchaseGuard.status === "error") {
+    return (
+      <section
+        role="alert"
+        aria-label="Purchase unavailable"
+        className="space-y-2 rounded-md border border-border bg-muted/40 p-2.5 text-xs"
+      >
+        <p className="text-foreground">
+          Couldn’t load current Purchase state: {purchaseGuard.message}
+        </p>
+        <Button type="button" variant="outline" size="sm" onClick={onReload}>
+          Retry
+        </Button>
+      </section>
+    );
+  }
+  if (!purchaseGuard.reloaded) return null;
+  return (
+    <output className="block space-y-1 rounded-md border border-border bg-muted/40 p-2.5 text-xs text-muted-foreground">
+      <p className="font-medium text-foreground">
+        Reloaded{" "}
+        <EntityRefLink entity="purchase" id={purchaseGuard.state.purchaseId} />
+      </p>
+      <p className="tabular-nums">
+        {formatPurchaseSummary(purchaseGuard.state)}
+      </p>
+      <p>Review the updated Purchase, then submit again to save.</p>
+    </output>
+  );
+}
+
+export function FinancialTransactionFormFields({
+  form,
+  mode = "create",
+  error,
+  onConflictResolved,
+  onSaveBlockedChange,
+}: {
+  form: UseFormReturn<FinancialTransactionFormValues>;
+  mode?: EditMode;
+  error?: unknown;
+  onConflictResolved?: () => void;
+  onSaveBlockedChange?: (blocked: boolean) => void;
+}) {
+  const queryClient = useQueryClient();
+  useEntityMetadata("financialTransaction");
+  const financialTransactionSourceRefsField = requiredFieldModel(
+    queryClient,
+    "financialTransaction",
+    "sourceRefs",
+  );
+  const idPrefix = useId();
+  const merchant = useWatch({ control: form.control, name: "merchant" }) ?? "";
+  const purchaseId =
+    useWatch({ control: form.control, name: "purchaseId" }) ?? "";
+  const watchedRevision = useWatch({
+    control: form.control,
+    name: "expectedPurchaseRevision",
+  });
+  const watchedRevisionPurchaseId = useWatch({
+    control: form.control,
+    name: "expectedPurchaseRevisionPurchaseId",
+  });
+  const parsedPurchase = parseShortcode(purchaseId.trim());
+  const selectedPurchaseId =
+    parsedPurchase?.type === "purchase" ? parsedPurchase.shortcode : null;
+  const [debouncedMerchant] = useDebouncedValue(merchant, { wait: 350 });
+  const [allPurchasesVendorId, setAllPurchasesVendorId] = useState<
+    string | null
+  >(null);
+
+  const {
+    purchaseGuard,
+    errorDetails,
+    hasStalePurchaseConflict,
+    triggerReload,
+  } = usePurchasePaymentGuard({
+    form,
+    mode,
+    selectedPurchaseId,
+    watchedRevision,
+    watchedRevisionPurchaseId,
+    error,
+    onConflictResolved,
+    onSaveBlockedChange,
+  });
+
   const inferenceQuery = useQuery({
     ...financialTransaction.vendorInference.queryOptions({
       merchant: debouncedMerchant,
@@ -358,42 +497,12 @@ export function FinancialTransactionFormFields({
     <FormProvider {...form}>
       <div className="@container">
         {hasStalePurchaseConflict ? (
-          <section
-            role="alert"
-            aria-label="Purchase changed"
-            className="mb-4 space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm"
-          >
-            <p className="font-medium text-foreground">
-              Purchase changed since this form opened
-            </p>
-            <p className="text-muted-foreground">
-              {errorDetails?.message ??
-                "This Purchase changed since the form opened. Reload the Purchase before saving."}{" "}
-              Your entered values are kept.
-            </p>
-            {purchaseGuard.status === "error" &&
-            purchaseGuard.purchaseId === selectedPurchaseId ? (
-              <p className="text-xs text-destructive">
-                {purchaseGuard.message}
-              </p>
-            ) : null}
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              data-draft-review-action=""
-              disabled={
-                purchaseGuard.status === "loading" &&
-                purchaseGuard.purchaseId === selectedPurchaseId
-              }
-              onClick={triggerReload}
-            >
-              {purchaseGuard.status === "loading" &&
-              purchaseGuard.purchaseId === selectedPurchaseId
-                ? "Reloading Purchase…"
-                : "Reload Purchase"}
-            </Button>
-          </section>
+          <StalePurchaseConflictBanner
+            errorMessage={errorDetails?.message}
+            purchaseGuard={purchaseGuard}
+            selectedPurchaseId={selectedPurchaseId}
+            onReload={triggerReload}
+          />
         ) : null}
         <div className="grid min-w-0 gap-6 @2xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
           <section aria-label="Transaction" className="min-w-0 space-y-3">
@@ -456,52 +565,12 @@ export function FinancialTransactionFormFields({
                 }
                 clearable
               />
-              {!hasStalePurchaseConflict &&
-              purchaseGuard.status === "loading" &&
-              purchaseGuard.purchaseId === selectedPurchaseId ? (
-                <output className="block text-xs text-muted-foreground">
-                  Checking current Purchase state…
-                </output>
-              ) : null}
-              {!hasStalePurchaseConflict &&
-              purchaseGuard.status === "error" &&
-              purchaseGuard.purchaseId === selectedPurchaseId ? (
-                <section
-                  role="alert"
-                  aria-label="Purchase unavailable"
-                  className="space-y-2 rounded-md border border-border bg-muted/40 p-2.5 text-xs"
-                >
-                  <p className="text-foreground">
-                    Couldn’t load current Purchase state:{" "}
-                    {purchaseGuard.message}
-                  </p>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={triggerReload}
-                  >
-                    Retry
-                  </Button>
-                </section>
-              ) : null}
-              {!hasStalePurchaseConflict &&
-              purchaseGuard.status === "ready" &&
-              purchaseGuard.reloaded &&
-              purchaseGuard.purchaseId === selectedPurchaseId ? (
-                <output className="block space-y-1 rounded-md border border-border bg-muted/40 p-2.5 text-xs text-muted-foreground">
-                  <p className="font-medium text-foreground">
-                    Reloaded{" "}
-                    <EntityRefLink
-                      entity="purchase"
-                      id={purchaseGuard.state.purchaseId}
-                    />
-                  </p>
-                  <p className="tabular-nums">
-                    {formatPurchaseSummary(purchaseGuard.state)}
-                  </p>
-                  <p>Review the updated Purchase, then submit again to save.</p>
-                </output>
+              {!hasStalePurchaseConflict ? (
+                <PurchaseGuardStatus
+                  purchaseGuard={purchaseGuard}
+                  selectedPurchaseId={selectedPurchaseId}
+                  onReload={triggerReload}
+                />
               ) : null}
             </Stack>
             <PickerField

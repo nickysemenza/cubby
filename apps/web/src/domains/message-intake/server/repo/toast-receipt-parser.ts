@@ -237,31 +237,48 @@ function diningOptionOf(lines: readonly string[]): ToastDiningOption {
   return diningOptions.size === 1 ? [...diningOptions][0]! : "unknown";
 }
 
+function parseToastClockTime(
+  hourText: string,
+  minuteText: string,
+  meridiem: string,
+): string | null {
+  let hour = Number(hourText);
+  const minute = Number(minuteText);
+  if (hour < 1 || hour > 12 || minute < 0 || minute > 59) return null;
+  const pm = meridiem.toUpperCase() === "P";
+  if (pm && hour !== 12) hour += 12;
+  if (!pm && hour === 12) hour = 0;
+  return `${pad(hour)}:${pad(minute)}`;
+}
+
+function parseToastDateTimeMatch(
+  match: RegExpMatchArray,
+): { orderDate: string; orderTime: string | null } | null {
+  const month = Number(match[1]);
+  const day = Number(match[2]);
+  const yearText = match[3]!;
+  const year =
+    yearText.length === 2 ? 2000 + Number(yearText) : Number(yearText);
+  if (!isValidCalendarDate(year, month, day)) return null;
+  let parsedTime: string | null = null;
+  if (match[4]) {
+    parsedTime = parseToastClockTime(match[4], match[5]!, match[6]!);
+    if (!parsedTime) return null;
+  }
+  return {
+    orderDate: `${year}-${pad(month)}-${pad(day)}`,
+    orderTime: parsedTime,
+  };
+}
+
 function parseToastOrderDateTime(lines: readonly string[]): {
   orderDate: string | null;
   orderTime: string | null;
 } {
   for (const line of lines) {
     for (const match of line.matchAll(DATE_TIME)) {
-      const month = Number(match[1]);
-      const day = Number(match[2]);
-      const year =
-        match[3]!.length === 2 ? 2000 + Number(match[3]) : Number(match[3]);
-      if (!isValidCalendarDate(year, month, day)) continue;
-      let parsedTime: string | null = null;
-      if (match[4]) {
-        let hour = Number(match[4]);
-        const minute = Number(match[5]);
-        if (hour < 1 || hour > 12 || minute < 0 || minute > 59) continue;
-        const pm = match[6]!.toUpperCase() === "P";
-        if (pm && hour !== 12) hour += 12;
-        if (!pm && hour === 12) hour = 0;
-        parsedTime = `${pad(hour)}:${pad(minute)}`;
-      }
-      return {
-        orderDate: `${year}-${pad(month)}-${pad(day)}`,
-        orderTime: parsedTime,
-      };
+      const parsed = parseToastDateTimeMatch(match);
+      if (parsed) return parsed;
     }
   }
   return { orderDate: null, orderTime: null };

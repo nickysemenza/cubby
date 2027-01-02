@@ -77,6 +77,7 @@ import {
   throwRelationRefusal,
 } from "~/server/entity-kernel/repo/relation-preflight";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
+import { detachLiveLinksFrom } from "~/server/generic/entity-links/repo/detach-live-links";
 import {
   assertLiveLinkEndpoints,
   linkQuantity,
@@ -658,20 +659,15 @@ export async function detachProductComponents(
   const uniqueComponentIds = uniq(componentProductIds);
   return withTransaction(db, async (tx) => {
     const before = await liveComponentShortcodes(tx, parentProductId);
-    const removed = await tx
-      .update(entityLink)
-      .set({ deletedAt: new Date() })
-      .where(
-        and(
-          eq(entityLink.fromEntityId, parentProductId),
-          inArray(entityLink.toEntityId, uniqueComponentIds),
-          liveLinks("productComponent"),
-        ),
-      )
-      .returning({ id: entityLink.id });
+    const removedCount = await detachLiveLinksFrom(
+      tx,
+      "productComponent",
+      parentProductId,
+      uniqueComponentIds,
+    );
     const after = await liveComponentShortcodes(tx, parentProductId);
 
-    if (removed.length > 0) {
+    if (removedCount > 0) {
       await markProductConversionCoverageInputStale(tx, [parentProductId]);
       await logAuditEntry(tx, actor, {
         entityKind: "product",
@@ -682,9 +678,9 @@ export async function detachProductComponents(
     }
     // Never-attached and already-removed ids both satisfy detach as no-ops.
     return {
-      changed: removed.length,
+      changed: removedCount,
       attached: after.length,
-      alreadySatisfied: uniqueComponentIds.length - removed.length,
+      alreadySatisfied: uniqueComponentIds.length - removedCount,
     };
   });
 }

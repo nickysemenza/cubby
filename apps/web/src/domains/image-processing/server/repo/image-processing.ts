@@ -2672,19 +2672,26 @@ function expiredImageProcessingOrphansWhere() {
   );
 }
 
+async function lockExpiredImageProcessingOrphans(
+  tx: DrizzleTransaction,
+  limit: number,
+) {
+  return tx
+    .select({ id: imageProcessingOrphan.id, key: imageProcessingOrphan.key })
+    .from(imageProcessingOrphan)
+    .where(expiredImageProcessingOrphansWhere())
+    .orderBy(asc(imageProcessingOrphan.createdAt))
+    .limit(limit)
+    .for("update", { skipLocked: true });
+}
+
 /** Claim orphan keys in a transaction (snapshot read for inspection/tests). */
 export async function claimImageProcessingOrphans(
   db: Database,
   limit: number,
 ): Promise<string[]> {
   return await withTransaction(db, async (tx) => {
-    const rows = await tx
-      .select({ key: imageProcessingOrphan.key })
-      .from(imageProcessingOrphan)
-      .where(expiredImageProcessingOrphansWhere())
-      .orderBy(asc(imageProcessingOrphan.createdAt))
-      .limit(limit)
-      .for("update", { skipLocked: true });
+    const rows = await lockExpiredImageProcessingOrphans(tx, limit);
     return rows.map((row) => row.key);
   });
 }
@@ -2700,13 +2707,7 @@ export async function cleanupClaimedImageProcessingOrphans(
   deleteObject: (key: string) => Promise<void>,
 ): Promise<number> {
   return await withTransaction(db, async (tx) => {
-    const rows = await tx
-      .select({ id: imageProcessingOrphan.id, key: imageProcessingOrphan.key })
-      .from(imageProcessingOrphan)
-      .where(expiredImageProcessingOrphansWhere())
-      .orderBy(asc(imageProcessingOrphan.createdAt))
-      .limit(limit)
-      .for("update", { skipLocked: true });
+    const rows = await lockExpiredImageProcessingOrphans(tx, limit);
     if (!rows.length) return 0;
     await Promise.all(rows.map((row) => deleteObject(row.key)));
     await tx.delete(imageProcessingOrphan).where(
@@ -2912,29 +2913,31 @@ function descriptionAnalyses(
   );
 }
 
-/** The `AiAnalysis.id` of the image's preferred description, if any. */
-export async function getPreferredImageDescriptionId(
-  db: Database,
-  imageId: ImageId,
-): Promise<string | null> {
+const IMAGE_DESCRIPTION_HISTORY_COLUMNS = {
+  id: aiAnalysis.id,
+  provider: aiAnalysis.provider,
+  model: aiAnalysis.model,
+  promptVersion: aiAnalysis.promptVersion,
+  resultSchemaRevision: aiAnalysis.resultSchemaRevision,
+  inputFingerprint: aiAnalysis.inputFingerprint,
+  result: aiAnalysis.result,
+  runtime: aiAnalysis.runtime,
+  createdAt: aiAnalysis.createdAt,
+};
+
+async function requireLiveImageSource(db: Database, imageId: ImageId) {
   const [source] = await getDb(db)
-    .select({ sha256: image.sha256 })
+    .select({ shortcode: image.shortcode, sha256: image.sha256 })
     .from(image)
     .where(and(eq(image.id, imageId), notDeleted(image)))
     .limit(1);
   if (!source) throw new Error("Image not found");
-  const history = await getDb(db)
-    .select({
-      id: aiAnalysis.id,
-      provider: aiAnalysis.provider,
-      model: aiAnalysis.model,
-      promptVersion: aiAnalysis.promptVersion,
-      resultSchemaRevision: aiAnalysis.resultSchemaRevision,
-      inputFingerprint: aiAnalysis.inputFingerprint,
-      result: aiAnalysis.result,
-      runtime: aiAnalysis.runtime,
-      createdAt: aiAnalysis.createdAt,
-    })
+  return source;
+}
+
+async function loadImageDescriptionHistory(db: Database, imageId: ImageId) {
+  return getDb(db)
+    .select(IMAGE_DESCRIPTION_HISTORY_COLUMNS)
     .from(aiAnalysis)
     .where(
       and(
@@ -2945,6 +2948,15 @@ export async function getPreferredImageDescriptionId(
       ),
     )
     .orderBy(desc(aiAnalysis.createdAt), desc(aiAnalysis.id));
+}
+
+/** The `AiAnalysis.id` of the image's preferred description, if any. */
+export async function getPreferredImageDescriptionId(
+  db: Database,
+  imageId: ImageId,
+): Promise<string | null> {
+  const source = await requireLiveImageSource(db, imageId);
+  const history = await loadImageDescriptionHistory(db, imageId);
   return (
     descriptionAnalysisEntries(history, source.sha256).find(
       (entry) => entry.analysis.preferred,
@@ -2968,16 +2980,8 @@ export async function getPreferredImageDescriptions(
   if (sources.length !== new Set(ids).size) throw new Error("Image not found");
   const history = await getDb(db)
     .select({
-      id: aiAnalysis.id,
+      ...IMAGE_DESCRIPTION_HISTORY_COLUMNS,
       entityId: aiAnalysis.entityId,
-      provider: aiAnalysis.provider,
-      model: aiAnalysis.model,
-      promptVersion: aiAnalysis.promptVersion,
-      resultSchemaRevision: aiAnalysis.resultSchemaRevision,
-      inputFingerprint: aiAnalysis.inputFingerprint,
-      result: aiAnalysis.result,
-      runtime: aiAnalysis.runtime,
-      createdAt: aiAnalysis.createdAt,
     })
     .from(aiAnalysis)
     .where(
@@ -3014,12 +3018,7 @@ export async function getImageProcessingReadProjection(
   db: Database,
   imageId: ImageId,
 ) {
-  const [source] = await getDb(db)
-    .select({ shortcode: image.shortcode, sha256: image.sha256 })
-    .from(image)
-    .where(and(eq(image.id, imageId), notDeleted(image)))
-    .limit(1);
-  if (!source) throw new Error("Image not found");
+  const source = await requireLiveImageSource(db, imageId);
   const representations = (
     await loadImageRepresentations(db, [source.shortcode])
   ).get(source.shortcode);
@@ -3057,28 +3056,7 @@ export async function getImageProcessingReadProjection(
       desc(imageDerivative.processorRevision),
     )
     .limit(1);
-  const history = await getDb(db)
-    .select({
-      id: aiAnalysis.id,
-      provider: aiAnalysis.provider,
-      model: aiAnalysis.model,
-      promptVersion: aiAnalysis.promptVersion,
-      resultSchemaRevision: aiAnalysis.resultSchemaRevision,
-      inputFingerprint: aiAnalysis.inputFingerprint,
-      result: aiAnalysis.result,
-      runtime: aiAnalysis.runtime,
-      createdAt: aiAnalysis.createdAt,
-    })
-    .from(aiAnalysis)
-    .where(
-      and(
-        eq(aiAnalysis.entityKind, "image"),
-        eq(aiAnalysis.entityId, imageId),
-        eq(aiAnalysis.feature, "image-description"),
-        notDeleted(aiAnalysis),
-      ),
-    )
-    .orderBy(desc(aiAnalysis.createdAt), desc(aiAnalysis.id));
+  const history = await loadImageDescriptionHistory(db, imageId);
   const analyses = descriptionAnalyses(history, source.sha256);
   const correction = await readConfirmedDescription(db, imageId);
   return {

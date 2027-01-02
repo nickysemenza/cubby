@@ -3,7 +3,13 @@ import type {
   SearchResultGroup,
 } from "@cubby/schemas/search";
 import { cn } from "cn";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 import {
   FoldedSiblingRowContent,
@@ -41,6 +47,38 @@ const PREVIEW_DWELL_MS = 180;
  * Renders synchronously from the SearchDocument payload and lazy-loads full
  * Product placements only after a short dwell.
  */
+function InspectorChildButton({
+  leading,
+  title,
+  detail,
+  snippet,
+  trailing,
+  onClick,
+}: {
+  leading?: ReactNode;
+  title: ReactNode;
+  detail: ReactNode;
+  snippet?: ReactNode;
+  trailing?: ReactNode;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex w-full items-center gap-2 rounded-sm border border-border/80 bg-background/70 px-2.5 py-1.5 text-left text-xs hover:bg-accent"
+    >
+      {leading}
+      <div className="min-w-0 flex-1">
+        <div className="truncate font-medium text-foreground">{title}</div>
+        <div className="truncate text-2xs text-muted-foreground">{detail}</div>
+        {snippet}
+      </div>
+      {trailing}
+    </button>
+  );
+}
+
 export function SearchInspectorPane({
   group,
   onSelect,
@@ -332,31 +370,26 @@ export function SearchInspectorPane({
                       ) : (
                         <div className="space-y-1">
                           {inventoryChildren.map((child) => (
-                            <button
+                            <InspectorChildButton
                               key={child.key}
-                              type="button"
                               onClick={() => onSelect(child.destination)}
-                              className="flex w-full items-center gap-2 rounded-sm border border-border/80 bg-background/70 px-2.5 py-1.5 text-left text-xs hover:bg-accent"
-                            >
-                              {child.media ? (
-                                <SearchResultMedia item={child.media} />
-                              ) : (
-                                <LocationIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                              )}
-                              <div className="min-w-0 flex-1">
-                                <div className="truncate font-medium text-foreground">
-                                  {child.title}
-                                </div>
-                                <div className="truncate text-2xs text-muted-foreground">
-                                  {child.detail}
-                                </div>
-                              </div>
-                              {child.code ? (
-                                <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-                                  {child.code}
-                                </span>
-                              ) : null}
-                            </button>
+                              leading={
+                                child.media ? (
+                                  <SearchResultMedia item={child.media} />
+                                ) : (
+                                  <LocationIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                                )
+                              }
+                              title={child.title}
+                              detail={child.detail}
+                              trailing={
+                                child.code ? (
+                                  <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                                    {child.code}
+                                  </span>
+                                ) : null
+                              }
+                            />
                           ))}
                         </div>
                       )}
@@ -371,32 +404,33 @@ export function SearchInspectorPane({
                       </div>
                       <div className="space-y-1">
                         {activityChildren.map((child) => (
-                          <button
+                          <InspectorChildButton
                             key={child.key}
-                            type="button"
                             onClick={() => onSelect(child.destination)}
-                            className="flex w-full items-center gap-2 rounded-sm border border-border/80 bg-background/70 px-2.5 py-1.5 text-left text-xs hover:bg-accent"
-                          >
-                            {child.media ? (
-                              <SearchResultMedia item={child.media} />
-                            ) : null}
-                            <div className="min-w-0 flex-1">
-                              <div className="truncate font-medium text-foreground">
-                                {child.title}
-                              </div>
-                              <div className="truncate text-2xs text-muted-foreground">
+                            leading={
+                              child.media ? (
+                                <SearchResultMedia item={child.media} />
+                              ) : null
+                            }
+                            title={child.title}
+                            detail={
+                              <>
                                 {child.detail} · {child.match!.matchReason}
-                              </div>
-                              {child.match!.matchSnippet && (
+                              </>
+                            }
+                            snippet={
+                              child.match!.matchSnippet ? (
                                 <div className="line-clamp-2 text-xs text-muted-foreground">
                                   <MatchSnippet
                                     snippet={child.match!.matchSnippet}
                                   />
                                 </div>
-                              )}
-                            </div>
-                            <ForwardIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                          </button>
+                              ) : null
+                            }
+                            trailing={
+                              <ForwardIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                            }
+                          />
                         ))}
                       </div>
                     </div>

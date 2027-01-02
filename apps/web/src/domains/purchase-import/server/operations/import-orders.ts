@@ -56,6 +56,10 @@ import {
 } from "~/domains/mail/server/repo/retained-mail";
 import { amazonAsin } from "~/domains/product/server/repo/amazon-asin";
 import {
+  liveProductBrandJoin,
+  productCandidateIdentityColumns,
+} from "~/domains/product/server/repo/candidate-identity-select";
+import {
   externalIdKey,
   findProductsByExternalIds,
   type ProductHit,
@@ -803,21 +807,12 @@ export async function prepareProductCandidates(
   const selectCandidateIdentities = (whereClause: SQL | undefined) =>
     database
       .select({
-        id: product.id,
-        shortcode: product.shortcode,
-        name: product.name,
-        aliases: product.aliases,
-        brandId: product.brandId,
+        ...productCandidateIdentityColumns,
         brandName: vendor.name,
-        categoryId: product.categoryId,
-        model: product.model,
-        size: product.size,
-        color: product.color,
-        fit: product.fit,
         ...productVariantColumns,
       })
       .from(product)
-      .leftJoin(vendor, and(eq(vendor.id, product.brandId), notDeleted(vendor)))
+      .leftJoin(vendor, liveProductBrandJoin)
       .where(and(notDeleted(product), whereClause));
   const brandPoolPromise: Promise<CandidateIdentityRow[]> =
     selectCandidateIdentities(

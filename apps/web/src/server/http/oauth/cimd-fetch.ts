@@ -1,6 +1,8 @@
 import type { ClientMetadataResourceFetch } from "@better-auth/oauth-provider";
 import ipaddr from "ipaddr.js";
 
+import { readBoundedStream } from "~/server/external-fetch";
+
 /**
  * Cap metadata & JWKS fetches at 64 KiB: `@better-auth/cimd` applies its own
  * 5 KiB cap to client metadata documents, while `jwks_uri` endpoints need up
@@ -69,34 +71,7 @@ export async function readStreamWithLimit(
   maxBytes: number,
   onLimitExceeded: () => Error,
 ): Promise<Uint8Array<ArrayBuffer>> {
-  if (!body) {
-    return new Uint8Array(new ArrayBuffer(0));
-  }
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => undefined);
-        throw onLimitExceeded();
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const combined = new Uint8Array(new ArrayBuffer(total));
-  let offset = 0;
-  for (const chunk of chunks) {
-    combined.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return combined;
+  return readBoundedStream(body, maxBytes, onLimitExceeded);
 }
 
 /**
