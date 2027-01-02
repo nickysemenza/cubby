@@ -263,7 +263,8 @@ private struct StatusPillSpecimen: View {
                     StatusPill(text: "Neutral", tone: .neutral, symbol: .incomplete)
                     StatusPill(text: "Complete", tone: .positive, symbol: .success)
                     StatusPill(text: "Needs data", tone: .warning, symbol: .warning).symbolVariant(.fill)
-                    StatusPill(text: "Overdue", tone: .destructive, symbol: .calories).symbolVariant(.fill)
+                    StatusPill(text: "Overdue", tone: .urgency, symbol: .overdue).symbolVariant(.fill)
+                    StatusPill(text: "Error", tone: .destructive, symbol: .error).symbolVariant(.fill)
                     StatusPill(
                         text: config.worstCase ? "Bulk dry-goods & specialty baking" : "Dry goods",
                         color: CubbyTokens.categoryRamp[2],
@@ -332,7 +333,7 @@ private struct SeparatorSpecimen: View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
             Text(config.pick("Full bleed", "Full bleed, between two blocks that share one sheet"))
             Separator()
-            Text("Inset to the row's text").padding(.leading, CubbyTokens.Space.md)
+            Text("Inset to the row’s text").padding(.leading, CubbyTokens.Space.md)
             Separator(inset: CubbyTokens.Space.md)
             HStack(spacing: CubbyTokens.Space.md) {
                 Text("$41.90")

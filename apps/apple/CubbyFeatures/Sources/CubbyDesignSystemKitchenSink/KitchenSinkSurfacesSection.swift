@@ -263,7 +263,7 @@ private struct ScreenStyleSpecimen: View {
             Text("ActionFailureNotice").cubbyEyebrow()
             WellInset {
                 ActionFailureNotice(
-                    title: "Couldn't save changes",
+                    title: "Couldn’t save changes",
                     diagnostic: KitchenSinkFixtures.sampleDiagnostic(worstCase: config.worstCase),
                     canRetry: true
                 ) {

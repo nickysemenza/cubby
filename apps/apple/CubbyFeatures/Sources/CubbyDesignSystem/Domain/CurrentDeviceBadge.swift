@@ -12,14 +12,18 @@ package struct CurrentDeviceBadge: View {
     package var body: some View {
         Text(label)
             .font(.caption.weight(.semibold))
-            .foregroundStyle(CubbyTokens.interaction)
+            .foregroundStyle(CubbyTokens.foreground)
             .padding(.horizontal, CubbyTokens.Space.sm)
             .padding(.vertical, CubbyTokens.Space.xs)
             .background(
                 RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous)
-                    .fill(CubbyTokens.interaction.opacity(0.14))
+                    .fill(CubbyTokens.linkSurface)
             )
-            .fixedSize()
+            .overlay(
+                RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous)
+                    .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
+            )
+            .fixedSize(horizontal: false, vertical: true)
             .accessibilityLabel(label)
     }
 }

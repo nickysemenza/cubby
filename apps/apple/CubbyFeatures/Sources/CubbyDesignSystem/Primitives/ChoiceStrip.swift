@@ -53,8 +53,7 @@ package struct ChoiceStrip<Value: Hashable>: View {
 
         private var strip: some View {
             HStack(spacing: CubbyTokens.Space.xs) {
-                ForEach(0..<options.count, id: \.self) { index in
-                    let option = options[index]
+                ForEach(options, id: \.value) { option in
                     let isOn = option.value == selection
                     Button {
                         selection = option.value
@@ -88,8 +87,8 @@ package struct ChoiceStrip<Value: Hashable>: View {
     #else
         private var segmentedPicker: some View {
             Picker(title, selection: $selection) {
-                ForEach(0..<options.count, id: \.self) { index in
-                    Text(options[index].label).tag(options[index].value)
+                ForEach(options, id: \.value) { option in
+                    Text(option.label).tag(option.value)
                 }
             }
             .pickerStyle(.segmented)
@@ -98,8 +97,7 @@ package struct ChoiceStrip<Value: Hashable>: View {
 
         private var compactStrip: some View {
             HStack(spacing: CubbyTokens.Space.xs) {
-                ForEach(0..<options.count, id: \.self) { index in
-                    let option = options[index]
+                ForEach(options, id: \.value) { option in
                     let isOn = option.value == selection
                     Button {
                         selection = option.value
@@ -115,7 +113,7 @@ package struct ChoiceStrip<Value: Hashable>: View {
                             .background(
                                 Capsule().fill(isOn ? CubbyTokens.surface : Color.clear)
                             )
-                            .frame(minHeight: CubbyTokens.hitTarget)
+                            .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)

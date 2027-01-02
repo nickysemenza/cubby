@@ -128,6 +128,15 @@ private struct KitchenSinkTokensSpecimen: View {
                 )
                 let rows: [(String, Font, String)] = [
                     ("cubbyDisplay", .cubbyDisplay, config.pick("Today", sample)),
+                    ("cubbyEditorialDisplay", .cubbyEditorialDisplay, config.pick("Roast Chicken", sample)),
+                    ("cubbyEditorialHeadline", .cubbyEditorialHeadline, config.pick("Nutrition", sample)),
+                    (
+                        "cubbyEditorialBody", .cubbyEditorialBody,
+                        config.pick(
+                            "Rest ten minutes before carving so the juices settle.",
+                            "Rest ten minutes on a warm board before carving so the juices settle cleanly across the grain."
+                        )
+                    ),
                     ("cubbyHeadline", .cubbyHeadline, sample),
                     ("cubbyTitle", .cubbyTitle, sample),
                     ("cubbyBody", .cubbyBody, sample),
@@ -173,6 +182,8 @@ private struct KitchenSinkTokensSpecimen: View {
 
 private struct KitchenSinkListDensitySpecimen: View {
     let config: KitchenSinkConfig
+    @ScaledMetric(relativeTo: .body) private var baseHeight: CGFloat = 110
+    @ScaledMetric(relativeTo: .body) private var expandedHeight: CGFloat = 145
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
@@ -185,7 +196,7 @@ private struct KitchenSinkListDensitySpecimen: View {
             }
             .listStyle(.inset)
             .cubbySectionStyle()
-            .frame(height: 110)
+            .frame(height: baseHeight)
 
             List {
                 Section("Compact detail") {
@@ -197,7 +208,7 @@ private struct KitchenSinkListDensitySpecimen: View {
             }
             .listStyle(.inset)
             .cubbyDetailDensity()
-            .frame(height: config.pick(110, 145))
+            .frame(height: config.pick(baseHeight, expandedHeight))
         }
     }
 }

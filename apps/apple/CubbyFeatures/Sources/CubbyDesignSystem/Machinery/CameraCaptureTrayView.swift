@@ -51,6 +51,10 @@ package struct CameraCaptureTrayView: View {
     package var showsShutter = true
     package let onShutter: () -> Void
     package let onReview: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.previewReduceMotion) private var previewReduceMotion
+
+    private var reduceMotion: Bool { systemReduceMotion || previewReduceMotion }
 
     package init(
         tag: Binding<CaptureTag>, shots: [CaptureTrayShot], isCapturing: Bool = false,
@@ -149,7 +153,7 @@ package struct CameraCaptureTrayView: View {
                             )
                             .overlay(alignment: .bottomTrailing) {
                                 Image(shot.tag.symbol)
-                                    .font(.system(size: 9, weight: .bold))
+                                    .font(.caption2.weight(.bold))
                                     .padding(CubbyTokens.Space.xs)
                                     .background(.ultraThinMaterial, in: Circle())
                                     .padding(CubbyTokens.Space.xs)
@@ -160,7 +164,12 @@ package struct CameraCaptureTrayView: View {
             }
             .scrollIndicators(.hidden)
             .onChange(of: shots.last?.id) { _, last in
-                if let last { withAnimation(.snappy) { proxy.scrollTo(last, anchor: .trailing) } }
+                guard let last else { return }
+                if reduceMotion {
+                    proxy.scrollTo(last, anchor: .trailing)
+                } else {
+                    withAnimation(.snappy) { proxy.scrollTo(last, anchor: .trailing) }
+                }
             }
         }
         .accessibilityElement(children: .ignore)

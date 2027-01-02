@@ -81,6 +81,8 @@ package enum CubbyTokens {
     // MARK: Condition.
 
     package static let positive = Color("Positive")
+    /// Text and glyphs on a `positive` fill: white in Light, near-black in Warm Dark.
+    package static let onPositive = Color("OnAccent")
     package static let positiveSurface = Color("PositiveSurface")
     package static let warning = Color("Warning")
     package static let warningInk = Color("WarningInk")

@@ -105,10 +105,7 @@ package struct KitchenSinkSpecimenCard<Content: View>: View {
                     .foregroundStyle(style.secondaryInk)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Rectangle()
-                .fill(style.hairline)
-                .frame(height: CubbyTokens.hairlineWidth)
-                .accessibilityHidden(true)
+            Separator()
             content
         }
         .frame(maxWidth: .infinity, alignment: .leading)

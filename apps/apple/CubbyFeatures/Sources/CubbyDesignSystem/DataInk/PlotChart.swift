@@ -45,7 +45,10 @@ package struct PlotChart: View {
     private let title: String
     private let height: CGFloat
     @Binding private var selection: MarkSelection
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.previewReduceMotion) private var previewReduceMotion
+
+    private var reduceMotion: Bool { systemReduceMotion || previewReduceMotion }
 
     package init(
         frame: PlotFrame, mode: PlotChartMode, title: String, selection: Binding<MarkSelection>,
@@ -60,7 +63,7 @@ package struct PlotChart: View {
 
     package var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            PlotReadoutHeader(frame: frame, reading: reading)
+            PlotReadoutHeader(frame: frame, reading: reading) { selection.release() }
             if mode == .donut { donut } else { timeChart }
         }
     }
@@ -298,32 +301,46 @@ package struct PlotChart: View {
             },
             locate: { point, size in
                 PlotAxis.slice(at: point, in: size, weights: weights).map { ids[$0] }
-            })
+            }
+        )
+        .accessibilityChartDescriptor(PlotDonutAudioGraph(title: title, frame: frame, slices: slices))
     }
 }
 
 /// The fixed-height line over a `PlotChart`: the window at rest; the read bucket's label, total
-/// and leading lanes while reading; and the lock glyph once a reading is locked.
+/// and leading lanes while reading; and an accessible Unlock button once a reading is locked.
 private struct PlotReadoutHeader: View {
     let frame: PlotFrame
     let reading: PlotReading
+    let onUnlock: () -> Void
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+        HStack(spacing: CubbyTokens.Space.sm) {
             figures
                 // The chart already speaks the active reading.
                 .accessibilityHidden(reading.bucket != nil || reading.lane != nil)
             Spacer(minLength: 0)
             if reading.locked {
-                Image(.lock).imageScale(.small).foregroundStyle(CubbyTokens.graphiteSecondary)
-                    .help("Locked. Press Escape or click again to release.")
-                    .accessibilityHidden(true)
+                Button(action: onUnlock) {
+                    Image(.lock)
+                        .imageScale(.small)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        .frame(
+                            minWidth: CubbyTokens.hitTarget,
+                            minHeight: CubbyTokens.hitTarget,
+                            alignment: .trailing
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Locked. Tap or press Escape to release.")
+                .accessibilityLabel("Unlock selected reading")
             }
         }
         .font(.caption.monospacedDigit())
         .lineLimit(1)
         .minimumScaleFactor(0.8)
-        .frame(minHeight: CubbyTokens.hitTarget * 0.75, alignment: .leading)
+        .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
     }
 
     @ViewBuilder private var figures: some View {
@@ -388,7 +405,7 @@ package struct PlotLegend<Trailing: View>: View {
         VStack(spacing: 0) {
             ForEach(Array(lanes.enumerated()), id: \.element.id) { index, lane in
                 if index > 0 {
-                    Rectangle().fill(CubbyTokens.hairline).frame(height: CubbyTokens.hairlineWidth)
+                    Separator()
                 }
                 row(lane, bucket: bucket, parts: parts)
             }
@@ -400,7 +417,9 @@ package struct PlotLegend<Trailing: View>: View {
             bucket.map { bucket in lane.points.first { $0.id == bucket.key }?.valueText ?? "—" }
             ?? lane.figureText
         let isSlice = mode == .donut && parts.contains { $0.id == lane.id }
-        return HStack(spacing: CubbyTokens.Space.sm) {
+        let isSelected = isSlice && selection.active == lane.id
+        let share = isSlice ? PlotAdapter.share(lane, of: parts) : nil
+        let info = HStack(spacing: CubbyTokens.Space.sm) {
             ChartSwatch(style: lane.style)
             VStack(alignment: .leading, spacing: 0) {
                 Text(lane.label)
@@ -413,16 +432,34 @@ package struct PlotLegend<Trailing: View>: View {
                 }
             }
             Spacer(minLength: CubbyTokens.Space.sm)
-            if isSlice {
-                Text(PlotAdapter.share(lane, of: parts)).foregroundStyle(CubbyTokens.graphiteSecondary)
+            if let share {
+                Text(share).foregroundStyle(CubbyTokens.graphiteSecondary)
             }
             Text(value).foregroundStyle(CubbyTokens.foreground)
+        }
+        .frame(maxWidth: .infinity, minHeight: CubbyTokens.hitTarget, alignment: .leading)
+        .contentShape(Rectangle())
+
+        return HStack(spacing: CubbyTokens.Space.sm) {
+            if isSlice {
+                Button {
+                    selection.toggle(lane.id)
+                } label: {
+                    info
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .accessibilityHint(
+                    selection.locked == lane.id
+                        ? "Releases this slice" : "Locks this slice on the chart")
+            } else {
+                info
+            }
             trailing(lane, bucket)
         }
         .font(.callout.monospacedDigit())
         .frame(minHeight: CubbyTokens.hitTarget)
-        .background(isSlice && selection.active == lane.id ? CubbyTokens.well : .clear)
-        .contentShape(Rectangle())
+        .background(isSelected ? CubbyTokens.well : .clear)
         .onHover { hovering in
             guard isSlice, !selection.isLocked else { return }
             selection.preview(hovering ? lane.id : nil)
@@ -501,5 +538,35 @@ private struct PlotAudioGraph: AXChartDescriptorRepresentable {
                     dataPoints: lane.points.map { AXDataPoint(x: $0.label, y: $0.value, label: $0.valueText) }
                 )
             })
+    }
+}
+
+/// VoiceOver's audio graph and data table for a donut chart's positive slices.
+private struct PlotDonutAudioGraph: AXChartDescriptorRepresentable {
+    let title: String
+    let frame: PlotFrame
+    let slices: [PlotLane]
+
+    func makeChartDescriptor() -> AXChartDescriptor {
+        let maxValue = slices.compactMap(\.figure).max() ?? 0
+        let high = maxValue > 0 ? maxValue : 1
+        let unit = slices.first?.unit ?? frame.lanes.first?.unit ?? .count
+        return AXChartDescriptor(
+            title: title, summary: frame.summary,
+            xAxis: AXCategoricalDataAxisDescriptor(
+                title: "Category", categoryOrder: slices.map(\.label)),
+            yAxis: AXNumericDataAxisDescriptor(
+                title: "Value", range: 0...high, gridlinePositions: [],
+                valueDescriptionProvider: { PlotAdapter.format($0, unit: unit) }),
+            additionalAxes: [],
+            series: [
+                AXDataSeriesDescriptor(
+                    name: title, isContinuous: false,
+                    dataPoints: slices.map { lane in
+                        AXDataPoint(
+                            x: lane.label, y: lane.figure ?? 0,
+                            label: "\(lane.figureText), \(PlotAdapter.share(lane, of: slices))")
+                    })
+            ])
     }
 }

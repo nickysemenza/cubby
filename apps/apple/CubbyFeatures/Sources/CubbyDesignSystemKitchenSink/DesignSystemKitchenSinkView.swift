@@ -75,7 +75,7 @@ package struct DesignSystemKitchenSinkView: View {
     package var body: some View {
         VStack(spacing: 0) {
             sandboxControlsBar
-            Divider()
+            Separator()
             ScrollView {
                 Group {
                     if effectiveAppearance == .sideBySide {
@@ -127,6 +127,8 @@ package struct DesignSystemKitchenSinkView: View {
                         } label: {
                             Image(.clear)
                                 .foregroundStyle(style.secondaryInk)
+                                .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Clear search")
@@ -146,8 +148,8 @@ package struct DesignSystemKitchenSinkView: View {
                             Text(option.title)
                                 .font(.caption.weight(selected ? .semibold : .medium))
                                 .foregroundStyle(selected ? style.onAccent : style.ink)
-                                .padding(.horizontal, CubbyTokens.Space.sm + 2)
-                                .padding(.vertical, 5)
+                                .padding(.horizontal, CubbyTokens.Space.md)
+                                .padding(.vertical, CubbyTokens.Space.xs)
                                 .background(
                                     Capsule().fill(selected ? style.accent : style.sheet)
                                 )
@@ -157,6 +159,8 @@ package struct DesignSystemKitchenSinkView: View {
                                         lineWidth: CubbyTokens.hairlineWidth
                                     )
                                 )
+                                .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -177,13 +181,17 @@ package struct DesignSystemKitchenSinkView: View {
 
                 Toggle("Worst-case", isOn: $worstCase)
                     .toggleStyle(.switch)
-                    .controlSize(.small)
+                    #if os(macOS)
+                        .controlSize(.small)
+                    #endif
                     .font(.caption.weight(.medium))
                     .fixedSize()
 
                 Toggle("Reduce motion", isOn: $reduceMotion)
                     .toggleStyle(.switch)
-                    .controlSize(.small)
+                    #if os(macOS)
+                        .controlSize(.small)
+                    #endif
                     .font(.caption.weight(.medium))
                     .fixedSize()
             }

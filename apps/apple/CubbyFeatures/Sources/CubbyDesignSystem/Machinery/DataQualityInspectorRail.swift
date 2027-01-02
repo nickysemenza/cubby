@@ -127,10 +127,13 @@ package struct DataQualityInspectorRail<Header: View>: View {
                     .accessibilityHidden(true)
             }
             if let onExplain {
-                Button("Explain score", action: onExplain)
-                    .buttonStyle(.borderless)
-                    .font(.caption)
-                    .frame(minHeight: CubbyTokens.hitTarget)
+                Button(action: onExplain) {
+                    Text("Explain score")
+                        .font(.caption)
+                        .frame(minHeight: CubbyTokens.hitTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
             }
             if let error {
                 Text(error).font(.caption).foregroundStyle(CubbyTokens.destructive)
@@ -165,6 +168,7 @@ package struct DataQualityInspectorRail<Header: View>: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(CubbyTokens.Space.sm)
+                        .frame(minHeight: CubbyTokens.hitTarget)
                         .sunroomSurface(.sheet)
                         .overlay(alignment: .leading) {
                             if selection.active == gap.id {

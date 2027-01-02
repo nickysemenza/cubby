@@ -49,15 +49,14 @@ package struct ErrorReportSheet: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 HStack {
                     DiagnosticCopyButton(title: "Copy details", text: diagnostic.copyableReport)
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.cubbySecondary)
                     Spacer()
                     if let onRetry {
                         Button(SharedCopy.Failure.retry) {
                             onRetry()
                             close()
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(CubbyTokens.interaction)
+                        .buttonStyle(.cubbyPrimary)
                     }
                 }
                 .padding(CubbyTokens.Space.md)
@@ -72,8 +71,8 @@ package struct ErrorReportSheet: View {
 
     private var headerIcon: (symbol: CubbyIcon, tint: Color) {
         switch diagnostic.title {
-        case "Offline": (.offline, CubbyTokens.warning)
-        case "Request timed out": (.overdue, CubbyTokens.warning)
+        case "Offline": (.offline, CubbyTokens.warningInk)
+        case "Request timed out": (.overdue, CubbyTokens.warningInk)
         default: (diagnostic.httpStatus == 426 ? .update : .error, CubbyTokens.destructive)
         }
     }
@@ -102,8 +101,8 @@ package struct ErrorReportSheet: View {
     }
 
     private func badges(_ pills: [String]) -> some View {
-        ForEach(pills.indices, id: \.self) { index in
-            Text(pills[index])
+        ForEach(pills.stableKeyed(by: \.self)) { item in
+            Text(item.value)
                 .font(.caption2.monospaced())
                 .padding(.horizontal, CubbyTokens.Space.sm).padding(.vertical, CubbyTokens.Space.xs)
                 .background(
@@ -136,6 +135,8 @@ package struct ErrorReportSheet: View {
                 if let url {
                     Link(destination: url) {
                         Label(label, icon: .externalLink)
+                            .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(CubbyTokens.interaction)
@@ -143,12 +144,12 @@ package struct ErrorReportSheet: View {
                     Text(label).font(.caption)
                 }
                 if let id {
-                    HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                    HStack(alignment: .center, spacing: CubbyTokens.Space.xs) {
                         Text(id)
                             .font(.caption.monospaced())
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
-                        DiagnosticCopyButton(title: "Copy \(label) ID", text: id)
+                        DiagnosticCopyButton(title: "Copy \(label) ID", text: id, expandHitTarget: true)
                             .labelStyle(.iconOnly)
                             .buttonStyle(.borderless)
                             .font(.caption)
@@ -187,8 +188,12 @@ package struct ErrorReportSheet: View {
         if !diagnostic.validationIssues.isEmpty {
             SheetCard {
                 Text("Validation issues").font(.headline)
-                ForEach(diagnostic.validationIssues.indices, id: \.self) { index in
-                    let issue = diagnostic.validationIssues[index]
+                ForEach(
+                    diagnostic.validationIssues.stableKeyed {
+                        "\($0.path.joined(separator: "."))|\($0.code)|\($0.message)"
+                    }
+                ) { item in
+                    let issue = item.value
                     VStack(alignment: .leading) {
                         Text("\(issue.path.joined(separator: ".")) [\(issue.code)]").font(
                             .footnote.monospaced())
@@ -204,8 +209,12 @@ package struct ErrorReportSheet: View {
         if !diagnostic.causes.isEmpty {
             SheetCard {
                 Text("Causes & stack traces").font(.headline)
-                ForEach(diagnostic.causes.indices, id: \.self) { index in
-                    let cause = diagnostic.causes[index]
+                ForEach(
+                    diagnostic.causes.stableKeyed {
+                        "\($0.name)|\($0.code ?? "")|\($0.status.map(String.init) ?? "")|\($0.message)"
+                    }
+                ) { item in
+                    let cause = item.value
                     let heading = [cause.name, cause.code.map { "(\($0))" }, cause.status.map { "[\($0)]" }]
                         .compactMap { $0 }.joined(separator: " ")
                     VStack(alignment: .leading) {
@@ -258,14 +267,17 @@ package struct ErrorReportSheet: View {
 package struct DiagnosticCopyButton: View {
     package let title: String
     package let text: () -> String?
+    package let expandHitTarget: Bool
 
-    package init(title: String, text: @escaping () -> String?) {
+    package init(title: String, expandHitTarget: Bool = false, text: @escaping () -> String?) {
         self.title = title
+        self.expandHitTarget = expandHitTarget
         self.text = text
     }
 
-    package init(title: String, text: String) {
+    package init(title: String, text: String, expandHitTarget: Bool = false) {
         self.title = title
+        self.expandHitTarget = expandHitTarget
         self.text = { text }
     }
 
@@ -278,6 +290,11 @@ package struct DiagnosticCopyButton: View {
             copied = true
         } label: {
             Label(copied ? SharedCopy.Diagnostics.copied : title, icon: copied ? .check : .copy)
+                .frame(
+                    minWidth: expandHitTarget ? CubbyTokens.hitTarget : nil,
+                    minHeight: expandHitTarget ? CubbyTokens.hitTarget : nil
+                )
+                .contentShape(Rectangle())
         }
         .task(id: copied) {
             guard copied else { return }

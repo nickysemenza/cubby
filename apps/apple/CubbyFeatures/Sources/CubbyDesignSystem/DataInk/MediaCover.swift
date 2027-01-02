@@ -99,6 +99,7 @@ package struct MediaCover: View {
             .overlay {
                 if isUploading {
                     ZStack {
+                        // token-ok: dark photo scrim behind white upload spinner
                         Color.black.opacity(0.28)
                         LoadingIndicator.spinner(label: "Loading image")
                             .tint(.white)

@@ -76,20 +76,32 @@ package struct ChipCluster<Item, ID: Hashable, Chip: View>: View {
                 showsHidden = true
             } label: {
                 text.fixedSize()
-                    .padding(.vertical, CubbyTokens.Space.xs)
-                    .contentShape(Rectangle().inset(by: -CubbyTokens.Space.sm))
+                    .frame(
+                        minWidth: CubbyTokens.hitTarget,
+                        minHeight: CubbyTokens.hitTarget,
+                        alignment: .leading
+                    )
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
             .help(names)
             .accessibilityLabel("\(count) more: \(names)")
             .popover(isPresented: $showsHidden) {
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                let list = VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                     ForEach(hidden, id: id) { chip($0) }
                     if count > hidden.count {
                         Text("\(count - hidden.count) more").font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 .padding(CubbyTokens.Space.md)
+
+                ViewThatFits(in: .vertical) {
+                    list
+                    ScrollView {
+                        list
+                    }
+                }
+                .frame(maxHeight: 320)
                 .presentationCompactAdaptation(.popover)
             }
         }

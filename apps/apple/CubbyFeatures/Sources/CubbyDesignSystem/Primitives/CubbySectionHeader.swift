@@ -37,55 +37,48 @@ package struct CubbySectionHeader<Trailing: View>: View {
         self.trailing = trailing()
     }
 
+    private var hasTrailing: Bool { Trailing.self != EmptyView.self }
+
     package var body: some View {
-        switch style {
-        case .section:
-            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                titleLabel
-                    .font(.cubbyTitle)
-                    .foregroundStyle(CubbyTokens.foreground)
-                countView
+        let row = HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+            headingGroup
+            if hasTrailing || style == .section || style == .editorial {
                 Spacer(minLength: CubbyTokens.Space.sm)
                 trailing
             }
-            .accessibilityAddTraits(.isHeader)
-        case .group:
-            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+        }
+        if hasTrailing {
+            row.accessibilityElement(children: .contain)
+        } else {
+            row
+        }
+    }
+
+    private var headingGroup: some View {
+        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+            switch style {
+            case .section:
+                titleLabel
+                    .font(.cubbyTitle)
+                    .foregroundStyle(CubbyTokens.foreground)
+            case .group:
                 titleLabel
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(CubbyTokens.foreground)
-                countView
-                if Trailing.self != EmptyView.self {
-                    Spacer(minLength: CubbyTokens.Space.sm)
-                    trailing
-                }
-            }
-            .accessibilityElement(children: Trailing.self == EmptyView.self ? .combine : .contain)
-            .accessibilityAddTraits(.isHeader)
-        case .inspector:
-            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+            case .inspector:
                 Text(title.uppercased())
                     .font(.caption2.weight(.semibold))
                     .tracking(0.6)
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
-                countView
-                if Trailing.self != EmptyView.self {
-                    Spacer(minLength: CubbyTokens.Space.sm)
-                    trailing
-                }
-            }
-            .accessibilityAddTraits(.isHeader)
-        case .editorial:
-            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+            case .editorial:
                 titleLabel
                     .font(.cubbyEditorialHeadline)
                     .foregroundStyle(CubbyTokens.foreground)
-                countView
-                Spacer(minLength: CubbyTokens.Space.sm)
-                trailing
             }
-            .accessibilityAddTraits(.isHeader)
+            countView
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
 
     @ViewBuilder private var titleLabel: some View {
