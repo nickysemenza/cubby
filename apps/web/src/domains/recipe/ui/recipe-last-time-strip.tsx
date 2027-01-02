@@ -12,6 +12,7 @@ import { safeConvertAmount } from "~/lib/recipe-costing";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
 import { Button } from "~/ui/primitives/button";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -113,19 +114,13 @@ export function RecipeLastTimeStrip({
   return (
     <Stack gap="sm" className="print:hidden">
       {failed.map(({ label, query }) => (
-        <Alert key={label} variant="warning">
-          <AlertDescription>
-            Couldn’t load {label}.{" "}
-            <Button
-              type="button"
-              size="xs"
-              variant="link"
-              onClick={() => void query.refetch()}
-            >
-              Retry {label}
-            </Button>
-          </AlertDescription>
-        </Alert>
+        <InlineLoadFailure
+          key={label}
+          title={label}
+          error={query.error}
+          isRetrying={query.isFetching}
+          onRetry={() => void query.refetch()}
+        />
       ))}
       {potTip ? (
         <Alert variant="warning">
@@ -174,7 +169,7 @@ export function RecipeLastTimeStrip({
             ) : null}
           </Row>
           {latest.cookNote ? (
-            <p className="m-0 font-editorial text-sm text-foreground">
+            <p className="m-0 max-w-prose font-editorial text-sm text-foreground">
               “{latest.cookNote}”
             </p>
           ) : null}

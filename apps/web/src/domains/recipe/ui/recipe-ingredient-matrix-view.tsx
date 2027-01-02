@@ -18,13 +18,13 @@ export const RecipeIngredientMatrixView = memo(
       <Panel tone="default" className="space-y-4 p-4 sm:p-6">
         <header className="mb-4 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
           <div>
-            <h2 className="my-0 font-heading text-2xl font-semibold tracking-tight">
+            <h2 className="my-0 font-editorial text-2xl font-semibold tracking-tight">
               {recipe.name}
             </h2>
             <span className="eyebrow">Ingredient × component</span>
           </div>
           {recipe.yield ? (
-            <span className="font-heading text-sm text-primary">
+            <span className="font-editorial text-sm text-primary">
               Yields {formatYield(recipe.yield)}
             </span>
           ) : null}

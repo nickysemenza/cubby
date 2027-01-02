@@ -25,6 +25,7 @@ import { Checkbox } from "~/ui/primitives/checkbox";
 import { Description } from "~/ui/primitives/description";
 import { DialogTrigger } from "~/ui/primitives/dialog";
 import { Label } from "~/ui/primitives/label";
+import { Skeleton } from "~/ui/primitives/skeleton";
 import {
   Tooltip,
   TooltipContent,
@@ -36,8 +37,13 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import { ConversionCapabilitiesSummary } from "./conversion-capabilities-summary";
 import { kindIconFor } from "./kind-icons";
-import { UnitMappingGraph } from "./unit-mapping-graph";
 import { UnitMappingsTable } from "./unitmappingstable";
+
+const UnitMappingGraph = React.lazy(() =>
+  import("./unit-mapping-graph").then((m) => ({
+    default: m.UnitMappingGraph,
+  })),
+);
 
 const formSchema = z.object({
   amount: amount,
@@ -234,17 +240,26 @@ function ConversionDialogContent({
           />
 
           <Stack gap="sm">
-            <h4 className="text-sm font-medium">Conversion Graph</h4>
-            <UnitMappingGraph
-              mappings={displayMappings}
-              includeNutrients={showNutrients}
-              height={220}
-            />
+            <h3 className="text-sm font-medium">Conversion graph</h3>
+            <React.Suspense
+              fallback={
+                <Skeleton
+                  className="w-full rounded-sheet"
+                  style={{ height: 220 }}
+                />
+              }
+            >
+              <UnitMappingGraph
+                mappings={displayMappings}
+                includeNutrients={showNutrients}
+                height={220}
+              />
+            </React.Suspense>
           </Stack>
         </div>
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <Stack gap="sm">
-            <h4 className="text-sm font-medium">Available Unit Mappings</h4>
+            <h3 className="text-sm font-medium">Available unit mappings</h3>
             <UnitMappingsTable
               mappings={filteredMappings}
               kinds={kinds}
@@ -260,7 +275,7 @@ function ConversionDialogContent({
                 onClose();
               }}
               isPending={false}
-              submitButtonText="Apply"
+              submitButtonText="Close"
               onCancel={onClose}
             >
               <AmountFieldGroup
@@ -271,9 +286,9 @@ function ConversionDialogContent({
               />
             </FormWrapper>
 
-            {Object.keys(conversions).length > 0 && (
+            {Object.keys(conversions).length > 0 ? (
               <Stack gap="sm" className="mt-4">
-                <h4 className="text-sm font-medium">Conversion Results</h4>
+                <h3 className="text-sm font-medium">Conversion results</h3>
                 <Stack gap="sm">
                   {effectiveKinds.map((kind) => {
                     const result = conversions[kind];
@@ -330,6 +345,10 @@ function ConversionDialogContent({
                   })}
                 </Stack>
               </Stack>
+            ) : (
+              <Description size="xs" className="mt-4">
+                Enter a positive amount to preview conversions.
+              </Description>
             )}
           </div>
         </div>
@@ -354,9 +373,9 @@ export function ConversionDialog({
       open={open}
       onOpenChange={setOpen}
       size="2xl"
-      title="Unit Conversion"
+      title="Unit conversion"
       description="Enter an amount to see live conversions to different unit types."
-      primary={{ label: "Apply", form: formId }}
+      cancelLabel="Close"
       trigger={
         <Tooltip>
           <DialogTrigger

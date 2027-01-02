@@ -93,6 +93,8 @@ function IngredientPill({
       data-ingredient-id={ingredientRef.id}
       onPointerEnter={() => onHighlight?.(ingredientRef.id)}
       onPointerLeave={() => onHighlight?.(null)}
+      onFocus={() => onHighlight?.(ingredientRef.id)}
+      onBlur={() => onHighlight?.(null)}
       className={cn(
         "inline-flex items-baseline gap-1 rounded-chip border border-transparent bg-well box-decoration-clone px-1.5 py-px font-medium transition-colors duration-(--brand-motion-fast) ease-cozy",
         highlighted && "border-primary/40 bg-primary/10 text-primary",
@@ -134,10 +136,7 @@ export function RecipeInstructions({
   return (
     <Stack gap="lg">
       {recipe.sections.map((section, sectionIndex) => (
-        <div
-          key={section.id}
-          className="animate-in duration-300 fade-in slide-in-from-bottom-2"
-        >
+        <div key={section.id}>
           <RecipePartHeading
             sectionName={section.name}
             index={sectionIndex}
@@ -166,8 +165,8 @@ export function RecipeInstructions({
                       className={cn(
                         numerals === "mono"
                           ? "w-8 shrink-0 pt-1.5 text-right font-mono text-xs text-muted-foreground tabular-nums"
-                          : "w-8 shrink-0 text-right font-heading text-2xl leading-none font-medium text-primary italic",
-                        isDone && "text-muted-foreground/50",
+                          : "w-8 shrink-0 text-right font-editorial text-2xl leading-none font-medium text-primary italic",
+                        isDone && "text-muted-foreground",
                       )}
                     >
                       {numerals === "mono"
@@ -177,7 +176,7 @@ export function RecipeInstructions({
                     {/* Instruction text with highlighted ingredients and measurements */}
                     <span
                       className={cn(
-                        "flex-1 pt-1 leading-relaxed text-foreground",
+                        "max-w-prose flex-1 pt-1 leading-relaxed text-foreground",
                         isDone && "text-muted-foreground line-through",
                       )}
                     >

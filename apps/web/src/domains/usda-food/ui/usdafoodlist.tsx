@@ -6,9 +6,8 @@ import type { UsdaFoodListRow, USDAFoodSortField } from "@cubby/schemas/usda";
 import { usdaListInput } from "@cubby/schemas/usda";
 import { type DataType, dataTypeLabel } from "@cubby/schemas/usda-food";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo } from "react";
 
-import { UnitMappingDisplay } from "~/domains/units/ui/unit-mapping-display";
 import { EntityRouteLink } from "~/entity/components/entity-ref-link";
 import { EntityShelf } from "~/entity/entity-list/entity-shelf";
 import { ListDisplaySections } from "~/entity/entity-list/list-display-sections";
@@ -41,8 +40,16 @@ import {
 } from "~/ui/data-ink/table/table-features";
 import { Description } from "~/ui/primitives/description";
 import { NoneValue } from "~/ui/primitives/none-value";
+import { Skeleton } from "~/ui/primitives/skeleton";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
 import { FloatingInspectorLayout } from "~/ui/surfaces/floating-inspector";
 import { Stack } from "~/ui/surfaces/stack";
+
+const UnitMappingDisplay = lazy(() =>
+  import("~/domains/units/ui/unit-mapping-display").then((m) => ({
+    default: m.UnitMappingDisplay,
+  })),
+);
 
 type USDAListRow = UsdaFoodListRow & {
   id: string;
@@ -210,7 +217,18 @@ export function USDAFoodList({
             cell: (info) => {
               const owner = info.getValue();
               if (!owner) return <NoneValue />;
-              return <span className="block truncate">{owner}</span>;
+              return (
+                <LazyTooltip content={owner}>
+                  <span
+                    // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Tooltip reveals full truncated brand name to keyboard users.
+                    tabIndex={0}
+                    title={owner}
+                    className="block truncate rounded-chip outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {owner}
+                  </span>
+                </LazyTooltip>
+              );
             },
           }),
         );
@@ -225,9 +243,17 @@ export function USDAFoodList({
                 const category = info.getValue();
                 if (!category) return <NoneValue />;
                 return (
-                  <Description as="span" size="xs" className="block truncate">
-                    {category}
-                  </Description>
+                  <LazyTooltip content={category}>
+                    <Description
+                      as="span"
+                      size="xs"
+                      tabIndex={0}
+                      title={category}
+                      className="block truncate rounded-chip outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      {category}
+                    </Description>
+                  </LazyTooltip>
                 );
               },
             },
@@ -259,7 +285,7 @@ export function USDAFoodList({
           columnHelper.accessor("nutritionInfo", {
             header: "Nutrition",
             meta: {
-              className: "w-80 min-w-80",
+              className: "w-80 min-w-0",
             },
             cell: (info) => {
               const nutrients = info.getValue().nutrientsPer100;
@@ -275,17 +301,21 @@ export function USDAFoodList({
                 const amount = `${trimAmount(value)} ${unit}`;
                 return [unit === "kcal" ? amount : `${label} ${amount}`];
               });
+              const extraCount = Math.max(0, values.length - 3);
+              const tooltipText = `Per ${basis}: ${values.join(", ")} (${total} nutrients total)`;
               return (
-                <Description
-                  as="span"
-                  size="xs"
-                  className="block truncate tabular-nums"
-                  title={`Per ${basis}: ${values.join(", ")} (${total} nutrients total)`}
-                >
-                  {values.length
-                    ? `${basis} · ${values.slice(0, 3).join(" · ")}`
-                    : `${total} nutrients`}
-                </Description>
+                <LazyTooltip content={tooltipText}>
+                  <Description
+                    as="span"
+                    size="xs"
+                    tabIndex={0}
+                    className="block truncate rounded-chip tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {values.length
+                      ? `${basis} · ${values.slice(0, 3).join(" · ")}${extraCount > 0 ? ` · +${extraCount} more` : ""}`
+                      : `${total} nutrients`}
+                  </Description>
+                </LazyTooltip>
               );
             },
           }),
@@ -300,13 +330,15 @@ export function USDAFoodList({
 
               return (
                 <div className="w-full">
-                  <UnitMappingDisplay
-                    mappings={inferredUnitMappings}
-                    title=""
-                    compact
-                    showTier
-                    kinds={USDA_KINDS}
-                  />
+                  <Suspense fallback={<Skeleton className="h-5 w-20" />}>
+                    <UnitMappingDisplay
+                      mappings={inferredUnitMappings}
+                      title=""
+                      compact
+                      showTier
+                      kinds={USDA_KINDS}
+                    />
+                  </Suspense>
                 </div>
               );
             },

@@ -26,7 +26,9 @@ import { WeightIcon } from "~/ui/icons/weight.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { countedProgress, ProgressMeter } from "~/ui/primitives/progress-meter";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
@@ -162,20 +164,18 @@ function ArchiveForMember({
   const now = useDisplayNow() ?? mountedAt;
   if (status.isError)
     return (
-      <Row gap="sm">
-        <Description role="alert">
-          Unable to load Health. Check your member login.
-        </Description>
-        <Button variant="outline" onClick={() => void status.refetch()}>
-          Retry
-        </Button>
-      </Row>
+      <InlineLoadFailure
+        title="Health"
+        error={status.error}
+        isRetrying={status.isFetching}
+        onRetry={() => void status.refetch()}
+      />
     );
   if (!status.data)
-    return (
-      <output>
-        {status.isPaused ? "Health unavailable offline." : "Loading Health…"}
-      </output>
+    return status.isPaused ? (
+      <Description size="xs">Health unavailable offline.</Description>
+    ) : (
+      <LoadingLine label="Loading Health…" />
     );
   const { checks, coverage, owner, types, connected } = status.data;
   const oldest = coverage
@@ -304,10 +304,10 @@ function ArchiveForMember({
                         setSelected(type);
                         setChoosing(false);
                       }}
-                      className="flex w-full items-start gap-2 rounded-md px-2 py-2.5 text-left hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 aria-pressed:bg-accent aria-pressed:ring-1 aria-pressed:ring-primary aria-pressed:ring-inset"
+                      className="group flex w-full items-start gap-2 rounded-md px-2 py-2.5 text-left hover:bg-fill-1 focus-visible:outline-2 focus-visible:-outline-offset-2 aria-pressed:bg-fill-2 aria-pressed:ring-1 aria-pressed:ring-primary aria-pressed:ring-inset"
                     >
                       <Icon
-                        className="mt-0.5 size-4 shrink-0 text-primary"
+                        className="mt-0.5 size-4 shrink-0 text-muted-foreground group-aria-pressed:text-primary"
                         aria-hidden
                       />
                       <div className="min-w-0">
@@ -509,15 +509,20 @@ function Measurement({
       )}
       <Section title="Recorded samples" headingAs="h3" caption="Newest first">
         {page.isError ? (
-          <Description role="alert">
-            Couldn’t load these measurements.
-          </Description>
+          <InlineLoadFailure
+            title="these measurements"
+            error={page.error}
+            isRetrying={page.isFetching}
+            onRetry={() => void page.refetch()}
+          />
         ) : page.isPending ? (
-          <Description>
-            {page.isPaused
-              ? "Measurements unavailable offline."
-              : "Loading measurements…"}
-          </Description>
+          page.isPaused ? (
+            <Description size="xs">
+              Measurements unavailable offline.
+            </Description>
+          ) : (
+            <LoadingLine label="Loading measurements…" />
+          )
         ) : !rows.length ? (
           <EmptyState size="inline">No samples returned.</EmptyState>
         ) : null}

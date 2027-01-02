@@ -172,8 +172,10 @@ function InlineDecisionControls({
   return (
     <span className="inline-flex shrink-0 flex-wrap items-center gap-1">
       {canMarkOnHand ? (
-        <button
+        <Button
           type="button"
+          size="xs"
+          variant="outline"
           disabled={disabled}
           aria-pressed={isOnHand}
           onClick={(e) => {
@@ -189,19 +191,23 @@ function InlineDecisionControls({
             );
           }}
           className={cn(
-            "inline-flex items-center gap-1 rounded-sm border px-1.5 py-0.5 text-2xs font-medium transition-colors disabled:opacity-50",
+            "h-auto px-1.5 py-0.5 text-2xs",
             isOnHand
-              ? "border-positive/40 bg-positive/10 text-positive"
-              : "border-border bg-sheet text-muted-foreground hover:border-foreground/30 hover:text-foreground",
+              ? "border-positive/40 bg-positive/10 text-positive hover:border-positive/60 hover:bg-positive/15 hover:text-positive aria-pressed:border-positive/40 aria-pressed:bg-positive/10 aria-pressed:text-positive"
+              : "text-muted-foreground",
           )}
         >
-          {isOnHand ? <CheckIcon className="size-2.5" weight="bold" /> : null}
+          {isOnHand ? (
+            <CheckIcon className="size-2.5" weight="bold" aria-hidden />
+          ) : null}
           Already made
-        </button>
+        </Button>
       ) : null}
       {node.optional ? (
-        <button
+        <Button
           type="button"
+          size="xs"
+          variant={node.excluded ? "secondary" : "outline"}
           disabled={disabled}
           aria-pressed={node.excluded}
           onClick={(e) => {
@@ -211,15 +217,10 @@ function InlineDecisionControls({
               buildDecisionUpdateForExcluded(node, !node.excluded),
             );
           }}
-          className={cn(
-            "inline-flex items-center rounded-sm border px-1.5 py-0.5 text-2xs font-medium transition-colors disabled:opacity-50",
-            node.excluded
-              ? "border-border bg-muted text-muted-foreground"
-              : "border-border bg-sheet text-muted-foreground hover:border-foreground/30 hover:text-foreground",
-          )}
+          className="h-auto px-1.5 py-0.5 text-2xs text-muted-foreground"
         >
           {node.excluded ? "Skipped" : "Optional"}
-        </button>
+        </Button>
       ) : null}
     </span>
   );

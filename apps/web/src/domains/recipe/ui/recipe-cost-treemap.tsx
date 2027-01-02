@@ -121,6 +121,7 @@ function Treemap({
 
   const option = useMemo((): EChartsCoreOption => {
     const tileFill = tokens.resolveColor("var(--chart-seq-5)");
+    const tileLabelColor = tokens.resolveColor("var(--primary-foreground)");
     return {
       ...orchardBaseOption(tokens),
       tooltip: {
@@ -156,7 +157,7 @@ function Treemap({
           },
           label: {
             show: true,
-            color: tokens.background,
+            color: tileLabelColor,
             fontFamily: tokens.fontSans,
             fontSize: 11,
             formatter: (params: unknown) => {

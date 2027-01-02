@@ -501,9 +501,13 @@ function liveStatusSummary(book: Book, live: ExtractLiveState): string {
 export function ExtractStatusLine({
   book,
   recipeCount,
+  onRetry,
+  onExpand,
 }: {
   book: Book;
   recipeCount: number;
+  onRetry?: () => void;
+  onExpand?: () => void;
 }) {
   const phase = book.extract;
   if (phase.status === "opening") {
@@ -549,7 +553,29 @@ export function ExtractStatusLine({
         gap="xs"
         className="text-xs text-destructive"
       >
-        <ErrorIcon className="size-3" /> {phase.message}
+        <ErrorIcon className="size-3 shrink-0" aria-hidden />
+        <span>{phase.message}</span>
+        {onRetry ? (
+          <Button
+            type="button"
+            variant="link"
+            size="xs"
+            className="h-auto px-0"
+            onClick={onRetry}
+          >
+            Retry
+          </Button>
+        ) : onExpand ? (
+          <Button
+            type="button"
+            variant="link"
+            size="xs"
+            className="h-auto px-0"
+            onClick={onExpand}
+          >
+            Show details
+          </Button>
+        ) : null}
       </Row>
     );
   }

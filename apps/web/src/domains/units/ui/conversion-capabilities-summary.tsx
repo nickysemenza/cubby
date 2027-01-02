@@ -24,8 +24,8 @@ const TIER_LABEL = {
 
 const TIER_TONE = {
   complete: "positive",
-  good: "warning",
-  partial: "muted",
+  good: "positive",
+  partial: "warning",
   none: "destructive",
 } as const satisfies Record<
   CoverageTier,

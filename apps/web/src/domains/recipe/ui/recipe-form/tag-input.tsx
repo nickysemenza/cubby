@@ -98,7 +98,7 @@ export const TagInput: FC<TagInputProps> = ({
             <span>{suggestion}</span>
             {isPrefix && (
               <Description as="span" size="xs">
-                type value...
+                type value…
               </Description>
             )}
           </>

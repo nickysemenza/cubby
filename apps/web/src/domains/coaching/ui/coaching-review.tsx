@@ -50,8 +50,10 @@ import { Badge, type BadgeVariant } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Field, FieldError, FieldLabel } from "~/ui/primitives/field";
 import { Input } from "~/ui/primitives/input";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Textarea } from "~/ui/primitives/textarea";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Panel } from "~/ui/surfaces/panel";
@@ -361,15 +363,17 @@ export function UncertainDaysReview({
       >
         <Stack gap="sm" className="pt-1">
           {recentDaysQuery.isLoading && (
-            <output className="text-xs text-muted-foreground">
-              Loading {COACHING_COVERAGE_WINDOW_DAYS}-day classifications…
-            </output>
+            <LoadingLine
+              label={`Loading ${COACHING_COVERAGE_WINDOW_DAYS}-day classifications…`}
+            />
           )}
           {recentDaysQuery.isError && (
-            <Description role="alert" size="xs">
-              Couldn’t load day classifications.{" "}
-              {getErrorMessage(recentDaysQuery.error)}
-            </Description>
+            <InlineLoadFailure
+              title="day classifications"
+              error={recentDaysQuery.error}
+              isRetrying={recentDaysQuery.isFetching}
+              onRetry={() => void recentDaysQuery.refetch()}
+            />
           )}
           {recentDaysQuery.data && (
             <div className="divide-y divide-border">
@@ -757,15 +761,14 @@ function NoPendingCheckInPanel({
         onOpenChange={setPreviewOpen}
       >
         <Stack gap="sm" className="pt-2">
-          {previewQuery.isLoading && (
-            <output className="text-xs text-muted-foreground">
-              Computing preview…
-            </output>
-          )}
+          {previewQuery.isLoading && <LoadingLine label="Computing preview…" />}
           {previewQuery.isError && (
-            <Description role="alert" size="xs">
-              Couldn’t preview check-in. {getErrorMessage(previewQuery.error)}
-            </Description>
+            <InlineLoadFailure
+              title="check-in preview"
+              error={previewQuery.error}
+              isRetrying={previewQuery.isFetching}
+              onRetry={() => void previewQuery.refetch()}
+            />
           )}
           {previewQuery.data && (
             <Panel tone="default" flush className="p-3">

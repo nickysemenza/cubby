@@ -5,7 +5,7 @@ import type {
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { cn } from "cn";
-import { memo, type ReactNode, useMemo } from "react";
+import { memo, type ReactNode, useMemo, useState } from "react";
 import { match } from "ts-pattern";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -20,6 +20,8 @@ import { MarkdownText } from "~/entity/prose/markdown";
 import { formatCurrency, formatCurrencyRange } from "~/lib/number-format";
 import type { DecisionRecipeGraph } from "~/lib/recipe-decisions";
 import { blockReasonText } from "~/lib/sub-recipe-reason";
+import { toggleInSet } from "~/lib/toggle-in-set";
+import { Checkbox } from "~/ui/primitives/checkbox";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
@@ -44,7 +46,7 @@ import {
 } from "./recipe-tree";
 
 const StepNumberBadge = ({ children }: { children: ReactNode }) => (
-  <span className="mt-px inline-flex size-[16px] shrink-0 items-center justify-center rounded-full border border-[var(--border)] font-mono text-2xs text-muted-foreground tabular-nums">
+  <span className="mt-px inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-border font-mono text-2xs text-muted-foreground tabular-nums">
     {children}
   </span>
 );
@@ -153,11 +155,15 @@ function PrepRow({
   ownerRecipeId,
   gramById,
   decisionHandlers,
+  checked,
+  onToggleChecked,
 }: {
   row: RecipeTreeRow;
   ownerRecipeId: RecipeShortcode;
   gramById: Map<string, { text: string; estimated: boolean }>;
   decisionHandlers: PrepDecisionHandlers;
+  checked: boolean;
+  onToggleChecked: () => void;
 }) {
   const choices = (
     <RecipeLineChoiceControls
@@ -210,14 +216,15 @@ function PrepRow({
       gap="sm"
       className={cn(
         "border-b border-dashed border-border/60 py-2",
-        row.resolved.excluded && "opacity-60",
+        row.resolved.excluded && "bg-well/40 text-muted-foreground",
       )}
     >
-      <input
-        type="checkbox"
+      <Checkbox
+        checked={checked}
+        onCheckedChange={onToggleChecked}
         disabled={row.resolved.excluded}
         aria-label={`Prep ${name}`}
-        className="size-3.5 shrink-0 cursor-pointer self-center accent-primary disabled:cursor-not-allowed disabled:opacity-40"
+        className="shrink-0 self-center"
       />
       {row.kind === "subrecipe" && (
         <span aria-hidden className="text-primary">
@@ -244,11 +251,15 @@ function Component({
   index,
   usedGrams,
   decisionHandlers,
+  checkedRows,
+  onToggleChecked,
 }: {
   node: RecipeTreeNode;
   index: number;
   usedGrams: number | undefined;
   decisionHandlers: PrepDecisionHandlers;
+  checkedRows: ReadonlySet<string>;
+  onToggleChecked: (key: string) => void;
 }) {
   const gramById = gramMapFromCosting(node.costing);
   const makes = formatMakes(
@@ -279,7 +290,7 @@ function Component({
         <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-primary/10 font-mono text-2xs text-primary">
           {index + 1}
         </span>
-        <h3 className="my-0 font-heading text-base leading-tight font-medium tracking-tight">
+        <h3 className="my-0 font-editorial text-base leading-tight font-medium tracking-tight">
           <EntityRefLink
             displayImage={recipeTreeDisplayImage(node.recipe)}
             entity="recipe"
@@ -326,21 +337,26 @@ function Component({
         </div>
       )}
 
-      <div className="border-t border-[var(--border)]">
+      <div className="border-t border-border">
         {node.sections.map((section) => (
           <div key={section.id}>
             {node.sections.length > 1 && section.name && (
               <div className="pt-2 pb-1 eyebrow">{section.name}</div>
             )}
-            {section.rows.map((row) => (
-              <PrepRow
-                key={row.linePath}
-                row={row}
-                ownerRecipeId={node.recipe.id}
-                gramById={gramById}
-                decisionHandlers={decisionHandlers}
-              />
-            ))}
+            {section.rows.map((row) => {
+              const rowKey = `${node.recipe.id}:${row.linePath}`;
+              return (
+                <PrepRow
+                  key={row.linePath}
+                  row={row}
+                  ownerRecipeId={node.recipe.id}
+                  gramById={gramById}
+                  decisionHandlers={decisionHandlers}
+                  checked={checkedRows.has(rowKey)}
+                  onToggleChecked={() => onToggleChecked(rowKey)}
+                />
+              );
+            })}
           </div>
         ))}
         {steps.length > 0 && (
@@ -348,7 +364,7 @@ function Component({
             {steps.map((step) => (
               <Row as="li" gap="sm" key={step.n}>
                 <StepNumberBadge>{step.n}</StepNumberBadge>
-                <span className="text-sm leading-snug text-muted-foreground">
+                <span className="max-w-prose text-sm leading-snug text-muted-foreground">
                   <MarkdownText className="[&_p]:my-0">
                     {step.text}
                   </MarkdownText>
@@ -410,12 +426,19 @@ export const RecipePrepSheetView = memo(function RecipePrepSheetView({
   const usedByRecipe = useMemo(() => asUsedGramsByRecipe(tree), [tree]);
   const shoppingCost = useMemo(() => fullBatchCostByComponent(tree), [tree]);
 
+  const [checkedRows, setCheckedRows] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const toggleChecked = (key: string) => {
+    setCheckedRows((prev) => toggleInSet(prev, key));
+  };
+
   return (
     <Panel tone="default" className="space-y-6 p-4 sm:p-6">
       {titled ? (
         <header className="border-b-2 border-primary pb-2">
           <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
-            <h2 className="my-0 font-heading text-2xl font-semibold tracking-tight">
+            <h2 className="my-0 font-editorial text-2xl font-semibold tracking-tight">
               {recipe.name}
             </h2>
             {recipe.yield?.value ? (
@@ -426,7 +449,7 @@ export const RecipePrepSheetView = memo(function RecipePrepSheetView({
           </div>
           <span className="eyebrow">
             Prep sheet
-            <span className="text-muted-foreground/50">
+            <span>
               {" · "}
               {countLabel(components.length, "component")}
             </span>
@@ -448,6 +471,8 @@ export const RecipePrepSheetView = memo(function RecipePrepSheetView({
             index={i}
             usedGrams={usedByRecipe.get(node.recipe.id)}
             decisionHandlers={decisionHandlers}
+            checkedRows={checkedRows}
+            onToggleChecked={toggleChecked}
           />
         ))}
       </Stack>

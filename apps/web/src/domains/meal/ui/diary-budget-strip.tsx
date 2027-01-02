@@ -99,7 +99,7 @@ function BudgetProgress({
       {faded > solid ? (
         <div
           className={cn(
-            "absolute inset-y-0 left-0 rounded-full opacity-[0.32]",
+            "absolute inset-y-0 left-0 rounded-full opacity-30",
             DIARY_MACRO_FILL[row.key],
           )}
           style={{ width: `${faded * 100}%` }}
@@ -143,7 +143,7 @@ function BudgetDetail({
           <span
             className={cn(
               "block",
-              headroom && headroom.upper < 0 && "text-warning-ink",
+              headroom && headroom.upper < 0 && "text-urgency",
             )}
           >
             {lines.join(" · ")}

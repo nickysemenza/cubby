@@ -11,6 +11,7 @@ import { sourceNutritionEstimate, trimAmount } from "~/lib/nutrition-format";
 import { toWFoodInput, usdaNutrientBasis } from "~/lib/unit-mapping-utils";
 import { wasm } from "~/lib/wasm";
 import { Picker } from "~/ui/forms/picker";
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { Description } from "~/ui/primitives/description";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -115,8 +116,11 @@ export function ProductNutritionLabel({
           <a
             className="text-link underline"
             href={`https://fdc.nal.usda.gov/food-details/${usda.fdcId}/nutrients`}
+            target="_blank"
+            rel="noopener noreferrer"
           >
             FDC {usda.fdcId}
+            <ExternalLinkIcon className="ml-0.5 inline size-3" aria-hidden />
           </a>
         </Description>
       )}

@@ -59,17 +59,18 @@ export const EditorTally: FC<{ control: Control<RecipeFormValues> }> = ({
   const ingredients = sumBy(sections ?? [], (s) => s?.ingredients?.length ?? 0);
   const steps = sumBy(sections ?? [], (s) => s?.instructions?.length ?? 0);
 
+  const tallyText = `${ingredients} ${ingredients === 1 ? "ingredient" : "ingredients"} · ${steps} ${steps === 1 ? "step" : "steps"}`;
+
   return (
     <Row
       align="center"
       gap="sm"
       className="min-w-0 text-xs font-medium text-muted-foreground"
     >
-      <span className="truncate tabular-nums">
-        {ingredients} {ingredients === 1 ? "ingredient" : "ingredients"} ·{" "}
-        {steps} {steps === 1 ? "step" : "steps"}
+      <span title={tallyText} className="truncate tabular-nums">
+        {tallyText}
       </span>
-      {isDirty && <Badge variant="destructive">Unsaved</Badge>}
+      {isDirty && <Badge variant="warning">Unsaved</Badge>}
     </Row>
   );
 };

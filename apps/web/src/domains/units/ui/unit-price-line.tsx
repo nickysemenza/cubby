@@ -10,6 +10,7 @@ import {
   type ProductMappingInput,
 } from "~/lib/unit-mapping-utils";
 import { formatPerUnitPrice, formatUnitPrice } from "~/lib/unit-price-format";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
 
 /**
  * The derived per-unit price for one product's conversion graph.
@@ -44,16 +45,22 @@ export const UnitPriceLine: FC<{
 
   if (compact) {
     return (
-      <span className="tabular-nums" title="Derived unit price">
-        {natural}
-      </span>
+      <LazyTooltip content="Derived unit price">
+        <span
+          // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Tooltip trigger must take keyboard focus.
+          tabIndex={0}
+          className="rounded-chip font-mono tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {natural}
+        </span>
+      </LazyTooltip>
     );
   }
 
   return (
     <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
       <span className="eyebrow">Unit price</span>
-      <span className="font-mono text-sm text-primary tabular-nums">
+      <span className="font-mono text-sm text-foreground-strong tabular-nums">
         {natural}
       </span>
       {perGram && (

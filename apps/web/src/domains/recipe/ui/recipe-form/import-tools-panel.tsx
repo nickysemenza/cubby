@@ -1,5 +1,5 @@
 import { cn } from "cn";
-import { useMemo } from "react";
+import { useId, useMemo } from "react";
 import { type FieldValues, useFormContext } from "react-hook-form";
 
 import { GrabRecipeWithChromeButton } from "~/domains/browser-companion/ui/chrome-actions";
@@ -72,13 +72,28 @@ export function describePastedHtml(text: string) {
   };
 }
 
+function formatPastedHtmlSummary(
+  size: string,
+  parseHtmlPending: boolean,
+  isResolving: boolean,
+  pendingCount: number,
+) {
+  if (parseHtmlPending) return `Pasted ${size} of HTML — parsing…`;
+  if (isResolving && pendingCount > 0)
+    return `Pasted ${size} of HTML — resolving ${pendingCount} ${pendingCount === 1 ? "ingredient" : "ingredients"}…`;
+  if (isResolving) return `Pasted ${size} of HTML — resolving ingredients…`;
+  return `Pasted ${size} of HTML`;
+}
+
 function ImportToolToolbar({
   mode,
   openTool,
+  panelId,
   onToggleTool,
 }: {
   mode: "create" | "edit";
   openTool: OpenTool;
+  panelId: (tool: ImportToolTab) => string;
   onToggleTool: (tool: ImportToolTab) => void;
 }) {
   const tools = [
@@ -101,10 +116,11 @@ function ImportToolToolbar({
             variant="outline"
             size="sm"
             aria-expanded={openTool === tool.id}
+            aria-controls={panelId(tool.id)}
             className={cn(openTool === tool.id && "bg-well")}
             onClick={() => onToggleTool(tool.id)}
           >
-            <tool.icon className="mr-2 size-3.5" />
+            <tool.icon className="mr-2 size-3.5" aria-hidden />
             {tool.label}
           </Button>
         ))}
@@ -138,6 +154,7 @@ function RecipeUrlField({
 }
 
 function ScrapeImportPanel({
+  id,
   open,
   urlValue,
   scrapePending,
@@ -145,6 +162,7 @@ function ScrapeImportPanel({
   pendingCount,
   onScrape,
 }: {
+  id: string;
   open: boolean;
   urlValue: string | null | undefined;
   scrapePending: boolean;
@@ -154,14 +172,15 @@ function ScrapeImportPanel({
 }) {
   return (
     <div
+      id={id}
       className={cn(
-        "border border-[var(--border)] bg-sheet p-4",
+        "rounded-sheet border border-border bg-sheet p-4",
         !open && "hidden",
       )}
     >
       <Stack gap="sm">
-        <Row gap="sm" align="end">
-          <div className="min-w-0 flex-1">
+        <Row gap="sm" align="end" wrap>
+          <div className="min-w-0 flex-1 basis-48">
             <RecipeUrlField
               label="Recipe URL (optional)"
               placeholder="Enter recipe URL"
@@ -199,6 +218,7 @@ function ScrapeImportPanel({
 }
 
 function PhotoImportPanel({
+  id,
   open,
   images,
   contextText,
@@ -209,6 +229,7 @@ function PhotoImportPanel({
   isResolving,
   onExtract,
 }: {
+  id: string;
   open: boolean;
   images: readonly StagedImportImage[];
   contextText: string;
@@ -221,9 +242,10 @@ function PhotoImportPanel({
 }) {
   return (
     <Stack
+      id={id}
       gap="sm"
       className={cn(
-        "border border-[var(--border)] bg-sheet p-4",
+        "rounded-sheet border border-border bg-sheet p-4",
         !open && "hidden",
       )}
     >
@@ -241,7 +263,7 @@ function PhotoImportPanel({
           {images.map((image) => (
             <div
               key={image.id}
-              className="relative overflow-hidden rounded border border-[var(--border)] bg-well/30"
+              className="relative overflow-hidden rounded-well border border-border bg-well/30"
             >
               <img
                 src={image.dataUrl}
@@ -258,7 +280,10 @@ function PhotoImportPanel({
               >
                 <CloseIcon className="size-3.5" />
               </Button>
-              <div className="truncate px-1.5 py-1 text-2xs text-muted-foreground">
+              <div
+                title={image.name}
+                className="truncate px-1.5 py-1 text-2xs text-muted-foreground"
+              >
                 {image.name}
               </div>
             </div>
@@ -298,6 +323,7 @@ function PhotoImportPanel({
 }
 
 function PdfImportPanel({
+  id,
   open,
   pdf,
   onSelectPdfFile,
@@ -306,6 +332,7 @@ function PdfImportPanel({
   isResolving,
   onExtract,
 }: {
+  id: string;
   open: boolean;
   pdf: StagedImportPdf | null;
   onSelectPdfFile: (file: File) => void;
@@ -316,9 +343,10 @@ function PdfImportPanel({
 }) {
   return (
     <Stack
+      id={id}
       gap="sm"
       className={cn(
-        "border border-[var(--border)] bg-sheet p-4",
+        "rounded-sheet border border-border bg-sheet p-4",
         !open && "hidden",
       )}
     >
@@ -337,11 +365,13 @@ function PdfImportPanel({
           align="center"
           justify="between"
           gap="sm"
-          className="rounded border border-[var(--border)] bg-well/30 px-3 py-2 text-sm"
+          className="rounded-well border border-border bg-well/30 px-3 py-2 text-sm"
         >
           <Row align="center" gap="sm" className="min-w-0">
             <PdfIcon className="size-4 shrink-0 text-muted-foreground" />
-            <span className="truncate font-medium">{pdf.name}</span>
+            <span title={pdf.name} className="truncate font-medium">
+              {pdf.name}
+            </span>
             <Description as="span" size="xs" className="shrink-0">
               {formatFileSize(pdf.sizeBytes, true)}
             </Description>
@@ -373,6 +403,136 @@ function PdfImportPanel({
             <AiIcon className="mr-1 size-4" />
           )}
           Extract from PDF
+        </Button>
+      </Row>
+    </Stack>
+  );
+}
+
+function HtmlImportPanel({
+  id,
+  open,
+  urlValue,
+  htmlInput,
+  onHtmlInputChange,
+  onPasteHtml,
+  parseHtmlPending,
+  isResolving,
+  pendingCount,
+  onParseHtml,
+}: {
+  id: string;
+  open: boolean;
+  urlValue: string | null | undefined;
+  htmlInput: string;
+  onHtmlInputChange: (value: string) => void;
+  onPasteHtml: (html: string) => void;
+  parseHtmlPending: boolean;
+  isResolving: boolean;
+  pendingCount: number;
+  onParseHtml: () => void;
+}) {
+  const html = useMemo(() => describePastedHtml(htmlInput), [htmlInput]);
+  const htmlSummary = formatPastedHtmlSummary(
+    html.size,
+    parseHtmlPending,
+    isResolving,
+    pendingCount,
+  );
+  return (
+    <Stack
+      id={id}
+      gap="sm"
+      className={cn(
+        "rounded-sheet border border-border bg-sheet p-4",
+        !open && "hidden",
+      )}
+    >
+      <RecipeUrlField
+        label="Source URL"
+        placeholder="https://example.com/the-recipe (auto-detected from pasted HTML if blank)"
+      />
+      <FormFieldGroup label="Page HTML">
+        {htmlInput.length > 0 &&
+        (parseHtmlPending || isResolving || html.compact) ? (
+          <Row
+            align="center"
+            justify="between"
+            gap="sm"
+            className="rounded-well border border-border bg-well/30 px-3 py-2.5 text-sm"
+          >
+            <Row align="center" gap="sm" className="min-w-0">
+              {parseHtmlPending || isResolving ? (
+                <Spinner className="shrink-0" aria-hidden="true" />
+              ) : (
+                <CodeIcon className="size-4 shrink-0 text-muted-foreground" />
+              )}
+              <span title={htmlSummary} className="truncate font-medium">
+                {htmlSummary}
+              </span>
+              {!parseHtmlPending && !isResolving && !urlValue ? (
+                <Description as="span" size="xs" className="shrink-0">
+                  Enter a Source URL above to parse
+                </Description>
+              ) : null}
+            </Row>
+            {!parseHtmlPending && !isResolving ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-label="Clear pasted HTML"
+                className="size-6 shrink-0 p-0"
+                onClick={() => onHtmlInputChange("")}
+              >
+                <CloseIcon className="size-3.5" />
+              </Button>
+            ) : null}
+          </Row>
+        ) : (
+          <Textarea
+            placeholder="Paste the full page HTML here — it will auto-detect the source URL and parse immediately"
+            value={htmlInput}
+            onChange={(e) => onHtmlInputChange(e.target.value)}
+            onPaste={(event) => {
+              if (parseHtmlPending || isResolving) return;
+              const pasted =
+                event.clipboardData.getData("text/plain") ||
+                event.clipboardData.getData("text/html");
+              if (!pasted) return;
+              const looksLikeHtml =
+                (pasted.includes("<") && pasted.includes(">")) ||
+                pasted.length >= AUTO_PARSE_MIN_HTML_CHARS;
+              if (!looksLikeHtml) return;
+              event.preventDefault();
+              onPasteHtml(pasted);
+            }}
+            rows={5}
+            className="font-mono text-xs"
+          />
+        )}
+      </FormFieldGroup>
+      <Row align="center" justify="between" gap="sm" wrap>
+        <Description size="xs" className="min-w-0 flex-1">
+          Pasting HTML auto-fills the canonical URL when blank and parses
+          immediately.
+        </Description>
+        <Button
+          type="button"
+          variant="default"
+          size="sm"
+          onClick={onParseHtml}
+          disabled={
+            !htmlInput.trim() || !urlValue || parseHtmlPending || isResolving
+          }
+          className="shrink-0"
+        >
+          {parseHtmlPending || isResolving ? (
+            <Spinner className="mr-1" aria-hidden="true" />
+          ) : (
+            <DownloadIcon className="mr-1 size-4" />
+          )}
+          Parse HTML
         </Button>
       </Row>
     </Stack>
@@ -471,16 +631,19 @@ export function ImportToolsPanel({
   onExtractPdf: () => void;
   onImportAll: () => void;
 }) {
-  const html = useMemo(() => describePastedHtml(htmlInput), [htmlInput]);
+  const panelBaseId = useId();
+  const panelId = (tool: ImportToolTab) => `${panelBaseId}-${tool}`;
   return (
     <>
       <ImportToolToolbar
         mode={mode}
         openTool={openTool}
+        panelId={panelId}
         onToggleTool={onToggleTool}
       />
 
       <ScrapeImportPanel
+        id={panelId("scrape")}
         open={openTool === "scrape"}
         urlValue={urlValue}
         scrapePending={scrapePending}
@@ -492,9 +655,10 @@ export function ImportToolsPanel({
       {/* Paste-text panel: supports full unstructured prose/Markdown extraction
           AND quick line-by-line parsing with instant browser WASM preview. */}
       <Stack
+        id={panelId("text")}
         gap="sm"
         className={cn(
-          "border border-[var(--border)] bg-sheet p-4",
+          "rounded-sheet border border-border bg-sheet p-4",
           openTool !== "text" && "hidden",
         )}
       >
@@ -563,7 +727,7 @@ export function ImportToolsPanel({
               </FormFieldGroup>
               <div>
                 <FieldLabel>Parsed Ingredients</FieldLabel>
-                <div className="mt-2 min-h-[120px] rounded border border-[var(--border)] bg-well/30 p-2">
+                <div className="mt-2 min-h-32 rounded-well border border-border bg-well/30 p-2">
                   <IngredientPreviewTable preview={ingredientImport.preview} />
                 </div>
               </div>
@@ -583,7 +747,7 @@ export function ImportToolsPanel({
               </FormFieldGroup>
               <div>
                 <FieldLabel>Instructions Preview</FieldLabel>
-                <div className="mt-2 min-h-[120px] rounded border border-[var(--border)] bg-well/30 p-2">
+                <div className="mt-2 min-h-32 rounded-well border border-border bg-well/30 p-2">
                   {richInstructions.length > 0 ? (
                     <Stack
                       as="ol"
@@ -608,8 +772,8 @@ export function ImportToolsPanel({
               </div>
             </div>
 
-            <Row align="center" justify="between">
-              <Description as="div">
+            <Row align="center" justify="between" gap="sm" wrap>
+              <Description as="div" className="min-w-0 flex-1">
                 {ingredientImport.totalCount > 0 && (
                   <>
                     {ingredientImport.matchedCount}/
@@ -651,6 +815,7 @@ export function ImportToolsPanel({
       </Stack>
 
       <PhotoImportPanel
+        id={panelId("photo")}
         open={openTool === "photo"}
         images={stagedImages}
         contextText={imageContextText}
@@ -663,6 +828,7 @@ export function ImportToolsPanel({
       />
 
       <PdfImportPanel
+        id={panelId("pdf")}
         open={openTool === "pdf"}
         pdf={stagedPdf}
         onSelectPdfFile={onSelectPdfFile}
@@ -672,109 +838,18 @@ export function ImportToolsPanel({
         onExtract={onExtractPdf}
       />
 
-      {/* Paste-HTML panel — fallback when a URL scrape is blocked. Open the
-          page in your browser, View Source, copy all, and paste it here. */}
-      <Stack
-        gap="sm"
-        className={cn(
-          "border border-[var(--border)] bg-sheet p-4",
-          openTool !== "html" && "hidden",
-        )}
-      >
-        <RecipeUrlField
-          label="Source URL"
-          placeholder="https://example.com/the-recipe (auto-detected from pasted HTML if blank)"
-        />
-        <FormFieldGroup label="Page HTML">
-          {htmlInput.length > 0 &&
-          (parseHtmlPending || isResolving || html.compact) ? (
-            <Row
-              align="center"
-              justify="between"
-              gap="sm"
-              className="rounded border border-[var(--border)] bg-well/30 px-3 py-2.5 text-sm"
-            >
-              <Row align="center" gap="sm" className="min-w-0">
-                {parseHtmlPending || isResolving ? (
-                  <Spinner className="shrink-0" aria-hidden="true" />
-                ) : (
-                  <CodeIcon className="size-4 shrink-0 text-muted-foreground" />
-                )}
-                <span className="truncate font-medium">
-                  {parseHtmlPending
-                    ? `Pasted ${html.size} of HTML — parsing…`
-                    : isResolving && pendingCount > 0
-                      ? `Pasted ${html.size} of HTML — resolving ${pendingCount} ${pendingCount === 1 ? "ingredient" : "ingredients"}…`
-                      : isResolving
-                        ? `Pasted ${html.size} of HTML — resolving ingredients…`
-                        : `Pasted ${html.size} of HTML`}
-                </span>
-                {!parseHtmlPending && !isResolving && !urlValue ? (
-                  <Description as="span" size="xs" className="shrink-0">
-                    Enter a Source URL above to parse
-                  </Description>
-                ) : null}
-              </Row>
-              {!parseHtmlPending && !isResolving ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  aria-label="Clear pasted HTML"
-                  className="size-6 shrink-0 p-0"
-                  onClick={() => onHtmlInputChange("")}
-                >
-                  <CloseIcon className="size-3.5" />
-                </Button>
-              ) : null}
-            </Row>
-          ) : (
-            <Textarea
-              placeholder="Paste the full page HTML here — it will auto-detect the source URL and parse immediately"
-              value={htmlInput}
-              onChange={(e) => onHtmlInputChange(e.target.value)}
-              onPaste={(event) => {
-                if (parseHtmlPending || isResolving) return;
-                const pasted =
-                  event.clipboardData.getData("text/plain") ||
-                  event.clipboardData.getData("text/html");
-                if (!pasted) return;
-                const looksLikeHtml =
-                  (pasted.includes("<") && pasted.includes(">")) ||
-                  pasted.length >= AUTO_PARSE_MIN_HTML_CHARS;
-                if (!looksLikeHtml) return;
-                event.preventDefault();
-                onPasteHtml(pasted);
-              }}
-              rows={5}
-              className="font-mono text-xs"
-            />
-          )}
-        </FormFieldGroup>
-        <Row align="center" justify="between" gap="sm">
-          <Description size="xs">
-            Pasting HTML auto-fills the canonical URL when blank and parses
-            immediately.
-          </Description>
-          <Button
-            type="button"
-            variant="default"
-            size="sm"
-            onClick={onParseHtml}
-            disabled={
-              !htmlInput.trim() || !urlValue || parseHtmlPending || isResolving
-            }
-            className="shrink-0"
-          >
-            {parseHtmlPending || isResolving ? (
-              <Spinner className="mr-1" aria-hidden="true" />
-            ) : (
-              <DownloadIcon className="mr-1 size-4" />
-            )}
-            Parse HTML
-          </Button>
-        </Row>
-      </Stack>
+      <HtmlImportPanel
+        id={panelId("html")}
+        open={openTool === "html"}
+        urlValue={urlValue}
+        htmlInput={htmlInput}
+        onHtmlInputChange={onHtmlInputChange}
+        onPasteHtml={onPasteHtml}
+        parseHtmlPending={parseHtmlPending}
+        isResolving={isResolving}
+        pendingCount={pendingCount}
+        onParseHtml={onParseHtml}
+      />
     </>
   );
 }

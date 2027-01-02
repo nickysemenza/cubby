@@ -12,12 +12,14 @@ import {
   TIER1_NUTRIENTS,
   type NutrientKey,
 } from "@cubby/schemas/usda-food";
+import { isEqual } from "es-toolkit";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import { formatFoodAmount } from "./food-amount-editor";
@@ -111,8 +113,11 @@ export function OriginalEntryEvidence({
           <a
             className="text-link underline"
             href={`https://fdc.nal.usda.gov/food-details/${evidence.usda.fdcId}/nutrients`}
+            target="_blank"
+            rel="noopener noreferrer"
           >
             FoodData Central · {evidence.usda.description}
+            <ExternalLinkIcon className="ml-0.5 inline size-3" aria-hidden />
           </a>
         ) : null}
       </div>
@@ -124,9 +129,7 @@ type Totals = EntryChangeOut["impact"][number]["actual"];
 
 function DayTotals({ label, totals }: { label: string; totals: Totals }) {
   const changed = TIER1_NUTRIENT_KEYS.filter(
-    (key) =>
-      JSON.stringify(totals.before?.[key]) !==
-      JSON.stringify(totals.after?.[key]),
+    (key) => !isEqual(totals.before?.[key], totals.after?.[key]),
   );
   const measures = [...new Set<NutrientKey>([...diaryMacroKeys, ...changed])];
   return (
@@ -143,14 +146,16 @@ function DayTotals({ label, totals }: { label: string; totals: Totals }) {
           columns={(col) => [
             col.text("Nutrient", (key) => TIER1_NUTRIENTS[key].displayName, {
               rowHeader: true,
-              headClassName: "w-1/3 px-1",
-              cellClassName: "p-1 align-top break-words whitespace-normal",
+              headClassName: "w-1/3 px-2",
+              cellClassName:
+                "px-2 py-1 align-top break-words whitespace-normal",
             }),
             {
               id: "before",
               header: "Before",
-              headClassName: "px-1",
-              cellClassName: "p-1 align-top break-words whitespace-normal",
+              headClassName: "px-2",
+              cellClassName:
+                "px-2 py-1 align-top break-words whitespace-normal",
               cell: (key) =>
                 totals.before === null
                   ? "No intake"
@@ -159,8 +164,9 @@ function DayTotals({ label, totals }: { label: string; totals: Totals }) {
             {
               id: "after",
               header: "After",
-              headClassName: "px-1",
-              cellClassName: "p-1 align-top break-words whitespace-normal",
+              headClassName: "px-2",
+              cellClassName:
+                "px-2 py-1 align-top break-words whitespace-normal",
               cell: (key) =>
                 totals.after === null
                   ? "No intake"

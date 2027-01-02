@@ -69,6 +69,7 @@ import {
   getIngredientMappings,
 } from "~/lib/unit-mapping-utils";
 import { NumberInput } from "~/ui/forms/number-input";
+import { Picker } from "~/ui/forms/picker";
 import { ActivityIcon } from "~/ui/icons/activity.gen";
 import { AddPhotoIcon } from "~/ui/icons/add-photo.gen";
 import { AddIcon } from "~/ui/icons/add.gen";
@@ -577,6 +578,7 @@ function FastLogSheetContent({
                   type="button"
                   size="xs"
                   variant={selectedMealId === m.id ? "default" : "outline"}
+                  aria-pressed={selectedMealId === m.id}
                   onClick={() => setSelectedMealId(m.id)}
                 >
                   {mealChoiceLabel(m)}
@@ -586,6 +588,7 @@ function FastLogSheetContent({
                 type="button"
                 size="xs"
                 variant={selectedMealId === "new" ? "default" : "outline"}
+                aria-pressed={selectedMealId === "new"}
                 onClick={() => setSelectedMealId("new")}
               >
                 <AddIcon className="size-3" />
@@ -621,6 +624,7 @@ function FastLogSheetContent({
                   type="button"
                   size="xs"
                   variant={who === b.eater.id ? "default" : "outline"}
+                  aria-pressed={who === b.eater.id}
                   onClick={() => setWho(b.eater.id)}
                 >
                   {b.eater.name}
@@ -631,6 +635,7 @@ function FastLogSheetContent({
                   type="button"
                   size="xs"
                   variant={who === "both" ? "default" : "outline"}
+                  aria-pressed={who === "both"}
                   onClick={() => setWho("both")}
                 >
                   <PeopleIcon className="size-3" />
@@ -645,50 +650,37 @@ function FastLogSheetContent({
                   {budgets[1]!.eater.name} portion:
                 </span>
                 {PORTION_SCALE_PRESETS.map((scale) => (
-                  <button
+                  <Button
                     key={scale}
                     type="button"
+                    size="xs"
+                    variant={partnerScale === scale ? "default" : "outline"}
+                    aria-pressed={partnerScale === scale}
                     onClick={() => setPartnerScale(scale)}
-                    className={cn(
-                      "rounded-chip border px-1.5 py-0.5 font-mono text-2xs tabular-nums transition-colors",
-                      partnerScale === scale
-                        ? "border-primary bg-primary text-primary-foreground"
-                        : "border-border bg-sheet text-foreground-secondary hover:bg-well",
-                    )}
+                    className="h-auto px-1.5 py-0.5 font-mono text-2xs tabular-nums"
                   >
                     {scale}×
-                  </button>
+                  </Button>
                 ))}
               </Row>
             ) : null}
           </div>
         </fieldset>
 
-        <fieldset
-          aria-label="Logging method"
-          className="flex min-w-0 flex-wrap gap-1 rounded-control border border-border bg-well p-1"
-        >
-          {FAST_LOG_TABS.map((tab) => {
-            const active = mode === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                aria-pressed={active}
-                disabled={isSubmitting}
-                onClick={() => setMode(tab.id)}
-                className={cn(
-                  "min-h-8 flex-1 rounded-[calc(var(--brand-radius-control)-2px)] px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors",
-                  active
-                    ? "bg-sheet text-foreground-strong shadow-[var(--shadow-sheet)]"
-                    : "text-foreground-secondary hover:text-foreground",
-                )}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
-        </fieldset>
+        <Picker
+          mode="segmented"
+          label="Logging method"
+          disabled={isSubmitting}
+          className="flex-wrap"
+          options={FAST_LOG_TABS.map((tab) => ({
+            value: tab.id,
+            label: tab.label,
+          }))}
+          value={mode}
+          onValueChange={(next) => {
+            if (next) setMode(next as FastLogMode);
+          }}
+        />
 
         <div hidden={mode !== "recent"}>
           <RecentAndSearchPanel
@@ -1406,6 +1398,7 @@ function RecentAndSearchPanel({
                     type="button"
                     size="xs"
                     variant={catalogKind === kind ? "default" : "ghost"}
+                    aria-pressed={catalogKind === kind}
                     onClick={() => {
                       setCatalogKind(kind);
                       setSelectedProduct(null);
@@ -1558,6 +1551,7 @@ function RecentAndSearchPanel({
               type="button"
               size="xs"
               variant={listMode === "frequent" ? "default" : "outline"}
+              aria-pressed={listMode === "frequent"}
               onClick={() => setListMode("frequent")}
             >
               Frequent
@@ -1566,6 +1560,7 @@ function RecentAndSearchPanel({
               type="button"
               size="xs"
               variant={listMode === "recent" ? "default" : "outline"}
+              aria-pressed={listMode === "recent"}
               onClick={() => setListMode("recent")}
             >
               Recent
@@ -1945,6 +1940,7 @@ function BarcodeLogPanel({
     amounts: ReadonlyMap<LedgerPartyShortcode, MealFoodAmount>,
   ) => void;
 }) {
+  const barcodeInputId = useId();
   const [codeInput, setCodeInput] = useState("");
   const [lookupResult, setLookupResult] = useState<ProductLookupUpcOut | null>(
     null,
@@ -2114,10 +2110,10 @@ function BarcodeLogPanel({
         }}
       >
         <Stack gap="xs">
-          <Label htmlFor="diary-barcode-input">UPC / EAN barcode</Label>
+          <Label htmlFor={barcodeInputId}>UPC / EAN barcode</Label>
           <Row gap="xs" align="center">
             <Input
-              id="diary-barcode-input"
+              id={barcodeInputId}
               inputMode="numeric"
               className="flex-1 font-mono tabular-nums"
               placeholder="e.g. 0016000275263"
@@ -2342,7 +2338,11 @@ function EstimateButton({
           Couldn’t estimate this meal. Try again or enter macros below.
         </Description>
       )}
-      {estimate.data && <output>{estimate.data.assumptions}</output>}
+      {estimate.data && (
+        <Description as="div" size="xs">
+          <output>{estimate.data.assumptions}</output>
+        </Description>
+      )}
     </Stack>
   );
 }
@@ -2477,6 +2477,7 @@ function PhotoEstimatePanel({
               type="button"
               size="xs"
               variant={portionScale === scale ? "default" : "outline"}
+              aria-pressed={portionScale === scale}
               onClick={() => setPortionScale(scale)}
             >
               {scale}×

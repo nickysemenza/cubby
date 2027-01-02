@@ -47,15 +47,28 @@ export function FloorLegend({ showPantry = false }: { showPantry?: boolean }) {
         estimated from a count or usage model
       </span>
       {showPantry ? (
-        <span className="inline-flex items-center gap-1.5">
-          <span aria-hidden className="inline-block size-2 bg-positive" /> on
-          hand
-          <span aria-hidden className="inline-block size-2 bg-warning" /> low
-          <span
-            aria-hidden
-            className="inline-block size-2 border border-hairline-strong"
-          />{" "}
-          to buy
+        <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="inline-flex items-center gap-1">
+            <span aria-hidden className="inline-block size-2 bg-positive" /> on
+            hand
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span aria-hidden className="inline-block size-2 bg-warning" /> low
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span
+              aria-hidden
+              className="inline-block size-2 border border-hairline-strong"
+            />{" "}
+            to buy / unconvertible
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span
+              aria-hidden
+              className="inline-block size-2 border border-dashed border-hairline-strong"
+            />{" "}
+            sub-recipe
+          </span>
         </span>
       ) : null}
     </Description>

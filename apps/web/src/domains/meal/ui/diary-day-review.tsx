@@ -6,14 +6,16 @@ import {
   type DayCompletenessReview,
 } from "@cubby/schemas/coaching";
 import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
-import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
 
 import { coaching } from "~/integrations/tanstack-query/generated/domains/coaching.gen";
 import { Button } from "~/ui/primitives/button";
-import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import {
+  ActionFailureNotice,
+  InlineLoadFailure,
+} from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Disclosure } from "~/ui/surfaces/disclosure";
@@ -83,9 +85,10 @@ export function DiaryDayReview({
       <div className="mt-2 grid gap-2">
         {reviews.isLoading ? <LoadingLine label="Loading day review…" /> : null}
         {error ? (
-          <p role="alert" className="text-xs text-destructive">
-            {getErrorMessage(error)}
-          </p>
+          <ActionFailureNotice
+            title="Couldn't update day review"
+            error={error}
+          />
         ) : null}
         {reviews.error ? (
           <InlineLoadFailure

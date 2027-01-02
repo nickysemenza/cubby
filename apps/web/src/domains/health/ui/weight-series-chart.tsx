@@ -61,10 +61,10 @@ export function WeightSeriesChart({
     if (connectSparseLine) {
       series.push({
         id: "weight-trend-guide",
-        name: "Weight trend",
+        name: "Measured weight",
         type: "line",
         smooth: 0,
-        connectNulls: true,
+        connectNulls: false,
         showSymbol: false,
         lineStyle: { color: trendColor, width: 1.75 },
         data: [...scaleValues],

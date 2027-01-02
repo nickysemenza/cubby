@@ -41,23 +41,23 @@ export function CookbookDropzone({
         }}
       />
       <Row align="center" justify="center" wrap gap="sm">
-        <Label
-          htmlFor={jsonInputId}
-          className="cursor-pointer text-xs text-muted-foreground underline hover:text-foreground"
-        >
-          or import JSON
-        </Label>
         <Input
           id={jsonInputId}
           type="file"
           accept=".json,application/json"
-          className="hidden"
+          className="peer sr-only"
           onChange={(e) => {
             const file = e.target.files?.[0];
             if (file) onJsonFile(file);
             e.target.value = "";
           }}
         />
+        <Label
+          htmlFor={jsonInputId}
+          className="cursor-pointer rounded-control text-xs text-muted-foreground underline peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2 hover:text-foreground"
+        >
+          or import JSON
+        </Label>
       </Row>
     </div>
   );

@@ -2,12 +2,11 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { FoodSummaryWithLinkedProducts } from "@cubby/schemas/usda";
 import { dataTypeLabel } from "@cubby/schemas/usda-food";
 import { useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useMemo, useState } from "react";
+import { lazy, type ReactNode, Suspense, useMemo, useState } from "react";
 
 import { FullNutrientBreakdown } from "~/domains/nutrition/ui/full-nutrient-breakdown";
 import { NutrientDensityStats } from "~/domains/nutrition/ui/nutrient-density-stats";
 import { NutritionLabel } from "~/domains/nutrition/ui/nutrition-label";
-import { UnitMappingDisplay } from "~/domains/units/ui/unit-mapping-display";
 import { EntityActionButtons } from "~/entity/actions/entity-actions";
 import {
   RecordTabs,
@@ -23,7 +22,8 @@ import { entityMetadata } from "~/entity/metadata";
 import type { DetailPresentation } from "~/entity/model/read-presentation";
 import { Page, usePageDetailContext } from "~/entity/page/page";
 import { USDA_KINDS } from "~/lib/conversion-coverage";
-import { sourceNutritionEstimate } from "~/lib/nutrition-format";
+import { formatCount } from "~/lib/number-format";
+import { sourceNutritionEstimate, trimAmount } from "~/lib/nutrition-format";
 import {
   quoteProducts,
   servingBasisUnit,
@@ -43,6 +43,13 @@ import {
 import { type Fact, Facts, FactsDensityProvider } from "~/ui/domain/facts";
 import { BrandIcon } from "~/ui/icons/brand.gen";
 import { BuildingIcon } from "~/ui/icons/building.gen";
+import { Skeleton } from "~/ui/primitives/skeleton";
+
+const UnitMappingDisplay = lazy(() =>
+  import("~/domains/units/ui/unit-mapping-display").then((m) => ({
+    default: m.UnitMappingDisplay,
+  })),
+);
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { FoodIcon } from "~/ui/icons/food.gen";
 import { ScanBarcodeIcon } from "~/ui/icons/scan-barcode.gen";
@@ -393,9 +400,20 @@ export const USDAFoodDetail: React.FC<{
           `${portion.amount}-${portion.modifier ?? "default"}-${portion.gram_weight}`
         }
         columns={(col) => [
-          col.text("Amount", (portion) => portion.amount),
+          {
+            id: "amount",
+            header: "Amount",
+            numeric: true,
+            cell: (portion) => formatCount(portion.amount),
+          },
           col.text("Portion", (portion) => portion.modifier || "portion"),
-          col.text("Grams", (portion) => <> {portion.gram_weight}g </>),
+          {
+            id: "grams",
+            header: "Grams",
+            unit: "g",
+            numeric: true,
+            cell: (portion) => trimAmount(portion.gram_weight),
+          },
         ]}
       />
     ) : null;
@@ -468,7 +486,9 @@ export const USDAFoodDetail: React.FC<{
     portions,
     "unit-conversions":
       mappings.length > 0 ? (
-        <UnitMappingDisplay mappings={mappings} title="" kinds={USDA_KINDS} />
+        <Suspense fallback={<Skeleton className="h-6 w-32" />}>
+          <UnitMappingDisplay mappings={mappings} title="" kinds={USDA_KINDS} />
+        </Suspense>
       ) : null,
     products:
       linkedProductIds.length > 0 ? (

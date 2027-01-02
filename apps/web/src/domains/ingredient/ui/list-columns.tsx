@@ -24,6 +24,7 @@ import {
   gradedKinds,
   ingredientConversionCoverage,
 } from "~/lib/conversion-coverage";
+import { formatCount } from "~/lib/number-format";
 import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
 import {
   averagePricesOf,
@@ -93,12 +94,17 @@ function ProductPillWithFood({ product }: { product: IngredientProduct }) {
       />
       {food ? (
         <Tooltip>
-          <TooltipTrigger render={<span className="inline-flex shrink-0" />}>
-            <EntityIcon
-              entity="usda-food"
-              size={12}
-              aria-label="Linked to USDA food data"
-            />
+          <TooltipTrigger
+            render={
+              <span
+                // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Tooltip trigger must take keyboard focus; the sr-only label names it.
+                tabIndex={0}
+                className="inline-flex shrink-0 rounded-chip outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              />
+            }
+          >
+            <EntityIcon entity="usda-food" size={12} aria-hidden />
+            <span className="sr-only">Linked to USDA food data</span>
           </TooltipTrigger>
           <TooltipContent className="max-w-xs">
             USDA: {food.foodInfo.description ?? "linked food"}
@@ -123,12 +129,18 @@ function RecipeUsageCell({ ingredient }: { ingredient: IngredientListItem }) {
         <Tooltip>
           <TooltipTrigger
             render={
-              <span className="shrink-0 text-xs whitespace-nowrap text-muted-foreground tabular-nums" />
+              <span
+                // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Tooltip trigger must take keyboard focus to reveal recipe count.
+                tabIndex={0}
+                className="shrink-0 rounded-chip font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              />
             }
           >
-            {recipes.length}
+            {formatCount(recipes.length)}
           </TooltipTrigger>
-          <TooltipContent>Appears in {recipes.length} recipes</TooltipContent>
+          <TooltipContent>
+            Appears in {formatCount(recipes.length)} recipes
+          </TooltipContent>
         </Tooltip>
       )}
       <ListRefLink

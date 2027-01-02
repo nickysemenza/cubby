@@ -275,7 +275,7 @@ export function IngredientPreviewTable({
           className="px-2 py-1.5 text-muted-foreground"
         >
           <Spinner />
-          Matching ingredients...
+          Matching ingredients…
         </Row>
       )}
     </>
@@ -298,7 +298,9 @@ function IngredientNameCell({
         {item.isLoading ? (
           <>
             <Spinner className="text-muted-foreground" />
-            <span className="min-w-0 truncate">{name}</span>
+            <span title={name} className="min-w-0 truncate">
+              {name}
+            </span>
           </>
         ) : item.match ? (
           <EntityRefLink
@@ -311,8 +313,11 @@ function IngredientNameCell({
           />
         ) : item.match === null ? (
           <>
-            <ErrorIcon className="size-4 text-warning" />
-            <span className="min-w-0 truncate text-warning-ink">{name}</span>
+            <ErrorIcon className="size-4 shrink-0 text-warning" aria-hidden />
+            <span title={name} className="min-w-0 truncate text-warning-ink">
+              {name}
+            </span>
+            <span className="shrink-0 text-2xs text-warning-ink">· new</span>
             <Button
               type="button"
               variant="ghost"

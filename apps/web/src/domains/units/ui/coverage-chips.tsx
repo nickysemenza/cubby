@@ -4,6 +4,7 @@ import { MACRO_KEYS } from "@cubby/schemas/usda-food";
 import { BASE_KINDS } from "~/lib/conversion-coverage";
 import { CheckIcon } from "~/ui/icons/check.gen";
 import { Badge } from "~/ui/primitives/badge";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
 import { Row } from "~/ui/surfaces/row";
 
 import { macroCoverage } from "./macro-coverage";
@@ -23,8 +24,9 @@ function chip(key: string, label: string, on: boolean) {
       variant={on ? "secondary" : "outline"}
       className={on ? undefined : "text-muted-foreground"}
     >
-      {on && <CheckIcon className="mr-1 size-3" />}
+      {on && <CheckIcon className="size-3" aria-hidden />}
       {label}
+      <span className="sr-only">{on ? ": covered" : ": missing"}</span>
     </Badge>
   );
 }
@@ -58,14 +60,17 @@ export function CoverageChips({
     <Row gap="xs" wrap>
       {BASE_KINDS.map((kind) =>
         na.has(kind) ? (
-          <Badge
-            key={kind}
-            variant="outline"
-            className="text-muted-foreground line-through"
-            title="not applicable"
-          >
-            {KIND_LABEL[kind]}
-          </Badge>
+          <LazyTooltip key={kind} content="Not applicable">
+            <Badge
+              tabIndex={0}
+              variant="outline"
+              className="text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <span className="line-through">{KIND_LABEL[kind]}</span>
+              <span className="text-2xs">N/A</span>
+              <span className="sr-only">: not applicable</span>
+            </Badge>
+          </LazyTooltip>
         ) : (
           chip(kind, KIND_LABEL[kind], lit.has(kind))
         ),

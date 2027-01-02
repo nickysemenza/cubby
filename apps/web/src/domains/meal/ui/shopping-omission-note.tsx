@@ -83,7 +83,7 @@ export function ShoppingOmissionNote({
       )}
 
       {omittedMeals.length > 0 && (
-        <div className="border border-[var(--border)] bg-well/30 px-2 py-1.5 text-2xs">
+        <div className="border border-border bg-well/30 px-2 py-1.5 text-2xs">
           <Disclosure
             className="text-2xs"
             summary={

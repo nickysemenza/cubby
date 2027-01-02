@@ -1,6 +1,7 @@
 import type { IngredientUsageRow } from "@cubby/schemas/ingredient-usage";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 
+import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { RankedBarBreakdown } from "~/ui/data-ink/kit";
 import { IngredientIcon } from "~/ui/icons/ingredient.gen";
 
@@ -14,6 +15,7 @@ export function IngredientUsageChart({
   rows: IngredientUsageRow[];
   maxBars?: number;
 }) {
+  const isMobile = useIsMobile();
   const top = rows
     .slice(0, 3)
     .map((row) => `${row.name} ${countLabel(row.recipeCount, "recipe")}`)
@@ -22,6 +24,7 @@ export function IngredientUsageChart({
 
   return (
     <RankedBarBreakdown
+      layout={isMobile ? "compact" : "chart"}
       data={rows.map((row) => ({
         ingredient: row.name,
         recipes: row.recipeCount,

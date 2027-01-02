@@ -298,7 +298,7 @@ function IngredientPairs({
             entity="ingredient"
             id={node.id}
             name={node.name}
-            qualifier={`(${node.recipeCount})`}
+            qualifier={`(${formatCount(node.recipeCount)})`}
           />
         ))}
       </nav>

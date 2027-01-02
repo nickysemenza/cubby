@@ -905,7 +905,7 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
 
             <Stack gap="sm">
               <Row align="center" justify="between">
-                <h3 className="my-0 eyebrow font-medium">Recipe sections</h3>
+                <h2 className="my-0 text-sm font-semibold">Recipe sections</h2>
               </Row>
 
               {sectionFields.map((sectionField, sectionIndex) => (
@@ -913,7 +913,7 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
                   key={sectionField.id}
                   className="border-t border-border pt-4"
                   title={`Section ${sectionIndex + 1}${sectionNames[sectionIndex] ? `: ${sectionNames[sectionIndex]}` : ""}`}
-                  headingAs="h4"
+                  headingAs="h3"
                   compact
                   actions={
                     <FieldArrayItemControls
@@ -937,7 +937,9 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
 
                   <div className="grid min-w-0 gap-5 @2xl:grid-cols-2">
                     <div className="min-w-0">
-                      <h5 className="mb-2 eyebrow font-medium">Ingredients</h5>
+                      <h4 className="mb-2 text-sm font-semibold">
+                        Ingredients
+                      </h4>
                       <IngredientFieldArray
                         form={form}
                         sectionIndex={sectionIndex}
@@ -945,7 +947,9 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
                     </div>
 
                     <div className="min-w-0">
-                      <h5 className="mb-2 eyebrow font-medium">Instructions</h5>
+                      <h4 className="mb-2 text-sm font-semibold">
+                        Instructions
+                      </h4>
                       <InstructionFieldArray
                         form={form}
                         sectionIndex={sectionIndex}

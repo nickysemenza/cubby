@@ -51,6 +51,7 @@ import { wasm } from "~/lib/wasm";
 import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Description } from "~/ui/primitives/description";
 import { showErrorToast } from "~/ui/primitives/error-details";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import {
   advanceCountedProgress,
   startCountedProgress,
@@ -638,7 +639,9 @@ export function CookbookImport({
     combine: (results) => ({
       data: results[0]?.data,
       isError: results[0]?.isError ?? false,
+      isFetching: results[0]?.isFetching ?? false,
       error: results[0]?.error ?? null,
+      refetch: results[0]?.refetch,
     }),
   });
   const sourceData = source.data;
@@ -2195,14 +2198,12 @@ export function CookbookImport({
       </Description>
 
       {source.isError && source.error && (
-        <Row
-          align="center"
-          gap="xs"
-          className="border border-destructive/40 bg-destructive/5 p-2 text-xs text-destructive"
-        >
-          <WarningIcon className="size-4 shrink-0" />
-          {getErrorMessage(source.error)}
-        </Row>
+        <InlineLoadFailure
+          title="stored cookbook"
+          error={source.error}
+          isRetrying={source.isFetching}
+          onRetry={() => void source.refetch?.()}
+        />
       )}
 
       {busy && (

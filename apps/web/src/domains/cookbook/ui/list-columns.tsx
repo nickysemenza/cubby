@@ -6,13 +6,16 @@ import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-displa
 import { useFilterOptions } from "~/entity/hooks/use-filter-options";
 import { defineListOverride } from "~/entity/list-columns/types";
 import { cookbook } from "~/integrations/tanstack-query/generated/domains/cookbook.gen";
+import { formatCount } from "~/lib/number-format";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
 } from "~/ui/data-ink/table/table-features";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 import { FieldRecordValue } from "~/ui/machinery/record-value";
 import { Badge } from "~/ui/primitives/badge";
 import { NoneValue } from "~/ui/primitives/none-value";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
 import { Row } from "~/ui/surfaces/row";
 
 type CookbookSummary = EntityFieldEnvelopeRead<"cookbook", "output">;
@@ -26,7 +29,7 @@ const overrides = createCubbyColumnCollection<CookbookSummary>((add) => {
       header: "Recipes",
       meta: {
         numeric: true,
-        className: "w-32",
+        className: "w-36",
       },
       // `sourceRecipeCount` is how many recipes the stored extraction holds;
       // `recipeCount` how many are imported. A book in the retired format is
@@ -44,7 +47,7 @@ const overrides = createCubbyColumnCollection<CookbookSummary>((add) => {
         return (
           <Row as="span" align="center" justify="end" gap="xs">
             <FieldRecordValue record={row} field="recipeCount">
-              <span className="tabular-nums">
+              <span className="font-mono tabular-nums">
                 {recipeCount === null ? (
                   <NoneValue />
                 ) : needsReextract ||
@@ -62,12 +65,16 @@ const overrides = createCubbyColumnCollection<CookbookSummary>((add) => {
               </span>
             </FieldRecordValue>
             {needsReextract && (
-              <Badge
-                variant="warning"
-                title="Extracted with a retired format — re-extract from the EPUB"
-              >
-                re-extract
-              </Badge>
+              <LazyTooltip content="Extracted with a retired format — re-extract from the EPUB">
+                <Badge
+                  tabIndex={0}
+                  variant="warning"
+                  className="outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <WarningIcon className="size-3" aria-hidden />
+                  Re-extract
+                </Badge>
+              </LazyTooltip>
             )}
           </Row>
         );
@@ -87,7 +94,7 @@ const subjectOptions = (rows: readonly Pick<CookbookSummary, "subjects">[]) => {
     .map(([subject, count]) => ({
       value: subject,
       label: subject,
-      hint: String(count),
+      hint: formatCount(count),
     }));
 };
 

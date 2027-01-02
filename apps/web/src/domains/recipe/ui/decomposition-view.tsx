@@ -17,6 +17,12 @@ import { wasm } from "~/lib/wasm";
  * produced the result, `segments` is a single unlabeled chunk and the line
  * renders plain — no special-casing needed.
  */
+const SEGMENT_UNDERLINE_STYLE = {
+  amount: "border-solid",
+  name: "border-dashed",
+  modifier: "border-dotted",
+} as const;
+
 export function DecompositionView({
   rawLine,
   className,
@@ -31,13 +37,17 @@ export function DecompositionView({
       {segments.map((seg, index) =>
         seg.field ? (
           <span
-            className="border-b-2 box-decoration-clone pb-px"
+            className={cn(
+              "border-b-2 box-decoration-clone pb-px",
+              SEGMENT_UNDERLINE_STYLE[seg.field],
+            )}
             style={{ borderBottomColor: INGREDIENT_PART_COLOR[seg.field] }}
             // oxlint-disable-next-line react/no-array-index-key -- Parsed text segments are positional, may repeat, and carry no stable id.
             key={index}
             title={seg.field}
           >
             {seg.text}
+            <span className="sr-only"> ({seg.field})</span>
           </span>
         ) : (
           <span

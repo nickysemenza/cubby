@@ -15,7 +15,7 @@ import { isNutrientUnitMapping } from "./unit-mapping-nutrients";
 const KIND_COLOR = {
   weight: "var(--chart-1)",
   volume: "var(--chart-2)",
-  money: "var(--warning)",
+  money: "var(--chart-3)",
   calories: "var(--chart-5)",
 } satisfies Record<"weight" | "volume" | "money" | "calories", string>;
 
@@ -86,15 +86,17 @@ export function UnitMappingGraph({
     return { nodes: [...nodeMap.values()], links: linkArr };
   }, [mappings, includeNutrients]);
 
+  const formatConnectionUnit = (unit: string) =>
+    unit === "dollar" ? "$" : unit;
   const data = useMemo(() => ({ nodes, links }), [nodes, links]);
   return (
-    <div className="w-full border border-border bg-background/40">
+    <div className="w-full space-y-2">
       {nodes.length === 0 ? (
         <Row
           align="center"
           justify="center"
           style={{ height }}
-          className="text-xs text-muted-foreground"
+          className="rounded-sheet border border-border bg-background/40 text-xs text-muted-foreground"
         >
           No mappings yet.
         </Row>
@@ -108,17 +110,29 @@ export function UnitMappingGraph({
       {links.length > 0 && (
         <Disclosure
           summary="Conversion connections"
-          className="border-t border-border p-2"
+          className="border-t border-border pt-2"
         >
-          <ul className="max-h-64 overflow-auto py-2 text-xs">
-            {links.map((link, index) => (
-              // oxlint-disable-next-line react/no-array-index-key -- Conversion rows can share endpoints; the list has no per-row state.
-              <li key={index}>
-                {link.source} ↔ {link.target}
-                {link.native ? " · built-in" : ""}
-              </li>
-            ))}
-          </ul>
+          <section
+            // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- A scrolling region needs keyboard focus to scroll.
+            tabIndex={0}
+            aria-label="Conversion connections"
+            className="max-h-64 overflow-auto overscroll-contain py-2 text-xs outline-none focus-visible:rounded-control focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <ul>
+              {links.map((link, index) => {
+                const source = formatConnectionUnit(link.source);
+                const target = formatConnectionUnit(link.target);
+                return (
+                  // oxlint-disable-next-line react/no-array-index-key -- Conversion rows can share endpoints; the list has no per-row state.
+                  <li key={index}>
+                    <span aria-hidden>{`${source} ↔ ${target}`}</span>
+                    <span className="sr-only">{`${source} to ${target}`}</span>
+                    {link.native ? " · built-in" : ""}
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
         </Disclosure>
       )}
     </div>

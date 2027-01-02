@@ -22,6 +22,7 @@ import { NotStartedIcon } from "~/ui/icons/not-started.gen";
 import { RecipeIcon } from "~/ui/icons/recipe.gen";
 import { SortIcon } from "~/ui/icons/sort.gen";
 import { Button } from "~/ui/primitives/button";
+import { Checkbox } from "~/ui/primitives/checkbox";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -253,8 +254,8 @@ const IngredientOptionRow: FC<{
   };
 
   return (
-    <div className="mt-1.5 ml-4 space-y-1 border-l-2 border-border/70 pl-2.5">
-      <div className="grid grid-cols-[auto_auto_minmax(0,1fr)_auto_auto] items-center gap-1.5">
+    <div className="mt-1.5 ml-2 space-y-1 border-l-2 border-border/70 pl-2 @sm:ml-4 @sm:pl-2.5">
+      <div className="flex flex-wrap items-center gap-1.5 @lg:grid @lg:grid-cols-[auto_auto_minmax(0,1fr)_auto_auto]">
         <span className="font-mono text-2xs text-muted-foreground">or</span>
         <Button
           type="button"
@@ -289,7 +290,7 @@ const IngredientOptionRow: FC<{
           {option.type === "ingredient" ? "Ing" : "Recipe"}
         </Button>
 
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1 basis-36 @lg:basis-auto">
           {option.type === "ingredient" ? (
             <OptionEntityPicker
               entity="ingredient"
@@ -322,12 +323,13 @@ const IngredientOptionRow: FC<{
           variant="ghost"
           size="xs"
           disabled={!selectedItem}
+          aria-label="Make primary"
           title="Swap with primary option"
           onClick={onMakePrimary}
           className="h-7 px-1.5 text-2xs text-muted-foreground"
         >
-          <SortIcon className="size-3" />
-          Make primary
+          <SortIcon className="size-3" aria-hidden />
+          <span className="hidden @sm:inline">Make primary</span>
         </Button>
 
         <RemoveButton
@@ -338,7 +340,7 @@ const IngredientOptionRow: FC<{
         />
       </div>
 
-      <div className="grid grid-cols-[4.5rem_4rem_minmax(0,1fr)] items-center gap-1.5 pl-5">
+      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-center gap-1.5 pl-2 @sm:grid-cols-[4.5rem_4rem_minmax(0,1fr)] @sm:pl-5">
         <QuantityInput
           value={firstAmount.value ?? null}
           onChange={(val) => updateAmount({ value: val })}
@@ -355,7 +357,7 @@ const IngredientOptionRow: FC<{
         <Input
           aria-label="Option modifier"
           placeholder="note (optional)"
-          className="min-w-0 border-transparent bg-transparent text-muted-foreground italic hover:border-border hover:bg-input/20"
+          className="col-span-full min-w-0 border-transparent bg-transparent text-muted-foreground italic hover:border-border hover:bg-input/20 @sm:col-span-1"
           value={option.modifier ?? ""}
           onChange={(e) =>
             onChange({ ...option, modifier: e.target.value || null })
@@ -386,7 +388,7 @@ export function ExtraAmountInputs({
     return (
       <div
         key={field.id}
-        className="mt-1 grid grid-cols-[4.5rem_3.5rem_4rem_minmax(0,1fr)_auto] items-center gap-2"
+        className="mt-1 grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-2 @lg:grid-cols-[4.5rem_3.5rem_4rem_minmax(0,1fr)_auto]"
       >
         <AmountInputs
           form={form}
@@ -395,7 +397,7 @@ export function ExtraAmountInputs({
           amountIndex={amountIndex}
           showUpper={amounts[amountIndex]?.upperValue != null}
         />
-        <span className="font-mono text-2xs text-muted-foreground">
+        <span className="col-span-3 font-mono text-2xs text-muted-foreground @lg:col-span-1">
           alt. amount
         </span>
         <RemoveButton
@@ -433,7 +435,7 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
   const appendRow = () => append(newRow("ingredient"));
 
   return (
-    <div className="w-full">
+    <div className="@container w-full">
       {fields.length === 0 ? (
         <div className="py-1 text-sm text-muted-foreground italic">
           No ingredients yet — add the first row below.
@@ -455,7 +457,7 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
 
             return (
               <div key={field.id} className="py-2">
-                <div className="grid grid-cols-[4.5rem_3.5rem_4rem_minmax(0,1.6fr)_minmax(0,1fr)_auto] items-center gap-2">
+                <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-2 @lg:grid-cols-[4.5rem_3.5rem_4rem_minmax(0,1.6fr)_minmax(0,1fr)_auto]">
                   <AmountInputs
                     form={form}
                     sectionIndex={sectionIndex}
@@ -465,7 +467,7 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                     onEnter={isLast ? appendRow : undefined}
                   />
 
-                  <div className="min-w-0">
+                  <div className="col-span-full min-w-0 @lg:col-span-1">
                     {row.type === "ingredient" ? (
                       <IngredientEntityPicker
                         form={form}
@@ -496,7 +498,7 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                         // Ghost styling: a secondary annotation, not a competing
                         // boxed input — transparent until hovered/focused so it
                         // doesn't read as colliding with the ingredient combobox.
-                        className="min-w-0 border-transparent bg-transparent text-muted-foreground italic hover:border-border hover:bg-input/20"
+                        className="col-span-3 min-w-0 border-transparent bg-transparent text-muted-foreground italic hover:border-border hover:bg-input/20 @lg:col-span-1"
                         value={field.value ?? ""}
                         onChange={(e) => field.onChange(e.target.value || null)}
                         onKeyDown={(e) => {
@@ -639,6 +641,7 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                             window.open(
                               `/${row.type === "ingredient" ? "ingredients" : "recipes"}/${linked.id}`,
                               "_blank",
+                              "noopener,noreferrer",
                             )
                           }
                         >
@@ -732,18 +735,20 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                 )}
 
                 {row.optional && (
-                  <label className="mt-1 inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
-                    <input
-                      type="checkbox"
+                  <label
+                    htmlFor={`${field.id}-optional`}
+                    className="mt-1 inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground"
+                  >
+                    <Checkbox
+                      id={`${field.id}-optional`}
                       checked
-                      onChange={(e) =>
+                      onCheckedChange={(checked) =>
                         form.setValue(
                           `${path}.optional`,
-                          e.target.checked,
+                          Boolean(checked),
                           markDirty,
                         )
                       }
-                      className="size-3.5 cursor-pointer accent-primary"
                     />
                     Optional ingredient
                   </label>

@@ -39,7 +39,9 @@ import { Picker } from "~/ui/forms/picker";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Field, FieldError, FieldLabel } from "~/ui/primitives/field";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Textarea } from "~/ui/primitives/textarea";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Overlay } from "~/ui/surfaces/overlay";
@@ -943,12 +945,15 @@ export function CoachingProgramEditor({
           >
             <Stack gap="xs" className="pt-1">
               {historyQuery.isLoading && (
-                <Description size="xs">Loading program history…</Description>
+                <LoadingLine label="Loading program history…" />
               )}
               {historyQuery.isError && (
-                <Description size="xs" role="alert">
-                  Couldn’t load program history.
-                </Description>
+                <InlineLoadFailure
+                  title="program history"
+                  error={historyQuery.error}
+                  isRetrying={historyQuery.isFetching}
+                  onRetry={() => void historyQuery.refetch()}
+                />
               )}
               {historyQuery.data && historyQuery.data.history.length === 0 && (
                 <Description size="xs">

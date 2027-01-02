@@ -245,7 +245,10 @@ function SubRecipeChip({ link }: { link: SubRecipeLink }) {
           ? "Will link to this recipe — click to jump"
           : "In this book — click to jump"
       }
-      className={cn(className, "cursor-pointer hover:underline")}
+      className={cn(
+        className,
+        "relative cursor-pointer hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:-inset-3",
+      )}
     >
       {label}
     </button>

@@ -16,6 +16,7 @@ import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { tryFormatAmount } from "~/lib/quantity-presentation-core";
 import { unitKindOrNull } from "~/lib/wasm";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
 import { Row } from "~/ui/surfaces/row";
 
 import { KindIcon } from "./kind-icon";
@@ -55,7 +56,7 @@ const LazyFoodPillLink: React.FC<{ fdcId: number }> = ({ fdcId }) => {
 
   const displayFood = food || {
     fdc_id: fdcId,
-    foodInfo: { description: `food ${fdcId}${isLoading ? "..." : ""}` },
+    foodInfo: { description: `food ${fdcId}${isLoading ? "…" : ""}` },
   };
 
   return <EntityRefLink entity="usda-food" data={displayFood} />;
@@ -64,13 +65,15 @@ const LazyFoodPillLink: React.FC<{ fdcId: number }> = ({ fdcId }) => {
 const LazyProductPillLink: React.FC<{ productId: string }> = ({
   productId,
 }) => {
-  const { data: fetched, isLoading: productLoading } = useQuery(
-    entityDetailFor("product").queryOptions(productId),
-  );
+  const {
+    data: fetched,
+    isLoading: productLoading,
+    isError: productError,
+  } = useQuery(entityDetailFor("product").queryOptions(productId));
   // Hydration-stable. Whether this product has landed differs between the SSR
   // render and the first client render — TanStack Start's query stream races
   // React's hydration — and the two branches below differ by a whole element
-  // (plain span vs. link) as well as by the "..." suffix. Gating on `hydrated`
+  // (plain span vs. link) as well as by the "…" suffix. Gating on `hydrated`
   // makes both renders take the placeholder branch whatever either cache holds.
   // See useHydratedLoading.
   const hydrated = useHydrated();
@@ -82,8 +85,8 @@ const LazyProductPillLink: React.FC<{ productId: string }> = ({
   if (!product) {
     return (
       <span className="text-muted-foreground">
-        product {productId.slice(0, 8)}
-        {isLoading ? "..." : ""}
+        product <span className="font-mono">{productId.slice(0, 8)}</span>
+        {isLoading ? "…" : hydrated && productError ? " (unavailable)" : ""}
       </span>
     );
   }
@@ -108,11 +111,34 @@ const MappingSource: React.FC<{ mapping: UnitMapping; recordId?: string }> = ({
   if (
     !sourceMetadata ||
     (sourceMetadata.type === "product" && sourceMetadata.productId === recordId)
-  )
-    return <>{label}</>;
+  ) {
+    return label ? (
+      <LazyTooltip content={label}>
+        <span
+          // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Tooltip reveals full truncated source to keyboard users.
+          tabIndex={0}
+          title={label}
+          className="block truncate rounded-chip outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {label}
+        </span>
+      </LazyTooltip>
+    ) : null;
+  }
   return (
-    <Row as="span" align="center" gap="xs">
-      <span>{label}</span>
+    <Row as="span" align="center" gap="xs" className="min-w-0">
+      {label ? (
+        <LazyTooltip content={label}>
+          <span
+            // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Tooltip reveals full truncated source to keyboard users.
+            tabIndex={0}
+            title={label}
+            className="truncate rounded-chip outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {label}
+          </span>
+        </LazyTooltip>
+      ) : null}
       {sourceMetadata.type === "food" && (
         <LazyFoodPillLink fdcId={sourceMetadata.fdcId} />
       )}
@@ -149,23 +175,28 @@ export const UnitMappingsTable: React.FC<{
   return (
     <StaticTable
       rows={mappings}
-      rowKey={(m) =>
-        `${m.a.value}-${m.a.unit}-${m.b.value}-${m.b.unit}-${m.source}`
-      }
+      rowKey={(m, index) => {
+        const metaKey =
+          m.sourceMetadata?.type === "product"
+            ? m.sourceMetadata.productId
+            : m.sourceMetadata?.type === "food"
+              ? String(m.sourceMetadata.fdcId)
+              : String(index);
+        return `${m.a.value}-${m.a.unit}-${m.b.value}-${m.b.unit}-${m.source}-${metaKey}`;
+      }}
       className="table-auto"
       rowClassName="hover:bg-transparent"
-      // TableHead already owns the mono/text-2xs/uppercase/tracking-wider
-      // eyebrow look; this override only tightens the dense table.
+      // Tighten header padding for this dense read-only conversion table.
       headClassName="h-auto p-1"
-      cellClassName="p-1 align-top whitespace-nowrap"
+      cellClassName="p-1 align-middle whitespace-nowrap"
       columns={(col) => [
         col.text("From", (m) => tryFormatAmount(m.a), {
-          cellClassName: "pr-4 tabular-nums",
+          cellClassName: "pe-4 tabular-nums",
         }),
         {
           id: "to",
           header: "To",
-          cellClassName: "pr-4",
+          cellClassName: "pe-4",
           cell: (m) => (
             <Row as="span" align="center" gap="xs">
               <KindAccent unit={m.b.unit} covered={covered} />

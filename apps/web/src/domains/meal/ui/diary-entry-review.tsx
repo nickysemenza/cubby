@@ -20,7 +20,7 @@ import {
   useMutation,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 
@@ -213,6 +213,7 @@ export function DiaryEntryReview({
   );
   const [ingredient, setIngredient] =
     useState<ComboboxItem<IngredientShortcode> | null>(null);
+  const approvePreviewId = useId();
   const [selected, setSelected] = useState<ReviewRow[]>([]);
   const [amounts, setAmounts] = useState<
     Partial<Record<MealFoodEntryId, AmountDraft>>
@@ -484,11 +485,11 @@ export function DiaryEntryReview({
           <EntryChangePreview result={review.result} />
           {review.result.canApply ? (
             <label
-              htmlFor="approve-diary-preview"
+              htmlFor={approvePreviewId}
               className="flex min-h-11 items-center gap-2 text-sm"
             >
               <Checkbox
-                id="approve-diary-preview"
+                id={approvePreviewId}
                 checked={approvedFingerprint === review.result.fingerprint}
                 disabled={busy}
                 onCheckedChange={(checked) =>

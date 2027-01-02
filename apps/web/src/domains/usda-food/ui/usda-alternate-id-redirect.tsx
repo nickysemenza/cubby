@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useEffect } from "react";
 
 import { Page } from "~/entity/page/page";
 import { usdaFood } from "~/integrations/tanstack-query/generated/domains/usdaFood.gen";
+import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { QueryError } from "~/ui/primitives/error-display";
@@ -40,10 +41,13 @@ export function UsdaAlternateIdRedirect({
   if (isPending) {
     return (
       <Page variant="list" title="Looking up USDA food" entity="usda-food">
-        <Stack>
-          <Skeleton className="h-8 w-48" />
-          <Skeleton className="h-32 w-full" />
-        </Stack>
+        <output aria-busy="true" className="block">
+          <Stack>
+            <span className="sr-only">Looking up USDA food…</span>
+            <Skeleton className="h-8 w-48" />
+            <Skeleton className="h-32 w-full" />
+          </Stack>
+        </output>
       </Page>
     );
   }
@@ -59,7 +63,20 @@ export function UsdaAlternateIdRedirect({
   if (!food) {
     return (
       <Page variant="list" title="USDA food not found" entity="usda-food">
-        <EmptyState size="page" description={notFoundDescription}>
+        <EmptyState
+          size="page"
+          description={notFoundDescription}
+          action={
+            <Button
+              variant="outline"
+              size="sm"
+              nativeButton={false}
+              render={<Link to="/usda" />}
+            >
+              Browse USDA foods
+            </Button>
+          }
+        >
           {label} not found
         </EmptyState>
       </Page>

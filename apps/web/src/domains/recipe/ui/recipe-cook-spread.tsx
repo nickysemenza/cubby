@@ -445,7 +445,7 @@ function Method({
                   className={cn(
                     "w-10 shrink-0 text-right font-editorial leading-none text-primary italic",
                     large ? "text-5xl" : "text-4xl",
-                    isDone && "text-muted-foreground/50",
+                    isDone && "text-muted-foreground",
                   )}
                 >
                   {index + 1}
@@ -453,7 +453,7 @@ function Method({
                 <span className="sr-only">Step {index + 1}: </span>
                 <span
                   className={cn(
-                    "flex-1 pt-1 font-editorial leading-relaxed text-foreground",
+                    "max-w-prose flex-1 pt-1 font-editorial leading-relaxed text-foreground",
                     large ? "text-xl" : "text-base",
                     isDone && "text-muted-foreground line-through",
                   )}

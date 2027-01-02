@@ -14,6 +14,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityDetailLink } from "~/entity/entities";
 import { countsAsActualIntake } from "~/lib/meal-intake";
 import { formatCurrency } from "~/lib/number-format";
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import { diaryFoodKey, type computeBudgetImpact } from "./diary-model";
@@ -224,8 +225,11 @@ export function FoodEvidence({
         <a
           className={linkClass}
           href={`https://fdc.nal.usda.gov/food-details/${usda.fdcId}/nutrients`}
+          target="_blank"
+          rel="noopener noreferrer"
         >
           FoodData Central
+          <ExternalLinkIcon className="ml-0.5 inline size-3" aria-hidden />
         </a>
       ) : null}
     </span>
@@ -605,9 +609,7 @@ export function BudgetImpactValue({
   const headroom = value.goal?.headroom;
   return (
     <span
-      className={
-        headroom && headroom.upper < 0 ? "text-warning-ink" : undefined
-      }
+      className={headroom && headroom.upper < 0 ? "text-urgency" : undefined}
     >
       <SpokenMeasure {...intake} />
       {headroom ? ` · ${headroomText(headroom, kind, unit)}` : null}

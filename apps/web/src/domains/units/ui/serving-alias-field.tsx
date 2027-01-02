@@ -20,6 +20,7 @@ import { wasm } from "~/lib/wasm";
 import { NumberInput } from "~/ui/forms/number-input";
 import { AddIcon } from "~/ui/icons/add.gen";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
 import { Input } from "~/ui/primitives/input";
 import { Label } from "~/ui/primitives/label";
 import { Spinner } from "~/ui/primitives/spinner";
@@ -55,15 +56,20 @@ export function ServingAliasField({
 }: ServingAliasFieldProps) {
   const [unit, setUnit] = useState("serving");
   const [grams, setGrams] = useState<number | null>(null);
+  const [validationError, setValidationError] = useState<string | null>(null);
   const unitFieldId = useId();
   const gramsFieldId = useId();
+  const errorId = useId();
 
   const updateProductMutation = useUpdateMutation({
     mutationFn: entityMutationOptionsFactory("product", "update"),
     entity: "product",
   });
 
-  const isValid = unit.trim().length > 0 && grams != null && grams > 0;
+  const trimmedUnit = unit.trim();
+  const unitInvalid = trimmedUnit.length === 0;
+  const gramsInvalid = grams == null || grams <= 0;
+  const isValid = !unitInvalid && !gramsInvalid;
 
   // Live preview: what `grams` grams of this product resolve to for calories +
   // the key nutrients, via the product's already-saved conversion graph. Each
@@ -91,8 +97,16 @@ export function ServingAliasField({
   }, [grams, previewMappings]);
 
   const handleAdd = () => {
-    if (!isValid || grams == null) return;
-    const singularized = wasm.singularize_unit(unit.trim());
+    if (unitInvalid) {
+      setValidationError("Enter a unit name.");
+      return;
+    }
+    if (gramsInvalid || grams == null) {
+      setValidationError("Enter a weight greater than 0 g.");
+      return;
+    }
+    setValidationError(null);
+    const singularized = wasm.singularize_unit(trimmedUnit);
     const newMapping = manualUnitMapping(
       { value: 1, unit: singularized },
       { value: grams, unit: "g" },
@@ -107,6 +121,7 @@ export function ServingAliasField({
         onSuccess: () => {
           setUnit("serving");
           setGrams(null);
+          setValidationError(null);
         },
       },
     );
@@ -117,26 +132,36 @@ export function ServingAliasField({
       align="end"
       gap="sm"
       wrap
-      className="border border-dashed border-border p-2"
+      className="rounded-control border border-border p-2"
     >
-      <div className="w-28">
+      <div className="min-w-28 flex-1 sm:w-28 sm:flex-none">
         <Label htmlFor={unitFieldId}>Unit</Label>
         <Input
           id={unitFieldId}
           value={unit}
-          onChange={(e) => setUnit(e.target.value)}
+          aria-invalid={Boolean(validationError && unitInvalid)}
+          aria-describedby={validationError ? errorId : undefined}
+          onChange={(e) => {
+            setUnit(e.target.value);
+            if (validationError) setValidationError(null);
+          }}
           placeholder="serving"
         />
       </div>
       <span className="pb-2 text-muted-foreground">=</span>
-      <div className="w-24">
+      <div className="min-w-24 flex-1 sm:w-24 sm:flex-none">
         <Label htmlFor={gramsFieldId}>Grams</Label>
         <NumberInput
           id={gramsFieldId}
           min={0}
           step="any"
           value={grams}
-          onValueChange={setGrams}
+          aria-invalid={Boolean(validationError && gramsInvalid)}
+          aria-describedby={validationError ? errorId : undefined}
+          onValueChange={(next) => {
+            setGrams(next);
+            if (validationError) setValidationError(null);
+          }}
           placeholder="g"
         />
       </div>
@@ -144,7 +169,7 @@ export function ServingAliasField({
         type="button"
         variant="outline"
         size="sm"
-        disabled={!isValid || updateProductMutation.isPending}
+        disabled={updateProductMutation.isPending}
         onClick={handleAdd}
       >
         {updateProductMutation.isPending ? (
@@ -154,11 +179,25 @@ export function ServingAliasField({
         )}
         Add alias
       </Button>
-      {previewNutrients && (
-        <div className="w-full">
-          <NutrientsSummary nutrients={previewNutrients} />
-        </div>
+      {validationError && (
+        <p
+          id={errorId}
+          role="alert"
+          className="w-full text-xs text-destructive"
+        >
+          {validationError}
+        </p>
       )}
+      <output className="block w-full empty:hidden">
+        {previewNutrients && grams != null && isValid ? (
+          <div className="space-y-1">
+            <Description size="xs">
+              Unsaved preview for 1 {trimmedUnit} ({grams} g)
+            </Description>
+            <NutrientsSummary nutrients={previewNutrients} />
+          </div>
+        ) : null}
+      </output>
     </Row>
   );
 }
