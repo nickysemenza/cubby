@@ -47,7 +47,7 @@ export type QualityScoringOptions = {
   unscoredBlankReason?: DataQualityBlankReason;
 };
 
-export type RunBlankStateInput = {
+type RunBlankStateInput = {
   status: string;
   stalled?: boolean;
   savedCount?: number | null;

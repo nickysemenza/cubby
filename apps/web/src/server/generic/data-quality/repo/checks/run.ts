@@ -69,7 +69,7 @@ const checkedRunPurposeSet = new Set<string>(CHECKED_RUN_PURPOSES);
 const isCheckedRunPurpose = (purpose: string): purpose is CheckedRunPurpose =>
   checkedRunPurposeSet.has(purpose);
 
-export type RunVerificationTarget = {
+type RunVerificationTarget = {
   kind:
     | "target_outcome"
     | "commit_purchase_import"

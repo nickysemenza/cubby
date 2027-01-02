@@ -186,8 +186,13 @@ const scoreOf = (counts: StoredCounts): SQL => {
       } THEN 100
       ELSE NULL END)`;
   }
-  const { earnedWeight, totalWeight, defects, activeWaivers, essentialMissing } =
-    counts;
+  const {
+    earnedWeight,
+    totalWeight,
+    defects,
+    activeWaivers,
+    essentialMissing,
+  } = counts;
   return sql`(CASE
       WHEN ${totalWeight} = 0 THEN NULL${
         essentialMissing

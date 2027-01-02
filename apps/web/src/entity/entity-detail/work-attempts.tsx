@@ -4,9 +4,10 @@ import { useQuery } from "@tanstack/react-query";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
+import { formatInstant } from "~/lib/date-format";
 import { QueryError } from "~/ui/primitives/error-display";
 
-import { at } from "./work-ledger-model";
+const at = (value: string) => formatInstant(value, "dateShortTime");
 
 export function WorkAttempts({ id }: { id: string }) {
   const input = workAttemptsInput.safeParse({ id });

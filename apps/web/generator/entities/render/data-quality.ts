@@ -6,7 +6,7 @@ type ScoredEntity = CompiledEntity & {
   dataQuality: NonNullable<CompiledEntity["dataQuality"]>;
 };
 
-export const qualityEntitiesFor = (
+const qualityEntitiesFor = (
   entities: readonly CompiledEntity[],
 ): ScoredEntity[] =>
   entities.filter(

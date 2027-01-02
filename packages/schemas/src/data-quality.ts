@@ -51,12 +51,10 @@ export {
   runBlankSummaryOf,
   type QualityScoringOptions,
   type QualityTerm,
-  type RunBlankStateInput,
 } from "./data-quality-score";
 export {
   dataExceptionReasonLabel,
   dataQuality,
-  dataQualityBlankReason,
   dataQualityBlankReasonLabel,
   dataQualityException,
   dataQualityGap,
@@ -99,7 +97,7 @@ export const isDefectDataCheck = (check: DataCheck): boolean =>
   dataCheckKind[check] === "defect";
 
 /** The check that proves Cubby verified a Run's saved result against live records. */
-export const RUN_VERIFIED_RESULT_CHECK: DataCheck = "run_target_outcomes";
+const RUN_VERIFIED_RESULT_CHECK: DataCheck = "run_target_outcomes";
 
 /** True for system types whose declared checks are all weight-0 problem checks. */
 export const isProblemOnlyEntity = (entity: QualityEntity): boolean =>

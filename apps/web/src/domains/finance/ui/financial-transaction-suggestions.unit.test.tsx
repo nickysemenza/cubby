@@ -90,7 +90,9 @@ describe("Financial Transaction Vendor suggestions", () => {
         return { ok: true, data: await loadVendorInference(merchant) };
       }
       if (operation === "financialTransaction.purchasePaymentState") {
-        const { purchaseId } = z.object({ purchaseId: z.string() }).parse(input);
+        const { purchaseId } = z
+          .object({ purchaseId: z.string() })
+          .parse(input);
         return {
           ok: true,
           data: {

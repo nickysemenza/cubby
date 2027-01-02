@@ -2,10 +2,9 @@ import { z } from "zod";
 
 import { dataCheck, qualityEntities } from "./data-quality";
 
-export const workChecklistEntitySchema = z.enum(qualityEntities);
-export type WorkChecklistEntity = z.infer<typeof workChecklistEntitySchema>;
+const workChecklistEntitySchema = z.enum(qualityEntities);
 
-export const workChecklistDomainSchema = z.enum([
+const workChecklistDomainSchema = z.enum([
   "plan",
   "cook",
   "pantry",
@@ -15,7 +14,7 @@ export const workChecklistDomainSchema = z.enum([
   "finance",
 ]);
 
-export const workChecklistCheckSchema = z.object({
+const workChecklistCheckSchema = z.object({
   check: dataCheck,
   label: z.string().min(1),
   countsAs: z.string().min(1),
@@ -28,7 +27,7 @@ export const workChecklistCheckSchema = z.object({
 });
 export type WorkChecklistCheck = z.infer<typeof workChecklistCheckSchema>;
 
-export const workChecklistTypeSchema = z.object({
+const workChecklistTypeSchema = z.object({
   entity: workChecklistEntitySchema,
   label: z.string().min(1),
   scoreRule: z.enum(["0 to 100", "100 or blank"]),
@@ -46,7 +45,7 @@ export const workChecklistTypeSchema = z.object({
 });
 export type WorkChecklistType = z.infer<typeof workChecklistTypeSchema>;
 
-export const workChecklistGroupSchema = z.object({
+const workChecklistGroupSchema = z.object({
   id: z.string().min(1),
   label: z.string().min(1),
   domain: workChecklistDomainSchema.nullable(),

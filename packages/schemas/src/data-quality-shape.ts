@@ -65,7 +65,7 @@ export const dataQualityScoreBandFloor = {
  * Why a record's numeric score is blank (`null`). Shared across Web, iPhone,
  * Work, lists, Pi, and MCP so every client renders the same reason.
  */
-export const dataQualityBlankReason = z.enum([
+const dataQualityBlankReason = z.enum([
   "not_checked",
   "failed",
   "waiting",

@@ -4,22 +4,17 @@ import { entitySchema } from "./entity";
 import { runShortcode } from "./identifiers";
 import { runPurpose, runStatus } from "./run-fields";
 
-export const workReceiptCostKind = z.enum([
-  "known",
-  "plan",
-  "not_reported",
-  "none",
-]);
+const workReceiptCostKind = z.enum(["known", "plan", "not_reported", "none"]);
 export type WorkReceiptCostKind = z.infer<typeof workReceiptCostKind>;
 
-export const workReceiptHelpedRecord = z.object({
+const workReceiptHelpedRecord = z.object({
   entity: entitySchema,
   id: z.string().min(1),
   name: z.string(),
 });
 export type WorkReceiptHelpedRecord = z.infer<typeof workReceiptHelpedRecord>;
 
-export const workReceiptItem = z.object({
+const workReceiptItem = z.object({
   runId: runShortcode,
   title: z.string().min(1),
   purpose: runPurpose,
@@ -38,7 +33,7 @@ export const workReceiptItem = z.object({
 });
 export type WorkReceiptItem = z.infer<typeof workReceiptItem>;
 
-export const workReceiptsSummary = z.object({
+const workReceiptsSummary = z.object({
   receiptCount: z.int().nonnegative(),
   knownCost: z.number().nonnegative(),
   includedInPlanCount: z.int().nonnegative(),
@@ -47,7 +42,7 @@ export const workReceiptsSummary = z.object({
   totalRecordUses: z.int().nonnegative(),
   naiveDoubleCountedCost: z.number().nonnegative(),
 });
-export type WorkReceiptsSummary = z.infer<typeof workReceiptsSummary>;
+type WorkReceiptsSummary = z.infer<typeof workReceiptsSummary>;
 
 export const workReceiptsInput = z.strictObject({
   limit: z.int().min(1).max(100).default(50),

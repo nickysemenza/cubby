@@ -18,7 +18,7 @@ import { releaseId as releaseIdSchema } from "~/domains/usda-release/release";
 import { buildQualityBreakdown } from "~/server/generic/data-quality/repo/hydrate";
 import { qualityTerms } from "~/server/generic/data-quality/repo/presentation";
 
-export type UsdaFoodCheck = DataCheckOf<"usda-food">;
+type UsdaFoodCheck = DataCheckOf<"usda-food">;
 
 const KNOWN_BRANDED_BASIS_UNITS = new Set([
   "g",
@@ -33,7 +33,7 @@ const KNOWN_BRANDED_BASIS_UNITS = new Set([
   "milliliters",
 ]);
 
-export type UsdaFoodQualityInput = {
+type UsdaFoodQualityInput = {
   food: Pick<
     FoodSummaryCompact,
     "fdc_id" | "foodInfo" | "brandedFoodInfo" | "nutritionInfo"
@@ -49,7 +49,7 @@ export type UsdaFoodQualityInput = {
  * Non-branded USDA datasets are stated per 100 g; branded foods require an
  * explicit g/mL serving basis unit rather than falling back to a default.
  */
-export function hasKnownUsdaNutrientBasis(
+function hasKnownUsdaNutrientBasis(
   food: UsdaFoodQualityInput["food"],
 ): boolean {
   const hasNutrients = Object.values(

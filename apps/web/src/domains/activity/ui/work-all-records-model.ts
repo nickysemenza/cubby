@@ -83,7 +83,7 @@ const MEMBER_PRIVATE_SET: ReadonlySet<string> = new Set([
 export const isMemberPrivateWorkEntity = (entity: WorkAllRecordsEntity) =>
   MEMBER_PRIVATE_SET.has(entity);
 
-export const isQualityEntity = (
+const isQualityEntity = (
   entity: WorkAllRecordsEntity,
 ): entity is QualityEntity => QUALITY_ENTITY_SET.has(entity);
 

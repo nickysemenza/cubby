@@ -8,8 +8,6 @@ import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { z } from "zod";
 
-import { WorkAttempts } from "~/domains/activity/ui/work-attempts";
-import { ImportUndo } from "~/domains/purchase/ui/import-undo";
 import { EntityProvenanceInspector } from "~/entity/components/entity-provenance/entity-provenance-inspector";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { readRecordField } from "~/entity/entity-references";
@@ -21,11 +19,13 @@ import { QueryError } from "~/ui/primitives/error-display";
 import { SectionFrame } from "~/ui/surfaces/section-frame";
 
 import { DetailActivity } from "./detail-activity";
+import { ImportUndo } from "./import-undo";
 import { OperatorSection } from "./operator-section";
 import { PageTargetLink } from "./page/page-target";
 import type { RecordTab } from "./page/record-chrome";
 import { RailNeeds } from "./page/record-rail";
 import { CHECKLIST_TAB } from "./record-checklist-tab";
+import { WorkAttempts } from "./work-attempts";
 
 export const STORED_RECORD_TAB = "stored-record";
 

@@ -170,14 +170,11 @@ const financialTransactionCreateFields =
   generatedFinancialTransactionFieldSchemas.create;
 
 /** Opaque digest of a Purchase's payment-relevant state when a form opened. */
-export const purchasePaymentRevisionSchema = z.string().min(1).max(160);
+const purchasePaymentRevisionSchema = z.string().min(1).max(160);
 
 export const purchasePaymentStateInput = z.object({
   purchaseId: purchaseShortcode,
 });
-export type PurchasePaymentStateInput = z.infer<
-  typeof purchasePaymentStateInput
->;
 
 export const purchasePaymentStateOut = z.object({
   purchaseId: purchaseShortcode,

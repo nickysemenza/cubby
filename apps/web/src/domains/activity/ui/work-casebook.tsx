@@ -31,6 +31,7 @@ import {
   useResearchActions,
 } from "~/domains/work-queue/ui/research-table";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { WorkAttempts } from "~/entity/entity-detail/work-attempts";
 import { isLikelyDuplicatesCluster } from "~/entity/machinery/likely-duplicates-model";
 import { comparedRefs } from "~/entity/machinery/needs-you-parts";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
@@ -41,7 +42,6 @@ import { StateBadge } from "~/ui/domain/state-badge";
 import { Button } from "~/ui/primitives/button";
 import { ActionFailureNotice, QueryError } from "~/ui/primitives/error-display";
 
-import { WorkAttempts } from "./work-attempts";
 import { WorkInlineDecision } from "./work-decision-sheet";
 import { WorkPriorityControls } from "./work-ledger-controls";
 import {

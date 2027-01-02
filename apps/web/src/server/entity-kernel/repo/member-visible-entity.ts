@@ -12,14 +12,14 @@ const kind = entitySchema.enum;
  * when `Run.ledgerPartyId IS NULL`). Single owner shared by `memberVisibleEntitySql`,
  * Work All records, Work Checklists, and Work Receipts.
  */
-export const MEMBER_PRIVATE_ENTITIES = [
+const MEMBER_PRIVATE_ENTITIES = [
   kind.vendorAccount,
   kind.email,
   kind.shopOrder,
   kind.run,
 ] as const;
 
-export type MemberPrivateEntity = (typeof MEMBER_PRIVATE_ENTITIES)[number];
+type MemberPrivateEntity = (typeof MEMBER_PRIVATE_ENTITIES)[number];
 
 const MEMBER_PRIVATE_SET: ReadonlySet<string> = new Set(
   MEMBER_PRIVATE_ENTITIES,

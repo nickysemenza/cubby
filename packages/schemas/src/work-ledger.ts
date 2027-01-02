@@ -9,7 +9,7 @@ export const workLedgerInput = z.strictObject({
   query: z.string().trim().max(200).optional(),
 });
 
-export const workLedgerPlaceGroup = z.object({
+const workLedgerPlaceGroup = z.object({
   location: z.object({
     id: z.string().min(1),
     name: z.string().min(1),

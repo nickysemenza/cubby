@@ -15,14 +15,14 @@ import {
 import { QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 
-export function formatReceiptUsd(value: number): string {
+function formatReceiptUsd(value: number): string {
   if (value > 0 && Math.abs(value) < 0.01) {
     return formatCompactAiCost(value);
   }
   return formatCurrency(value, 2, { fixedCents: true });
 }
 
-export function formatReceiptCostText(item: WorkReceiptItem): string {
+function formatReceiptCostText(item: WorkReceiptItem): string {
   switch (item.costKind) {
     case "plan":
       return "Included in plan";
@@ -35,7 +35,7 @@ export function formatReceiptCostText(item: WorkReceiptItem): string {
   }
 }
 
-export function formatReceiptDuration(durationMs: number | null): string {
+function formatReceiptDuration(durationMs: number | null): string {
   if (durationMs === null) return "Running";
   const seconds = Math.round(durationMs / 1000);
   if (seconds < 1) return "<1s";
