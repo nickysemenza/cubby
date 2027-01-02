@@ -4,6 +4,7 @@ import type {
   ReportBlock,
   ReportRecordRow,
 } from "@cubby/schemas/entity-report";
+import { entityExternalIdKind } from "@cubby/schemas/external-id";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { runPurpose } from "@cubby/schemas/run-fields";
 import { countLabel } from "@cubby/schemas/values/pluralize";
@@ -212,9 +213,11 @@ export async function shopOrderOperatorReport(
       order.purchase
         ? repositoryQueries(db)
             .select({
+              id: entityExternalId.id,
               source: entityExternalId.source,
               kind: entityExternalId.kind,
-              externalId: entityExternalId.externalId,
+              externalId: sql<string>`CASE WHEN ${entityExternalId.kind} = ${entityExternalIdKind.enum.order_status_token}
+                THEN 'Recorded' ELSE ${entityExternalId.externalId} END`,
             })
             .from(entityExternalId)
             .innerJoin(
@@ -453,7 +456,7 @@ export async function shopOrderOperatorReport(
         ...aliases.map((alias): ReportRecordRow => ({
           entity: null,
           id: null,
-          key: `external:${alias.source}:${alias.kind}:${alias.externalId}`,
+          key: `external:${alias.id}`,
           title: `${alias.source} · ${alias.kind}`,
           trailing: alias.externalId,
           badges: [{ label: "Purchase alias", tone: "muted" }],

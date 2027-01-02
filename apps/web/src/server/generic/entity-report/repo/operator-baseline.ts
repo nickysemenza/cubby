@@ -14,6 +14,7 @@ import type {
   ReportRecordRow,
 } from "@cubby/schemas/entity-report";
 import { worseOperatorHealth } from "@cubby/schemas/entity-report";
+import { entityExternalIdKind } from "@cubby/schemas/external-id";
 import { decisionActorKind } from "@cubby/schemas/field-provenance";
 import type { EntityId, LedgerPartyId } from "@cubby/schemas/identifiers";
 import type { RecordTrace } from "@cubby/schemas/observability";
@@ -569,7 +570,9 @@ export async function buildOperatorBaseline(
     operatorRows(
       db,
       externalRow,
-      sql`SELECT x.id::text AS id, x.source, x.kind, x."externalId", x.url, x."isPrimary"
+      sql`SELECT x.id::text AS id, x.source, x.kind,
+        CASE WHEN x.kind = ${entityExternalIdKind.enum.order_status_token} THEN 'Recorded' ELSE x."externalId" END AS "externalId",
+        CASE WHEN x.kind = ${entityExternalIdKind.enum.order_status_token} THEN NULL ELSE x.url END AS url, x."isPrimary"
         FROM "EntityExternalId" x WHERE x."entityId" = ${id}::uuid AND ${notDeleted("x")}
         ORDER BY x."isPrimary" DESC NULLS LAST, x.source, x.kind, x."externalId" LIMIT 40`,
     ),

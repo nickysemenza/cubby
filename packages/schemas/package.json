@@ -306,6 +306,8 @@
     "./entity-fields": "./src/entity-fields.ts",
     "./entity-stored-derived": "./src/entity-stored-derived.ts",
     "./entity-stored-results": "./src/entity-stored-results.ts",
+    "./stored-record": "./src/stored-record.ts",
+    "./record-redaction": "./src/record-redaction.ts",
     "./inventory-ownership": "./src/inventory-ownership.ts",
     "./image-processing": "./src/image-processing.ts",
     "./field-explanation": "./src/field-explanation.ts",
