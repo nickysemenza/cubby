@@ -99,7 +99,13 @@ export async function readDiaryFoodRows(
         params.mealType ? eq(meal.mealType, params.mealType) : undefined,
       ),
     )
-    .innerJoin(ledgerParty, eq(mealFoodEntry.ledgerPartyId, ledgerParty.id))
+    .innerJoin(
+      ledgerParty,
+      and(
+        eq(mealFoodEntry.ledgerPartyId, ledgerParty.id),
+        notDeleted(ledgerParty),
+      ),
+    )
     // Suggestions only offer sources that can still be logged.
     .leftJoin(
       product,

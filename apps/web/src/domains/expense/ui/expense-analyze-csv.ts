@@ -137,7 +137,7 @@ export function expenseAnalyzeCsv(data: ExpenseAnalyzeReadyOut): string {
       ),
     );
   }
-  if (data.rowDimension === "vendor") {
+  if (data.rowDimension === "vendor" || data.columnDimension === "vendor") {
     rows.push(
       ...pairRows(
         data,

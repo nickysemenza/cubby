@@ -351,10 +351,13 @@ export const expenseScaffold = listScaffold("expense", expense, {
         // These facts reuse the page's joined Purchases and Vendors. Applying
         // the URL template here also shares the canonical order URL formatter.
         bind
-          .ids(async (page) => ({
-            rows: await joined.load(page),
-            spending: await spending.load(page),
-          }))
+          .ids(async (page) => {
+            const [rows, spendingValues] = await Promise.all([
+              joined.load(page),
+              spending.load(page),
+            ]);
+            return { rows, spending: spendingValues };
+          })
           .fields(
             rawExpenseListItemOut.pick({
               trade: true,

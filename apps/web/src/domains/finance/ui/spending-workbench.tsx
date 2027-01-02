@@ -1626,6 +1626,9 @@ export function SpendingWorkbench({
               <SpendingDistributionTab
                 role={role}
                 effectiveHouseholdSplit={effectiveHouseholdSplit}
+                householdPartyKey={
+                  parties.find((p) => p.kind === "household")?.key ?? null
+                }
                 partyError={partyTotalsQuery.error}
                 onRetryParty={() => void partyTotalsQuery.refetch()}
                 partyData={partyTotalsQuery.data}
@@ -2043,6 +2046,7 @@ function ShareBreakdownCard({
   subtitle,
   emptyLabel,
   usePartyColors = false,
+  householdPartyKey = null,
   onInspect,
 }: {
   data: PlotQueryOutput;
@@ -2050,6 +2054,7 @@ function ShareBreakdownCard({
   subtitle: string;
   emptyLabel: string;
   usePartyColors?: boolean;
+  householdPartyKey?: string | null;
   onInspect: (target: PlotInspectTarget) => void;
 }) {
   const tokens = useChartTokens();
@@ -2060,15 +2065,13 @@ function ShareBreakdownCard({
     .filter((s) => (s.total ?? 0) > 0)
     .toSorted((a, b) => (b.total ?? 0) - (a.total ?? 0));
   const grandTotal = positive.reduce((sum, s) => sum + (s.total ?? 0), 0);
+  const isHouseholdSeries = (s: PlotSeriesOut) =>
+    s.breakdownKey === "household" ||
+    (householdPartyKey !== null && s.breakdownKey === householdPartyKey);
   const memberRankById = new Map<string, number>();
   if (usePartyColors) {
     const members = positive
-      .filter(
-        (s) =>
-          s.role !== "unresolved" &&
-          s.breakdownKey !== "household" &&
-          !/^household$/i.test(seriesDisplayLabel(s)),
-      )
+      .filter((s) => s.role !== "unresolved" && !isHouseholdSeries(s))
       .toSorted((a, b) =>
         seriesDisplayLabel(a).localeCompare(seriesDisplayLabel(b)),
       );
@@ -2084,10 +2087,7 @@ function ShareBreakdownCard({
     if (usePartyColors) {
       if (s.role === "unresolved") {
         color = resolvePartyColorVar("unattributed", 0);
-      } else if (
-        s.breakdownKey === "household" ||
-        /^household$/i.test(seriesDisplayLabel(s))
-      ) {
+      } else if (isHouseholdSeries(s)) {
         color = resolvePartyColorVar("household", 0);
       } else {
         color = resolvePartyColorVar("member", memberRankById.get(s.id) ?? 0);
@@ -2153,6 +2153,7 @@ function ShareBreakdownCard({
 function SpendingDistributionTab({
   role,
   effectiveHouseholdSplit,
+  householdPartyKey,
   partyError,
   onRetryParty,
   partyData,
@@ -2174,6 +2175,7 @@ function SpendingDistributionTab({
 }: {
   role: ContributionRole;
   effectiveHouseholdSplit: boolean;
+  householdPartyKey: string | null;
   partyError: unknown;
   onRetryParty: () => void;
   partyData: PlotQueryOutput | undefined;
@@ -2215,6 +2217,7 @@ function SpendingDistributionTab({
             subtitle="Share of positive net spend · click a row to inspect"
             emptyLabel="No positive attributed spend in this window."
             usePartyColors
+            householdPartyKey={householdPartyKey}
             onInspect={onInspectParty}
           />
         ) : (

@@ -192,7 +192,19 @@ export function FinancialTransactionFormFields({
   const [purchaseGuard, setPurchaseGuard] = useState<PurchaseGuardState>({
     status: "idle",
   });
-  const [reloadNonce, setReloadNonce] = useState(0);
+  const [reloadRequest, setReloadRequest] = useState<{
+    purchaseId: PurchaseShortcode;
+    nonce: number;
+  } | null>(null);
+  const reloadNonce =
+    reloadRequest?.purchaseId === selectedPurchaseId ? reloadRequest.nonce : 0;
+  const triggerReload = () => {
+    if (!selectedPurchaseId) return;
+    setReloadRequest((prev) => ({
+      purchaseId: selectedPurchaseId,
+      nonce: prev?.purchaseId === selectedPurchaseId ? prev.nonce + 1 : 1,
+    }));
+  };
   const loadedPurchaseRef = useRef<PurchaseShortcode | null>(null);
   const prevPurchaseRef = useRef<PurchaseShortcode | null>(selectedPurchaseId);
   const onConflictResolvedRef = useRef(onConflictResolved);
@@ -374,7 +386,7 @@ export function FinancialTransactionFormFields({
                 purchaseGuard.status === "loading" &&
                 purchaseGuard.purchaseId === selectedPurchaseId
               }
-              onClick={() => setReloadNonce((nonce) => nonce + 1)}
+              onClick={triggerReload}
             >
               {purchaseGuard.status === "loading" &&
               purchaseGuard.purchaseId === selectedPurchaseId
@@ -467,7 +479,7 @@ export function FinancialTransactionFormFields({
                     type="button"
                     variant="outline"
                     size="sm"
-                    onClick={() => setReloadNonce((nonce) => nonce + 1)}
+                    onClick={triggerReload}
                   >
                     Retry
                   </Button>

@@ -12,7 +12,7 @@ import type {
 import { EntityEditDialog } from "~/entity/editing/entity-edit-dialog";
 
 const ALREADY_PURCHASED = "Already purchased";
-const ADJUSTMENT_NOT_CLASSIFIED = "Adjustments aren't classified";
+const ADJUSTMENT_NOT_PURCHASABLE = "Adjustments can't be marked purchased";
 
 const expenseActionRow = expenseFieldEnvelopeSchemas.detail
   .pick({ id: true, future: true })
@@ -33,7 +33,7 @@ export function useMarkExpensePurchasedAction(): EntityActionHandles {
   const disabledReason = (expense: ExpenseActionRow) => {
     const effectiveExpenseLineKind = fieldValueOf(expense.fields.lineKind);
     return effectiveExpenseLineKind !== "principal"
-      ? ADJUSTMENT_NOT_CLASSIFIED
+      ? ADJUSTMENT_NOT_PURCHASABLE
       : expense.future
         ? undefined
         : ALREADY_PURCHASED;

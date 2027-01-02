@@ -26,6 +26,9 @@ const DRAWING_TEXT: Record<ProductColorDrawing["kind"], string> = {
   snake: "Patterned",
 };
 
+const PATTERNED_DRAWING_KINDS: ReadonlySet<ProductColorDrawing["kind"]> =
+  new Set(["stripe", "plaid", "dots", "leopard", "snake"]);
+
 /** Plain words for a valid swatch drawing, or null when none applies. */
 export function drawingSourceText(
   drawing: ProductColorFact["drawing"],
@@ -57,7 +60,7 @@ export function mixedNameText(
 ): string | null {
   if (record) return null;
   const valid = validColorDrawing(drawing);
-  if (valid && DRAWING_TEXT[valid.kind] === "Patterned")
+  if (valid && PATTERNED_DRAWING_KINDS.has(valid.kind))
     return "This name draws a pattern. Saving gives the name one plain shade.";
   return pattern === "split" || pattern === "many"
     ? "Each color in this name has its own shade. Saving gives the name one shade."

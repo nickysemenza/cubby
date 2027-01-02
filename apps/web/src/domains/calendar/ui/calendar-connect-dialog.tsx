@@ -5,7 +5,7 @@ import type {
 } from "@cubby/schemas/calendar";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { UnlinkedMemberNotice } from "~/domains/account/ui/settings-member-scope";
 import type { MemberTarget } from "~/domains/ledger-party/ui/member-scope";
@@ -363,18 +363,20 @@ export function CalendarConnectDialog({
   const isOther = Boolean(target && !target.isSelf);
   const memberInput =
     isOther && target ? { member: target.shortcode } : undefined;
-  const [queryEnabled, setQueryEnabled] = useState(false);
+  const [uncontrolledOpen, setOpen] = useState(false);
+  const controlled = controlledOpen !== undefined;
+  const open = controlled ? controlledOpen : uncontrolledOpen;
   const credential = useQuery({
     ...calendar.getCredential.queryOptions(memberInput),
-    enabled: queryEnabled && (!isOther || target?.userId !== null),
+    enabled: open && (!isOther || target?.userId !== null),
   });
   const feed = useQuery({
     ...calendar.getFeed.queryOptions(),
-    enabled: queryEnabled && includeFeeds,
+    enabled: open && includeFeeds,
   });
   const inspection = useQuery({
     ...calendar.inspectFeed.queryOptions(),
-    enabled: queryEnabled,
+    enabled: open,
   });
   const rotateCredential = useActionMutation({
     mutationFn: calendar.rotateCredential.mutationOptions,
@@ -403,20 +405,24 @@ export function CalendarConnectDialog({
   const [issued, setIssued] = useState<CalendarRotateCredential | null>(null);
   const [rotatedToken, setRotatedToken] = useState<string | null>(null);
   const issuanceEpoch = useRef(0);
-  const [uncontrolledOpen, setOpen] = useState(false);
-  const controlled = controlledOpen !== undefined;
-  const open = controlled ? controlledOpen : uncontrolledOpen;
-  if (open && !queryEnabled) setQueryEnabled(true);
+  const wasOpenRef = useRef(open);
+  const resetCredentialMutationsRef = useRef(() => {});
+  resetCredentialMutationsRef.current = () => {
+    rotateCredential.reset();
+    revokeCredential.reset();
+  };
+  useEffect(() => {
+    const wasOpen = wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (wasOpen && !open) {
+      issuanceEpoch.current += 1;
+      setIssued(null);
+      resetCredentialMutationsRef.current();
+    }
+  }, [open]);
   const onOpenChange = (nextOpen: boolean) => {
     if (controlled) onControlledOpenChange?.(nextOpen);
     else setOpen(nextOpen);
-    setQueryEnabled(nextOpen);
-    if (!nextOpen) {
-      issuanceEpoch.current += 1;
-      setIssued(null);
-      rotateCredential.reset();
-      revokeCredential.reset();
-    }
   };
   const issuePassword = async () => {
     const epoch = issuanceEpoch.current + 1;

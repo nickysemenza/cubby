@@ -74,8 +74,11 @@ export const loadCalendarPlantings = async (
       finishedOn: planting.finishedOn,
     })
     .from(planting)
-    .innerJoin(plant, eq(planting.plantId, plant.id))
-    .leftJoin(location, eq(planting.locationId, location.id))
+    .innerJoin(plant, and(eq(planting.plantId, plant.id), notDeleted(plant)))
+    .leftJoin(
+      location,
+      and(eq(planting.locationId, location.id), notDeleted(location)),
+    )
     .where(
       and(
         notDeleted(planting),
@@ -97,6 +100,7 @@ export const loadSchedulePlantingIds = (
   getDb(db)
     .select({ id: planting.id })
     .from(planting)
+    .innerJoin(plant, and(eq(planting.plantId, plant.id), notDeleted(plant)))
     .where(
       and(
         notDeleted(planting),
@@ -146,8 +150,11 @@ export const loadTimelinePlantings = async (
       finishedOn: planting.finishedOn,
     })
     .from(planting)
-    .innerJoin(plant, eq(planting.plantId, plant.id))
-    .leftJoin(location, eq(planting.locationId, location.id))
+    .innerJoin(plant, and(eq(planting.plantId, plant.id), notDeleted(plant)))
+    .leftJoin(
+      location,
+      and(eq(planting.locationId, location.id), notDeleted(location)),
+    )
     .where(
       and(
         notDeleted(planting),
@@ -267,8 +274,11 @@ export const loadCalendarPlantingSeasons = (
       finishedOn: planting.finishedOn,
     })
     .from(planting)
-    .innerJoin(plant, eq(planting.plantId, plant.id))
-    .leftJoin(location, eq(planting.locationId, location.id))
+    .innerJoin(plant, and(eq(planting.plantId, plant.id), notDeleted(plant)))
+    .leftJoin(
+      location,
+      and(eq(planting.locationId, location.id), notDeleted(location)),
+    )
     .where(
       and(
         notDeleted(planting),

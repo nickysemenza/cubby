@@ -435,7 +435,10 @@ function useSplitDraft(expense: ExpenseOut, open: boolean) {
   const seeded = useMemo<PartDraft[] | null>(
     () =>
       start.data
-        ? start.data.parts.map((part) => ({ ...part, key: nextKey() }))
+        ? start.data.parts.map((part, index) => ({
+            ...part,
+            key: `seed-${index}`,
+          }))
         : null,
     [start.data],
   );

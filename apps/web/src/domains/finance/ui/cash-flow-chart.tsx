@@ -304,15 +304,16 @@ function prepareCashFlowData(
     });
   }
   for (const segment of chartSegments.slice(firstMovement)) {
+    const rawTotal = months.reduce(
+      (sum, month) => sum + (month.values[segment.key] ?? 0),
+      0,
+    );
     detailRows.push({
       segment: {
         ...segment,
         provenance: segment.provenance.replace(/ \(hatched\)| \(dotted\)/u, ""),
       },
-      value: months.reduce(
-        (sum, month) => sum + (month.values[segment.key] ?? 0),
-        0,
-      ),
+      value: segment.key === "scenarioInflow" ? Math.abs(rawTotal) : rawTotal,
     });
   }
 
@@ -734,7 +735,7 @@ export function CashFlowChart({
         onSelect: segment.target ? () => onOpen(segment.target!) : undefined,
       }))}
       rowsLabel="Cash flow segments"
-      polarity="cashflow"
+      polarity="expense"
     >
       <MoneyTimeline
         months={view.months}

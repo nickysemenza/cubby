@@ -122,9 +122,15 @@ function groupDayItems(items: readonly CalendarItem[]): {
         ? Date.parse(a.startAt) - Date.parse(b.startAt)
         : 0),
   );
+  const spendingSortAmount = (
+    item: Extract<CalendarItem, { kind: "expense" | "purchase" }>,
+  ): number =>
+    item.kind === "purchase"
+      ? (item.cost ?? item.ledgerAmount)
+      : (item.cost ?? 0);
   spending.sort(
     (a, b) =>
-      Math.abs(b.cost ?? 0) - Math.abs(a.cost ?? 0) ||
+      Math.abs(spendingSortAmount(b)) - Math.abs(spendingSortAmount(a)) ||
       a.title.localeCompare(b.title),
   );
   shipments.sort(
@@ -216,7 +222,10 @@ function daySummaryLine(
     parts.push(`${compactEstimateText(summary.mealKcal, "kcal")} kcal`);
   }
   if (parts.length === 0) {
-    return `${activeCount} ${activeCount === 1 ? "item" : "items"}`;
+    if (activeCount > 0) {
+      return `${activeCount} ${activeCount === 1 ? "item" : "items"}`;
+    }
+    return `${items.length} ongoing`;
   }
   return parts.join(" · ");
 }

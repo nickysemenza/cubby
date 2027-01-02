@@ -1,12 +1,19 @@
-import { expenseShortcode } from "@cubby/schemas/identifiers";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  purchaseShortcode,
+} from "@cubby/schemas/identifiers";
 import { SPLIT_NEEDS_PURCHASE_REASON } from "@cubby/schemas/purchase";
 import { cents } from "@cubby/schemas/values/money";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import type { RawExpenseOut } from "@cubby/schemas/work-raw-read";
+import { z } from "zod";
 
-import { expenseChargeContextWorkflow } from "~/domains/expense/server/repo/charge-context";
 import { readExpense } from "~/domains/expense/server/repo/crud";
+import {
+  getPurchaseExpenses,
+  purchaseScaffold,
+} from "~/domains/purchase/server/repo/purchase";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCurrency } from "~/lib/number-format";
 import { purchaseLabel } from "~/lib/purchase-label";
@@ -16,8 +23,46 @@ import {
   sectionBlocks,
   sectionOut,
 } from "~/server/generic/entity-report/repo/finance-section";
+import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
-type ChargeContext = Awaited<ReturnType<typeof expenseChargeContextWorkflow>>;
+const settlementPurchaseRow = z.object({
+  id: purchaseShortcode,
+  orderId: z.string().nullable().default(null),
+  displayLabel: z.string().nullable().optional(),
+  vendorName: z.string().nullable().optional(),
+  date: z.string().nullable().optional(),
+});
+
+const loadExpenseSettlementContext = async (
+  db: Database,
+  expenseId: RawExpenseOut["id"],
+  purchaseIdCode: NonNullable<RawExpenseOut["purchaseId"]>,
+) => {
+  const rawPurchaseId = await resolveLiveShortcode(
+    db,
+    purchaseIdCode,
+    "purchase",
+  );
+  if (rawPurchaseId === null) return null;
+  const purchaseId = parseEntityId("purchase", rawPurchaseId);
+  const [purchaseRead, lines] = await Promise.all([
+    purchaseScaffold.getByIds(
+      db,
+      [purchaseId],
+      ["orderId", "displayLabel", "date", "vendorName"],
+    ),
+    getPurchaseExpenses(db, purchaseId),
+  ]);
+  const rawPurchase = purchaseRead.data[0];
+  if (!rawPurchase) return null;
+  const purchase = settlementPurchaseRow.parse(rawPurchase);
+  return {
+    purchase,
+    siblings: lines.filter((row) => row.id !== expenseId),
+  };
+};
+
+type ChargeContext = Awaited<ReturnType<typeof loadExpenseSettlementContext>>;
 
 /**
  * How this line settles: the purchase it belongs to and its sibling lines (the whole purchase,
@@ -105,10 +150,7 @@ export const expenseSettlementReport = async (db: Database, id: string) => {
     composeExpenseSettlementSection(
       expense,
       expense.purchaseId
-        ? await expenseChargeContextWorkflow(
-            db,
-            expenseShortcode.parse(expense.id),
-          )
+        ? await loadExpenseSettlementContext(db, expense.id, expense.purchaseId)
         : null,
     ),
   );

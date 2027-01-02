@@ -33,11 +33,11 @@ export const reportBindings = {
     const stale =
       checks.length === 0
         ? Date.now() - session.connectedAt.getTime() > 86400000
-        : checks.some(
-            (row) =>
-              !row.checkedAt ||
-              Date.now() - Date.parse(row.checkedAt) > 86400000,
-          );
+        : checks.some((row) => {
+            if (!row.checkedAt) return true;
+            const parsed = Date.parse(row.checkedAt);
+            return !Number.isFinite(parsed) || Date.now() - parsed > 86400000;
+          });
     const message = errors
       ? "Some Apple Health reads failed"
       : stale

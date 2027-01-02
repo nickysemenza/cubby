@@ -408,11 +408,7 @@ export async function expenseFlowSankey(
   const partyAllowed = (key: string): boolean => {
     if (!selectedPartySet) return true;
     if (selectedPartySet.has(key)) return true;
-    if (
-      key === UNKNOWN &&
-      (selectedPartySet.has("__unattributed_beneficiary__") ||
-        selectedPartySet.has("__unattributed_funder__"))
-    ) {
+    if (key === UNKNOWN && selectedPartySet.has(unattributedSentinel)) {
       return true;
     }
     return false;

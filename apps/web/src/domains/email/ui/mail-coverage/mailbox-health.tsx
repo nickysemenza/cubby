@@ -361,8 +361,8 @@ function MailboxHealthCard({
                   {formatCount(waitingShopOrders)}
                 </span>{" "}
                 of {mailbox.isSelf ? "your" : `${ownerFirstName}’s`} Shop{" "}
-                {waitingShopOrders === 1 ? "order is" : "orders are"} waiting on
-                this mailbox.
+                {waitingShopOrders === 1 ? "orders is" : "orders are"} waiting
+                on this mailbox.
               </>
             ) : null}
           </p>

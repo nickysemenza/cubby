@@ -347,8 +347,9 @@ function CategoryMatrixWorkspace() {
       granularity === "roots"
         ? workspace.spendingRootTotals
         : workspace.spendingColumnTotals;
+    const productRowIds = new Set(workspace.productRows.map((row) => row.id));
     const totalProducts = workspace.productRows
-      .filter((row) => !row.parentId)
+      .filter((row) => !row.parentId || !productRowIds.has(row.parentId))
       .reduce(
         (sum, row) => sum + (fieldValueOf(row.fields.productCount) ?? 0),
         0,

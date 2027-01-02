@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -77,5 +77,59 @@ describe("CLI hello first, then app register", () => {
     );
     expect(row?.ledgerPartyId).toBe(member.id);
     expect(receipt).toEqual({ registered: true });
+  });
+
+  it("gives the loser its own Device when two members concurrently claim an ownerless CLI Device", async () => {
+    const machineKey = `mac:synthetic-race-${randomUUID()}`;
+    const memberA = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic Race Member A",
+      kind: "member",
+    });
+    const memberB = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic Race Member B",
+      kind: "member",
+    });
+    const cli = await upsertDeviceFromHello(ctx.db, {
+      installationId: randomUUID(),
+      name: "Synthetic Shared Mac",
+      platform: "macos",
+      machineKey,
+      bundle: "cli",
+      appVersion: "3.0.0",
+      osVersion: "macOS 27.0",
+      automaticWork: true,
+    });
+
+    const [a, b] = await Promise.all([
+      registerDeviceInstall(ctx.db, {
+        installationId: randomUUID(),
+        name: "Synthetic Shared Mac",
+        platform: "macos",
+        machineKey,
+        bundle: "release",
+        automaticWork: true,
+        ledgerPartyId: memberA.id,
+      }),
+      registerDeviceInstall(ctx.db, {
+        installationId: randomUUID(),
+        name: "Synthetic Shared Mac",
+        platform: "macos",
+        machineKey,
+        bundle: "release",
+        automaticWork: true,
+        ledgerPartyId: memberB.id,
+      }),
+    ]);
+
+    expect(a.deviceId).not.toBe(b.deviceId);
+    expect([a.deviceId, b.deviceId]).toContain(cli.deviceId);
+
+    const rows = await getDb(ctx.db)
+      .select({ id: device.id, ledgerPartyId: device.ledgerPartyId })
+      .from(device)
+      .where(inArray(device.id, [a.deviceId, b.deviceId]));
+    const ownerByDevice = new Map(rows.map((r) => [r.id, r.ledgerPartyId]));
+    expect(ownerByDevice.get(a.deviceId)).toBe(memberA.id);
+    expect(ownerByDevice.get(b.deviceId)).toBe(memberB.id);
   });
 });

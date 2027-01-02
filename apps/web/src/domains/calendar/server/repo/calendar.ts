@@ -1038,7 +1038,12 @@ const loadSpendingContext = async (
       ? await getDb(db)
           .select({ id: spendingCategory.id, emoji: spendingCategory.emoji })
           .from(spendingCategory)
-          .where(inArray(spendingCategory.id, allocatedCategoryIds))
+          .where(
+            and(
+              inArray(spendingCategory.id, allocatedCategoryIds),
+              notDeleted(spendingCategory),
+            ),
+          )
       : []
     ).map((row) => [row.id, row.emoji]),
   );

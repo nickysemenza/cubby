@@ -6,9 +6,14 @@ import {
   type ProvenanceLayerTier,
   type ProvenancePartyShare,
 } from "@cubby/schemas/field-explanation";
-import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { and, eq, inArray } from "drizzle-orm";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type SpendingCategoryId,
+} from "@cubby/schemas/identifiers";
+import { and, eq, inArray, sql } from "drizzle-orm";
 
+import { effectiveExpenseSpendingCategorySql } from "~/domains/expense/server/repo/expense-category-resolution";
 import {
   loadExpenseAllocations,
   type ExpenseAllocationRow,
@@ -146,6 +151,7 @@ function buildExpenseCoreFacts(input: {
     productShortcode: string | null;
     productName: string | null;
     purchaseShortcode: string | null;
+    explicitSpendingCategoryId: SpendingCategoryId | null;
     spendingCategoryShortcode: string | null;
     spendingCategoryName: string | null;
   };
@@ -181,6 +187,7 @@ function buildExpenseCoreFacts(input: {
       ? "manual"
       : "order";
   const categoryLayer: ProvenanceLayerKey =
+    expenseRow.explicitSpendingCategoryId !== null &&
     latestDecisionByField.get("spendingCategoryId")?.actorKind === "member"
       ? "manual"
       : "policy";
@@ -517,8 +524,8 @@ export async function loadExpenseProvenance(
       productName: product.name,
       purchaseId: expense.purchaseId,
       purchaseShortcode: purchase.shortcode,
-      spendingCategoryShortcode: spendingCategory.shortcode,
-      spendingCategoryName: spendingCategory.name,
+      explicitSpendingCategoryId: expense.spendingCategoryId,
+      effectiveSpendingCategoryId: sql<SpendingCategoryId | null>`${effectiveExpenseSpendingCategorySql('"Expense"')}`,
     })
     .from(expense)
     .leftJoin(
@@ -528,13 +535,6 @@ export async function loadExpenseProvenance(
     .leftJoin(
       purchase,
       and(eq(purchase.id, expense.purchaseId), notDeleted(purchase)),
-    )
-    .leftJoin(
-      spendingCategory,
-      and(
-        eq(spendingCategory.id, expense.spendingCategoryId),
-        notDeleted(spendingCategory),
-      ),
     )
     .where(and(eq(expense.id, expenseUuid), notDeleted(expense)))
     .limit(1);
@@ -547,6 +547,7 @@ export async function loadExpenseProvenance(
     settlements,
     observations,
     linkedCopies,
+    resolvedSpendingCategoryRows,
   ] = await Promise.all([
     loadAttributionsForExpenses(context.db, [expenseUuid]),
     loadExpenseAllocations(context.db, {
@@ -581,7 +582,23 @@ export async function loadExpenseProvenance(
         ),
       )
       .limit(10),
+    expenseRow?.effectiveSpendingCategoryId
+      ? client
+          .select({
+            shortcode: spendingCategory.shortcode,
+            name: spendingCategory.name,
+          })
+          .from(spendingCategory)
+          .where(
+            and(
+              eq(spendingCategory.id, expenseRow.effectiveSpendingCategoryId),
+              notDeleted(spendingCategory),
+            ),
+          )
+          .limit(1)
+      : Promise.resolve([]),
   ]);
+  const resolvedSpendingCategory = resolvedSpendingCategoryRows[0];
 
   const effectivePartyIds = [
     ...new Set(
@@ -631,7 +648,12 @@ export async function loadExpenseProvenance(
     ? buildExpenseCoreFacts({
         code,
         subject,
-        expenseRow,
+        expenseRow: {
+          ...expenseRow,
+          spendingCategoryShortcode:
+            resolvedSpendingCategory?.shortcode ?? null,
+          spendingCategoryName: resolvedSpendingCategory?.name ?? null,
+        },
         settlement,
         linkedCopies,
         latestDecisionByField,

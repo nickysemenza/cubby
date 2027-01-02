@@ -344,8 +344,7 @@ function MailCoverageWorkspace({
           return (
             memberScope.includes(owner) &&
             (!mailboxId || row.mailboxId === mailboxId) &&
-            (visibleMailboxIds.size === 0 ||
-              visibleMailboxIds.has(row.mailboxId))
+            visibleMailboxIds.has(row.mailboxId)
           );
         })
         .sort(

@@ -165,6 +165,32 @@ describe("expense Analyze CSV", () => {
     expect(csv).not.toContain("bucket,previous");
   });
 
+  it("exports unattributed_vendor_explanation when vendor is the column dimension", () => {
+    const byVendorColumn = {
+      ...compared,
+      rowDimension: "trade",
+      columnDimension: "vendor",
+      reconciliation: {
+        ...compared.reconciliation,
+        causes: {
+          ...compared.reconciliation.causes,
+          unattributedVendor: {
+            current: aggregate(25, 2),
+            previous: aggregate(15, 1),
+          },
+        },
+      },
+    } satisfies ExpenseAnalyzeReadyOut;
+
+    const csv = expenseAnalyzeCsv(byVendorColumn);
+    expect(csv).toContain(
+      "unattributed_vendor_explanation,current,trade,,,vendor,,,25,0,0,25,2",
+    );
+    expect(csv).toContain(
+      "unattributed_vendor_explanation,previous,trade,,,vendor,,,15,0,0,15,1",
+    );
+  });
+
   it("uses a stable dimensional filename", () => {
     expect(expenseAnalyzeCsvFilename(compared, new Date(2026, 7, 18))).toBe(
       "expenses-analysis-trade-by-costType-2026-08-18.csv",

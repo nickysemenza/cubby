@@ -1,4 +1,5 @@
 import type { CalendarRangeInput } from "@cubby/schemas/calendar";
+import { eq } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -6,12 +7,24 @@ import { describe, expect, it } from "vite-plus/test";
 import { createExpense } from "~/domains/expense/server/repo/crud";
 import { createPlanting } from "~/domains/garden/server/repo/garden";
 import { createMealWithEntityId } from "~/domains/meal/server/repo/crud";
+import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { getDb } from "~/server/db/helpers/core";
+import {
+  location as locationTable,
+  plant as plantTable,
+} from "~/server/db/schema";
 import {
   createPlantFixture,
   makeExpenseInput,
 } from "~/server/testing/repo.fixtures";
 
 import { getCalendarRange, visitCalendarFeedItems } from "./calendar";
+import {
+  loadCalendarPlantings,
+  loadCalendarPlantingSeasons,
+  loadSchedulePlantingIds,
+  loadTimelinePlantings,
+} from "./calendar-plantings";
 
 const TODAY = "2026-11-18";
 const november: CalendarRangeInput = {
@@ -263,5 +276,75 @@ describe("calendar range read", () => {
       (await getCalendarRange(ctx.db, { ...november, kinds: ["task"] }))
         .plantingSeasons,
     ).toBeUndefined();
+  });
+
+  it("omits soft-deleted plants and clears soft-deleted locations in planting queries", async () => {
+    const livePlant = await createPlantFixture(
+      ctx.db,
+      { name: "Synthetic Kale" },
+      ctx.actor,
+    );
+    const deletedPlant = await createPlantFixture(
+      ctx.db,
+      { name: "Synthetic Retired Bean" },
+      ctx.actor,
+    );
+    const deletedLocation = await insertWithShortcode(ctx.db, "location", {
+      name: "Synthetic Old Bed",
+      type: "bed",
+    });
+
+    const livePlanting = await createPlanting(
+      ctx.db,
+      {
+        plantId: livePlant.id,
+        locationId: deletedLocation.shortcode,
+        status: "growing",
+        season: { start: "2026-11-05", end: null },
+      },
+      ctx.actor,
+    );
+    const orphanPlanting = await createPlanting(
+      ctx.db,
+      {
+        plantId: deletedPlant.id,
+        status: "growing",
+        season: { start: "2026-11-06", end: null },
+      },
+      ctx.actor,
+    );
+
+    const now = new Date();
+    await getDb(ctx.db)
+      .update(plantTable)
+      .set({ deletedAt: now })
+      .where(eq(plantTable.shortcode, deletedPlant.id));
+    await getDb(ctx.db)
+      .update(locationTable)
+      .set({ deletedAt: now })
+      .where(eq(locationTable.id, deletedLocation.id));
+
+    const endInclusive = "2026-11-30";
+    const [calendarRows, timelineRows, seasonRows, scheduleIds] =
+      await Promise.all([
+        loadCalendarPlantings(ctx.db, november, endInclusive),
+        loadTimelinePlantings(ctx.db, november, endInclusive),
+        loadCalendarPlantingSeasons(ctx.db, november, endInclusive),
+        loadSchedulePlantingIds(ctx.db, november, endInclusive),
+      ]);
+
+    expect(calendarRows.map((row) => row.shortcode)).toEqual([livePlanting.id]);
+    expect(calendarRows[0]?.locationShortcode).toBeNull();
+    expect(calendarRows[0]?.locationName).toBeNull();
+
+    expect(timelineRows.map((row) => row.id)).toEqual([livePlanting.id]);
+    expect(timelineRows[0]?.locationId).toBeNull();
+    expect(timelineRows[0]?.locationName).toBeNull();
+
+    expect(seasonRows.map((row) => row.shortcode)).toEqual([livePlanting.id]);
+    expect(seasonRows[0]?.locationName).toBeNull();
+
+    expect(scheduleIds).toHaveLength(1);
+    expect(orphanPlanting.id).not.toBe(livePlanting.id);
   });
 });

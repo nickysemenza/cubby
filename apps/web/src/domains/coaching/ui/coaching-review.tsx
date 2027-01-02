@@ -676,22 +676,43 @@ export function WeeklyCheckInSection({
     enabled: previewOpen && pendingCheckIn == null && program != null,
   });
 
+  const pendingPreviewQuery = useQuery({
+    ...coaching.previewCheckIn.queryOptions({
+      memberId,
+      checkInDate: pendingCheckIn?.checkInDate,
+    }),
+    staleTime: Number.POSITIVE_INFINITY,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    enabled: isOwner && pendingCheckIn != null && program != null,
+  });
+
+  const activeProposal =
+    pendingPreviewQuery.data?.liveProposal ?? pendingCheckIn;
+  const expectedPreviewFingerprint =
+    pendingPreviewQuery.data?.previewFingerprint;
+
   const calorieFloor = Math.max(
     COACHING_MIN_CALORIE_FLOOR_KCAL,
     program?.calorieFloorKcal ?? COACHING_MIN_CALORIE_FLOOR_KCAL,
   );
 
   const submitDecision = () => {
-    if (!pendingCheckIn) return;
+    if (!activeProposal) return;
     setValidationError(null);
     const trimmedReason = reason.trim();
+    const concurrencyGuard =
+      expectedPreviewFingerprint !== undefined
+        ? { expectedPreviewFingerprint }
+        : {};
 
     if (actionMode === "accept") {
       decide.mutate({
         memberId,
-        checkInDate: pendingCheckIn.checkInDate,
+        checkInDate: activeProposal.checkInDate,
         decision: "accept",
         reason: trimmedReason.length > 0 ? trimmedReason : null,
+        ...concurrencyGuard,
       });
       return;
     }
@@ -699,9 +720,10 @@ export function WeeklyCheckInSection({
     if (actionMode === "skip") {
       decide.mutate({
         memberId,
-        checkInDate: pendingCheckIn.checkInDate,
+        checkInDate: activeProposal.checkInDate,
         decision: "skip",
         reason: trimmedReason.length > 0 ? trimmedReason : null,
+        ...concurrencyGuard,
       });
       return;
     }
@@ -746,12 +768,13 @@ export function WeeklyCheckInSection({
 
     decide.mutate({
       memberId,
-      checkInDate: pendingCheckIn.checkInDate,
+      checkInDate: activeProposal.checkInDate,
       decision: "edit",
       editedTargetKcal: parsedKcal,
       editedProteinG: parsedProtein,
       editedFatSharePct: parsedFat,
       reason: trimmedReason.length > 0 ? trimmedReason : null,
+      ...concurrencyGuard,
     });
   };
 
@@ -770,7 +793,7 @@ export function WeeklyCheckInSection({
           No active program yet. Weekly check-ins start once a member configures
           their program.
         </EmptyState>
-      ) : !pendingCheckIn ? (
+      ) : !activeProposal ? (
         <Stack gap="xs">
           <Row align="center" gap="xs" className="py-1 text-sm text-foreground">
             <CheckIcon
@@ -819,18 +842,18 @@ export function WeeklyCheckInSection({
             <Row justify="between" align="center" gap="sm" wrap>
               <h4 className="text-sm font-semibold text-foreground-strong">
                 Check-in for{" "}
-                {formatCalendarDay(pendingCheckIn.checkInDate, "dateShort")}
+                {formatCalendarDay(activeProposal.checkInDate, "dateShort")}
               </h4>
               <Badge variant="signal" size="sm">
                 Needs decision
               </Badge>
             </Row>
 
-            {pendingCheckIn.uncertainDays.length > 0 && (
+            {activeProposal.uncertainDays.length > 0 && (
               <Alert variant="warning">
                 <AlertTitle>
-                  {pendingCheckIn.uncertainDays.length} uncertain{" "}
-                  {pendingCheckIn.uncertainDays.length === 1 ? "day" : "days"}{" "}
+                  {activeProposal.uncertainDays.length} uncertain{" "}
+                  {activeProposal.uncertainDays.length === 1 ? "day" : "days"}{" "}
                   in this window
                 </AlertTitle>
                 <AlertDescription>
@@ -840,7 +863,7 @@ export function WeeklyCheckInSection({
               </Alert>
             )}
 
-            <ProposalBreakdown proposal={pendingCheckIn} />
+            <ProposalBreakdown proposal={activeProposal} />
 
             {isOwner ? (
               <Stack gap="md" className="border-t border-border pt-3">
@@ -1013,7 +1036,7 @@ export function WeeklyCheckInSection({
                 <Row justify="between" align="center" gap="sm" wrap>
                   <Description size="xs">
                     {actionMode === "accept"
-                      ? pendingCheckIn.isHeld
+                      ? activeProposal.isHeld
                         ? "Records this week as held and keeps your existing target."
                         : "Applies the proposed daily calorie and macro schedule."
                       : actionMode === "edit"
@@ -1022,13 +1045,13 @@ export function WeeklyCheckInSection({
                   </Description>
                   <Button
                     type="button"
-                    disabled={decide.isPending}
+                    disabled={decide.isPending || pendingPreviewQuery.isLoading}
                     onClick={submitDecision}
                   >
                     {decide.isPending
                       ? "Saving…"
                       : actionMode === "accept"
-                        ? pendingCheckIn.isHeld
+                        ? activeProposal.isHeld
                           ? "Confirm hold"
                           : "Accept target"
                         : actionMode === "edit"

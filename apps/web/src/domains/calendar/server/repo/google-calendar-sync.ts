@@ -1016,7 +1016,13 @@ async function readSourceRows(db: Database) {
       googleCalendarSync,
       eq(googleCalendarSync.sourceId, googleCalendarSource.id),
     )
-    .leftJoin(ledgerParty, eq(ledgerParty.id, googleCalendarSource.memberId))
+    .leftJoin(
+      ledgerParty,
+      and(
+        eq(ledgerParty.id, googleCalendarSource.memberId),
+        notDeleted(ledgerParty),
+      ),
+    )
     .where(isNotNull(googleCalendarSource.accountId));
   return rows.sort(
     (a, b) =>
