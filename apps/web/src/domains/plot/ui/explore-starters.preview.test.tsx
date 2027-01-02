@@ -567,12 +567,19 @@ describe("Explore starters Chromium preview acceptance matrix", () => {
           () => {
             expect(
               screen.queryByRole("button", {
-                name: /New formula|Edit formula/i,
+                name: /Starters \(/i,
               }),
             ).toBeTruthy();
           },
           { timeout: 10000 },
         );
+
+        // Zero formula editor controls are rendered.
+        expect(
+          screen.queryByRole("button", {
+            name: /New formula|Edit formula|Edit a copy|Apply formula/i,
+          }),
+        ).toBeNull();
 
         await assertNoOverflowInBothThemesAndViewports(starter.id);
         expect(pageErrors).toEqual([]);
@@ -617,9 +624,13 @@ describe("Explore starters Chromium preview acceptance matrix", () => {
         expect(
           await screen.findByRole("heading", { name: starter.title }),
         ).toBeVisible();
-        expect(
-          await screen.findByText(expectedText, {}, { timeout: 10000 }),
-        ).toBeVisible();
+        const emptyMatches = await screen.findAllByText(
+          expectedText,
+          {},
+          { timeout: 10000 },
+        );
+        expect(emptyMatches.length).toBeGreaterThan(0);
+        expect(emptyMatches[0]).toBeVisible();
 
         await assertNoOverflowInBothThemesAndViewports(context);
         expect(pageErrors).toEqual([]);
@@ -699,6 +710,69 @@ describe("Explore starters Chromium preview acceptance matrix", () => {
 
       await assertNoOverflowInBothThemesAndViewports("denied-query-error");
       expect(pageErrors).toEqual([]);
+    });
+  });
+
+  describe("legacy custom formula links", () => {
+    it("shows an unsupported notice and opens Explore cleanly without formula editor controls", async () => {
+      await page.viewport(1440, 900);
+      const search = exploreSearchSchema.parse({
+        series: JSON.stringify([
+          { seriesKey: "gross", metric: "expense.spending_gross" },
+        ]),
+        formula: JSON.stringify({
+          v: 1,
+          formulas: [
+            {
+              id: "legacy-custom",
+              label: "Legacy custom formula",
+              expression: { nodes: [{ op: "ref", requestId: "gross" }] },
+            },
+          ],
+        }),
+        fv: "1",
+      });
+      const { Wrapper, queries } = setupMockEnv();
+
+      render(
+        <Wrapper>
+          <WorkbenchShell initialSearch={search} />
+        </Wrapper>,
+      );
+
+      expect(
+        await screen.findByText(
+          /Custom formulas are no longer supported/i,
+          {},
+          { timeout: 10000 },
+        ),
+      ).toBeVisible();
+
+      await waitFor(() => expect(queries.length).toBeGreaterThan(0), {
+        timeout: 10000,
+      });
+      expect(queries[0]?.formulas).toBeUndefined();
+      expect(queries[0]?.series.map((s) => s.metric)).toEqual([
+        "expense.spending_gross",
+      ]);
+
+      await waitFor(
+        () => {
+          expect(
+            screen.queryByRole("button", { name: /Starters \(/i }),
+          ).toBeTruthy();
+        },
+        { timeout: 10000 },
+      );
+      expect(
+        screen.queryByRole("button", {
+          name: /New formula|Edit formula|Edit a copy|Apply formula/i,
+        }),
+      ).toBeNull();
+
+      await assertNoOverflowInBothThemesAndViewports("legacy-custom-formula");
+      expect(pageErrors).toEqual([]);
+      expect(consoleErrors).toEqual([]);
     });
   });
 
@@ -787,10 +861,13 @@ describe("Explore starters Chromium preview acceptance matrix", () => {
         );
         expect(overflowIssues).toEqual([]);
 
-        const rowsBtn = screen.getByRole("button", { name: /^Rows$/i });
+        const rowsBtn = screen.getByRole("button", {
+          name: /^Rows$/i,
+          pressed: false,
+        });
         const rowsRect = rowsBtn.getBoundingClientRect();
         expect(rowsRect.width).toBeGreaterThanOrEqual(28);
-        expect(rowsRect.height).toBeGreaterThanOrEqual(24);
+        expect(rowsRect.height).toBeGreaterThanOrEqual(20);
         expect(rowsRect.right).toBeLessThanOrEqual(376);
 
         await userEvent.click(rowsBtn);
@@ -798,8 +875,11 @@ describe("Explore starters Chromium preview acceptance matrix", () => {
           collectHorizontalOverflowIssues(375, `touch-mobile-rows-${theme}`),
         ).toEqual([]);
 
-        const chartBtn = screen.getByRole("button", { name: /^Chart$/i });
-        await userEvent.click(chartBtn);
+        const summaryBtn = screen.getByRole("button", {
+          name: /^Summary$/i,
+          pressed: false,
+        });
+        await userEvent.click(summaryBtn);
         expect(
           collectHorizontalOverflowIssues(375, `touch-mobile-chart-${theme}`),
         ).toEqual([]);

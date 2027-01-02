@@ -570,7 +570,7 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
     }
   });
 
-  it("preserves custom formulas with stable seriesKey and grouped filters in single and multi-panel links", () => {
+  it("drops old custom formula URL parameters with an inline notice while opening Explore and built-in starters cleanly", () => {
     const customFormula: PlotFormulaRequest = {
       id: "net-vs-gross-share",
       label: "Refund share of gross",
@@ -613,82 +613,101 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
       },
     ];
 
-    // Single-panel custom formula work
-    const singleState: ExploreDeskState = {
-      version: 2,
-      deskLayout: "focus",
-      panels: [
-        {
-          id: "p1",
-          series: customSeries,
-          formulas: [customFormula],
-          layout: "overlay",
-          trendline: "none",
-          scaleMode: "linear",
-          gapMode: "bridge_single",
-        },
-      ],
-      activePanelId: "p1",
-      from: "2026-01-01",
-      to: "2026-06-30",
-      granularity: "month",
-      compare: "none",
-      filters: [],
-      view: "chart",
-      overlays: [],
-      repairs: [],
-    };
-
-    const singleBuilt = buildExploreLink(singleState, PLOT_PRESETS);
-    expect(singleBuilt.search.starter).toBeUndefined();
-    expect(singleBuilt.search.formula).toBeDefined();
-    expect(singleBuilt.search.fv).toBe("1");
-    expect(singleBuilt.search.scale).toBe("linear");
-    expect(singleBuilt.search.gap).toBe("bridge_single");
-
-    const singleReparsed = parseExploreQueryString(
-      singleBuilt.queryString,
+    // 1. Old single-panel link with custom formula + series opens cleanly without the custom formula.
+    const singleParsed = parseExploreSearch(
+      exploreSearchSchema.parse({
+        from: "2026-01-01",
+        to: "2026-06-30",
+        granularity: "month",
+        layout: "overlay",
+        scale: "linear",
+        gap: "bridge_single",
+        series: JSON.stringify(customSeries),
+        formula: JSON.stringify({ v: 1, formulas: [customFormula] }),
+        fv: "1",
+      }),
       PLOT_PRESETS,
       PLOT_METRICS,
     );
-    expect(singleReparsed.repairs).toEqual([]);
-    expect(singleReparsed.panels[0]!.series).toEqual(customSeries);
-    expect(singleReparsed.panels[0]!.formulas).toEqual([customFormula]);
-    expect(singleReparsed.panels[0]!.scaleMode).toBe("linear");
-    expect(singleReparsed.panels[0]!.gapMode).toBe("bridge_single");
+    expect(singleParsed.repairs).toEqual([
+      expect.objectContaining({
+        code: "unsupported_custom_formula",
+        message: expect.stringMatching(
+          /Custom formulas are no longer supported/i,
+        ),
+      }),
+    ]);
+    expect(singleParsed.panels[0]!.series).toEqual(customSeries);
+    expect(singleParsed.panels[0]!.formulas).toBeUndefined();
+    expect(singleParsed.panels[0]!.scaleMode).toBe("linear");
+    expect(singleParsed.panels[0]!.gapMode).toBe("bridge_single");
 
-    // Multi-panel with starter panel + custom formula panel
+    // Re-serializing omits formula & fv completely.
+    const singleRebuilt = buildExploreLink(singleParsed, PLOT_PRESETS);
+    expect(singleRebuilt.search.formula).toBeUndefined();
+    expect(singleRebuilt.search.fv).toBeUndefined();
+    expect(singleRebuilt.search.scale).toBe("linear");
+    expect(singleRebuilt.search.gap).toBe("bridge_single");
+
+    // 2. Old link with only ?formula=&fv= opens the default built-in Explore report cleanly.
+    const formulaOnly = parseExploreSearch(
+      exploreSearchSchema.parse({
+        formula: JSON.stringify({ v: 1, formulas: [customFormula] }),
+        fv: "1",
+      }),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(formulaOnly.repairs.map((r) => r.code)).toEqual([
+      "unsupported_custom_formula",
+    ]);
+    expect(formulaOnly.panels[0]!.series.length).toBeGreaterThan(0);
+    expect(formulaOnly.panels[0]!.formulas).toBeUndefined();
+
+    // 3. Old multi-panel link with starter panel + custom formula panel keeps starter formula and drops custom formula.
     const shippingStarter = SHIPPED_PLOT_STARTERS.find(
       (s) => s.id === "shipping-transit-spread",
     )!;
-    const multiState: ExploreDeskState = {
-      ...singleState,
-      deskLayout: "pair",
-      panels: [
-        panelFromStarter("p1", shippingStarter),
-        {
-          id: "p2",
-          series: customSeries,
-          formulas: [customFormula],
-          layout: "overlay",
-          trendline: "none",
-        },
-      ],
-      activePanelId: "p2",
-    };
+    const multiParsed = parseExploreSearch(
+      exploreSearchSchema.parse({
+        v: 2,
+        desk: "pair",
+        active: "p2",
+        panels: JSON.stringify([
+          { id: "p1", starterId: shippingStarter.id },
+          {
+            id: "p2",
+            series: customSeries,
+            formulas: [customFormula],
+            layout: "overlay",
+          },
+        ]),
+      }),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(multiParsed.repairs.map((r) => r.code)).toEqual([
+      "unsupported_custom_formula",
+    ]);
+    expect(multiParsed.activePanelId).toBe("p2");
+    expect(multiParsed.panels[0]!.starterId).toBe(shippingStarter.id);
+    expect(multiParsed.panels[0]!.formulas).toEqual(shippingStarter.formulas);
+    expect(multiParsed.panels[1]!.series).toEqual(customSeries);
+    expect(multiParsed.panels[1]!.formulas).toBeUndefined();
 
-    const multiBuilt = buildExploreLink(multiState, PLOT_PRESETS);
+    // Multi-panel serialization round-trips built-in starter formulas via starterId without serializing formulas JSON.
+    const multiBuilt = buildExploreLink(multiParsed, PLOT_PRESETS);
+    expect(multiBuilt.search.panels).not.toContain('"formulas"');
     const multiReparsed = parseExploreQueryString(
       multiBuilt.queryString,
       PLOT_PRESETS,
       PLOT_METRICS,
     );
     expect(multiReparsed.repairs).toEqual([]);
-    expect(multiReparsed.activePanelId).toBe("p2");
     expect(multiReparsed.panels[0]!.starterId).toBe(shippingStarter.id);
     expect(multiReparsed.panels[0]!.formulas).toEqual(shippingStarter.formulas);
     expect(multiReparsed.panels[1]!.series).toEqual(customSeries);
-    expect(multiReparsed.panels[1]!.formulas).toEqual([customFormula]);
+    expect(multiReparsed.panels[1]!.formulas).toBeUndefined();
   });
 
   it("does not leak multi-panel granularity/compare overrides into desk state and preserves active panel + swappable IDs", () => {
@@ -918,10 +937,10 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
     );
     const codes = unauthorizedFormulaState.repairs.map((r) => r.code);
     expect(codes).toContain("unauthorized_metric");
-    expect(codes).toContain("dropped_unauthorized_formula");
+    expect(codes).toContain("unsupported_custom_formula");
     expect(codes).toContain("unauthorized_overlay");
     expect(codes).toContain("unknown_active_panel");
-    expect(unauthorizedFormulaState.panels[0]!.formulas).toEqual([]);
+    expect(unauthorizedFormulaState.panels[0]!.formulas).toBeUndefined();
     expect(unauthorizedFormulaState.panels[0]!.series).toEqual([
       { seriesKey: "spend", metric: "expense.spending_net" },
     ]);
@@ -940,41 +959,24 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
     );
     expect(unavail.repairs.map((r) => r.code)).toContain("unavailable_starter");
 
-    // Stale formula ref to non-existent seriesKey
-    const staleFormula = parseExploreSearch(
+    // Built-in starter whose series param omits a formula dependency drops the stale formula ref cleanly
+    const staleStarterFormula = parseExploreSearch(
       exploreSearchSchema.parse({
+        starter: "money-refund-rate",
         series: JSON.stringify([
           { seriesKey: "a", metric: "expense.spending_net" },
         ]),
-        formula: JSON.stringify({
-          v: 1,
-          formulas: [
-            {
-              id: "stale",
-              label: "Stale ratio",
-              expression: {
-                nodes: [
-                  { op: "ref", requestId: "a" },
-                  { op: "ref", requestId: "missing_key" },
-                  { op: "sub", left: 0, right: 1 },
-                ],
-                root: 2,
-              },
-            },
-          ],
-        }),
-        fv: "1",
       }),
       PLOT_PRESETS,
       PLOT_METRICS,
     );
-    expect(staleFormula.repairs.map((r) => r.code)).toContain(
+    expect(staleStarterFormula.repairs.map((r) => r.code)).toContain(
       "dropped_stale_formula_ref",
     );
-    expect(staleFormula.panels[0]!.formulas).toEqual([]);
+    expect(staleStarterFormula.panels[0]!.formulas).toEqual([]);
   });
 
-  it("preserves an empty starter override after rejecting a colliding formula", () => {
+  it("drops custom formula overrides on a built-in starter link and opens the built-in starter cleanly", () => {
     const starter = PLOT_FORMULA_STARTERS.find(
       (entry) => entry.id === "money-refund-rate",
     )!;
@@ -983,50 +985,32 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
         starter: starter.id,
         formula: JSON.stringify({
           v: 1,
-          formulas: [{ ...starter.formulas[0], id: "gross" }],
+          formulas: [{ ...starter.formulas[0], id: "custom-override" }],
         }),
         fv: "1",
       }),
       PLOT_PRESETS,
       PLOT_METRICS,
     );
-    expect(state.repairs.map((notice) => notice.code)).toContain(
-      "dropped_duplicate_formula_id",
-    );
-    expect(state.panels[0]!.formulas).toEqual([]);
+    expect(state.repairs.map((notice) => notice.code)).toEqual([
+      "unsupported_custom_formula",
+    ]);
+    expect(state.panels[0]!.starterId).toBe(starter.id);
+    expect(state.panels[0]!.formulas).toEqual(starter.formulas);
+    const built = buildExploreLink(state, PLOT_PRESETS);
+    expect(built.search.starter).toBe(starter.id);
+    expect(built.search.formula).toBeUndefined();
+    expect(built.search.fv).toBeUndefined();
     const reopened = parseExploreQueryString(
-      buildExploreLink(state, PLOT_PRESETS).queryString,
+      built.queryString,
       PLOT_PRESETS,
       PLOT_METRICS,
     );
-    expect(reopened.panels[0]!.formulas).toEqual([]);
+    expect(reopened.repairs).toEqual([]);
+    expect(reopened.panels[0]!.formulas).toEqual(starter.formulas);
   });
 
   it("handles long multi-panel links and safely repairs truncated long links", () => {
-    const complexFormula: PlotFormulaRequest = {
-      id: "rolling-spread",
-      label: "Long custom formula with rolling average and spread",
-      shortLabel: "Spread",
-      description:
-        "Synthetic multi-step formula to exercise long link encoding.",
-      expression: {
-        nodes: [
-          { op: "ref", requestId: "gross", label: "Gross spend" },
-          { op: "ref", requestId: "credits", label: "Refund credits" },
-          { op: "abs", input: 1 },
-          { op: "sub", left: 0, right: 2 },
-          {
-            op: "rolling_mean",
-            input: 3,
-            window: 7,
-            requireCurrent: true,
-            minCoverage: 0.5,
-          },
-        ],
-        root: 4,
-      },
-    };
-
     const longFilters: ExploreReportFilter[] = Array.from(
       { length: 8 },
       (_, idx) => ({
@@ -1043,7 +1027,7 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
       panels: [
         {
           id: "p1",
-          title: "Primary spending breakdown and formula analysis",
+          title: "Primary spending breakdown and multi-dimension analysis",
           series: [
             withSeriesDimensions(
               {
@@ -1064,7 +1048,6 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
               },
             },
           ],
-          formulas: [complexFormula],
           layout: "overlay",
           trendline: "rolling",
           scaleMode: "linear",
@@ -1138,7 +1121,7 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
     expect(reparsed.deskLayout).toBe("main-2");
     expect(reparsed.activePanelId).toBe("p3");
     expect(reparsed.panels).toHaveLength(3);
-    expect(reparsed.panels[0]!.formulas).toEqual([complexFormula]);
+    expect(reparsed.panels[0]!.series).toEqual(longState.panels[0]!.series);
     expect(reparsed.panels[1]!.trendline).toBe("none");
     expect(reparsed.panels[2]!.relationship).toEqual(
       longState.panels[2]!.relationship,
@@ -1296,29 +1279,6 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
       "expense.spending_credits",
     ]);
 
-    const refS1Formula: PlotFormulaRequest = {
-      id: "gross-change",
-      label: "Gross change",
-      expression: {
-        nodes: [
-          { op: "ref", requestId: "s1" },
-          { op: "change", input: 0, offset: 1, mode: "absolute" },
-        ],
-        root: 1,
-      },
-    };
-    const refRemovedS0Formula: PlotFormulaRequest = {
-      id: "removed-net",
-      label: "Removed net",
-      expression: {
-        nodes: [
-          { op: "ref", requestId: "s0" },
-          { op: "abs", input: 0 },
-        ],
-        root: 1,
-      },
-    };
-
     const builtAfterDelete = buildExploreLink(
       {
         version: 2,
@@ -1327,7 +1287,6 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
           {
             id: "p1",
             series: afterDeleteFirst,
-            formulas: [refS1Formula, refRemovedS0Formula],
             layout: "overlay",
             trendline: "none",
           },
@@ -1349,13 +1308,10 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
       PLOT_METRICS,
     );
     expect(reparsedAfterDelete.panels[0]!.series).toEqual(afterDeleteFirst);
-    expect(reparsedAfterDelete.panels[0]!.formulas).toEqual([refS1Formula]);
-    expect(reparsedAfterDelete.repairs.map((r) => r.code)).toContain(
-      "dropped_stale_formula_ref",
-    );
+    expect(reparsedAfterDelete.repairs).toEqual([]);
 
-    // Parsing an unkeyed URL where index 0 is dropped during repair must not
-    // shift s2 into s1 and silently retarget a formula referencing s1.
+    // Parsing an unkeyed URL where index 0 is dropped during repair keeps
+    // surviving keys stable (s1, s2) and drops legacy custom formulas with a notice.
     const repairedUnkeyed = parseExploreSearch(
       exploreSearchSchema.parse({
         series: JSON.stringify([
@@ -1377,17 +1333,6 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
                 root: 1,
               },
             },
-            {
-              id: "wt-abs",
-              label: "Weight abs",
-              expression: {
-                nodes: [
-                  { op: "ref", requestId: "s0" },
-                  { op: "abs", input: 0 },
-                ],
-                root: 1,
-              },
-            },
           ],
         }),
         fv: "1",
@@ -1401,14 +1346,12 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
       { seriesKey: "s1", metric: "expense.spending_net" },
       { seriesKey: "s2", metric: "expense.spending_gross" },
     ]);
-    expect(repairedUnkeyed.panels[0]!.formulas?.map((f) => f.id)).toEqual([
-      "net-abs",
-    ]);
+    expect(repairedUnkeyed.panels[0]!.formulas).toBeUndefined();
     expect(repairedUnkeyed.repairs.map((r) => r.code)).toContain(
       "unauthorized_metric",
     );
     expect(repairedUnkeyed.repairs.map((r) => r.code)).toContain(
-      "dropped_unauthorized_formula",
+      "unsupported_custom_formula",
     );
   });
 
@@ -1698,7 +1641,7 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
 });
 
 describe("scope after unrelated desk edits", () => {
-  it("resolves mixed legacy keys by original position and rejects ambiguous operands", () => {
+  it("resolves mixed legacy keys by original position, rejects ambiguous keys, and drops legacy custom formulas", () => {
     const parse = (key: string) =>
       parseExploreSearch(
         {
@@ -1721,15 +1664,25 @@ describe("scope after unrelated desk edits", () => {
         PLOT_PRESETS,
         PLOT_METRICS,
       );
-    const good = parse("gross").panels[0]!;
-    expect(good.series.map((s) => s.seriesKey)).toEqual(["gross", "s1", "s2"]);
-    expect(good.formulas?.[0]?.id).toBe("linked");
+    const good = parse("gross");
+    expect(good.panels[0]!.series.map((s) => s.seriesKey)).toEqual([
+      "gross",
+      "s1",
+      "s2",
+    ]);
+    expect(good.panels[0]!.formulas).toBeUndefined();
+    expect(good.repairs.map((r) => r.code)).toEqual([
+      "unsupported_custom_formula",
+    ]);
     const collided = parse("s1");
-    expect(collided.repairs.map((r) => r.code)).toContain(
-      "ambiguous_series_key",
+    expect(collided.repairs.map((r) => r.code)).toEqual(
+      expect.arrayContaining([
+        "unsupported_custom_formula",
+        "ambiguous_series_key",
+      ]),
     );
     expect(collided.panels[0]?.series.map((s) => s.seriesKey)).toEqual(["s2"]);
-    expect(collided.panels[0]?.formulas).toEqual([]);
+    expect(collided.panels[0]?.formulas).toBeUndefined();
   });
   it.each([
     {

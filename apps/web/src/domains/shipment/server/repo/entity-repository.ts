@@ -1,5 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import { type ShipmentUpdateData } from "@cubby/schemas/entities/shipment";
+import type { ShipmentUpdateData } from "@cubby/schemas/entity-contracts/shipment";
 import { shipmentRawOut as rawShipmentOut } from "@cubby/schemas/entity-contracts/shipment";
 import {
   parseEntityId,
@@ -55,6 +55,7 @@ import { createAppError } from "~/server/errors/app-error";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { policyDelete } from "~/server/generic/removal/repo/dispositions";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { recordTargetedRepairHints } from "~/server/workflows/targeted-repair";
 
 const loadShipmentProducts = async (
   db: Database | DrizzleTransaction,
@@ -237,6 +238,37 @@ const reader = createEntityCrud({
     buildPartialUpdateValues(data),
 });
 
+async function recordShipmentTargetedHints(
+  db: Database,
+  rows: readonly {
+    id: ShipmentId;
+    purchaseId: string | null;
+    orderId: string | null;
+    trackingNumber: string | null;
+    extraTrackingNumbers: readonly { trackingNumber: string }[];
+  }[],
+  extraRemovedTracking: readonly string[] = [],
+): Promise<void> {
+  if (!rows.length) return;
+  const trackingNumbers = [
+    ...extraRemovedTracking,
+    ...rows.flatMap((row) => [
+      ...(row.trackingNumber ? [row.trackingNumber] : []),
+      ...row.extraTrackingNumbers.map((entry) => entry.trackingNumber),
+    ]),
+  ];
+  await recordTargetedRepairHints(db, {
+    shipmentIds: rows.map((row) => row.id),
+    purchaseIds: rows.flatMap((row) =>
+      row.purchaseId ? [row.purchaseId] : [],
+    ),
+    orderKeys: rows.flatMap((row) =>
+      row.orderId?.trim() ? [row.orderId] : [],
+    ),
+    trackingNumbers,
+  });
+}
+
 async function updateShipments(
   db: Database,
   updates: readonly {
@@ -289,6 +321,14 @@ async function updateShipments(
         receipts.push({ entityId: row.id, shortcode: id });
       }
       if (edits.length) await updateShipmentRows(locked, edits, actor);
+      if (references.length && rows.length) {
+        const removedTracking = updates.flatMap(({ data }) =>
+          (data.extraTrackingNumbers ?? []).map(
+            (entry) => entry.key.trackingNumber,
+          ),
+        );
+        await recordShipmentTargetedHints(locked, rows, removedTracking);
+      }
       return receipts;
     });
   });
@@ -324,7 +364,30 @@ export const shipmentRepository = defineRepository("shipment", {
         "CONSTRAINT_VIOLATION",
         "Retiring a Shipment requires an interactive member decision.",
       );
-    return policyDelete("shipment")(ctx.db, ids, ctx.actorContext);
+    const beforeRows = ids.length
+      ? await unwrapDb(ctx.db)
+          .select({
+            id: shipment.id,
+            purchaseId: shipment.purchaseId,
+            orderId: shipment.orderId,
+            trackingNumber: shipment.trackingNumber,
+            extraTrackingNumbers: shipment.extraTrackingNumbers,
+          })
+          .from(shipment)
+          .where(
+            and(
+              sql`${shipment.shortcode} = ANY(${columnArrayParam([...ids])})`,
+              notDeleted(shipment),
+            ),
+          )
+      : [];
+    const result = await policyDelete("shipment")(
+      ctx.db,
+      ids,
+      ctx.actorContext,
+    );
+    await recordShipmentTargetedHints(ctx.db, beforeRows);
+    return result;
   },
   update: asActor(updateShipment.read),
   updateMany: (ctx, updates) =>

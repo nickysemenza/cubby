@@ -3,7 +3,6 @@ import {
   PLOT_FORMULA_STARTER_BY_ID,
   PLOT_PRESETS,
   PLOT_METRIC_BY_ID,
-  decodeStarterUrlState,
   encodeStarterUrlState,
   plotCompareModeSchema,
   plotDateBasisSchema,
@@ -516,10 +515,25 @@ function isStarterSeriesMatch(
 
 /** True when a panel's formulas match a starter's default formulas. */
 function isStarterFormulasMatch(
-  formulas: readonly PlotFormulaRequest[] | undefined,
+  formulas: readonly unknown[] | undefined,
   starter: PlotFormulaStarter,
 ): boolean {
   return JSON.stringify(formulas ?? []) === JSON.stringify(starter.formulas);
+}
+
+const UNSUPPORTED_CUSTOM_FORMULA_NOTICE: ExploreRepairNotice = {
+  code: "unsupported_custom_formula",
+  message:
+    "Custom formulas are no longer supported. Opened Explore without custom formulas.",
+};
+
+function pushUnsupportedCustomFormulaNotice(
+  repairs: ExploreRepairNotice[],
+): void {
+  if (repairs.some((r) => r.code === UNSUPPORTED_CUSTOM_FORMULA_NOTICE.code)) {
+    return;
+  }
+  repairs.push(UNSUPPORTED_CUSTOM_FORMULA_NOTICE);
 }
 
 /** Normalize relationship state, stripping undefined/default-only keys and returning undefined if empty. */
@@ -559,7 +573,7 @@ const serializedPanelSchema = z.object({
   presetId: z.string().max(80).optional(),
   starterId: z.string().max(64).optional(),
   series: z.array(z.unknown()).max(MAX_SERIES).optional(),
-  formulas: z.array(z.unknown()).max(PLOT_FORMULA_MAX_FORMULAS).optional(),
+  formulas: z.unknown().optional(),
   granularity: plotGranularitySchema.optional(),
   compare: plotCompareModeSchema.optional(),
   layout: plotLayoutModeSchema.optional(),
@@ -682,8 +696,7 @@ function repairSeriesList(
   if (duplicates.size)
     repairs.push({
       code: "ambiguous_series_key",
-      message:
-        "Duplicate measure keys. Choose a starter or repair the link before using these formulas.",
+      message: "Duplicate measure keys. Choose a starter or repair the link.",
     });
 
   for (let idx = 0; idx < slice.length; idx++) {
@@ -1136,12 +1149,23 @@ function parsePanelsParam(
         });
       }
 
+      const hasCustomPanelFormulas =
+        rawPanel.formulas !== undefined &&
+        !(
+          matchedStarter &&
+          Array.isArray(rawPanel.formulas) &&
+          isStarterFormulasMatch(rawPanel.formulas, matchedStarter)
+        );
+      if (hasCustomPanelFormulas) {
+        pushUnsupportedCustomFormulaNotice(repairs);
+      }
+
       const rawFormulasInput =
-        rawPanel.formulas !== undefined
-          ? rawPanel.formulas
-          : matchedStarter && matchedStarter.formulas.length > 0
-            ? matchedStarter.formulas
-            : undefined;
+        matchedStarter &&
+        matchedStarter.formulas.length > 0 &&
+        !(hasCustomPanelFormulas && rawPanel.series !== undefined)
+          ? matchedStarter.formulas
+          : undefined;
       const formulas = repairFormulasList(
         rawFormulasInput,
         series,
@@ -1394,44 +1418,27 @@ function decodeSinglePanelStarterContext(
   matchedStarter?: PlotFormulaStarter;
   decodedFormulas?: readonly PlotFormulaRequest[];
 } {
-  if (
-    search.panels !== undefined ||
-    (!search.starter && !search.formula && !search.fv)
-  ) {
+  const hasCustomFormulaParam =
+    search.formula !== undefined || search.fv !== undefined;
+  if (hasCustomFormulaParam) {
+    pushUnsupportedCustomFormulaNotice(repairs);
+  }
+
+  if (search.panels !== undefined || !search.starter) {
     return {};
   }
 
-  const decoded = decodeStarterUrlState(
-    {
-      starter: search.starter,
-      formula: search.formula,
-      fv: search.fv,
-    },
+  const matchedStarter = resolveAuthorizedStarter(
+    search.starter.trim(),
     starters,
+    options?.healthAuthorized,
+    repairs,
   );
 
-  const matchedStarter = search.starter
-    ? resolveAuthorizedStarter(
-        search.starter.trim(),
-        starters,
-        options?.healthAuthorized,
-        repairs,
-      )
-    : undefined;
-
-  for (const warning of decoded.warnings) {
-    if (warning.startsWith("Unknown starter ")) continue;
-    repairs.push({
-      code: search.formula ? "invalid_formula_param" : "repaired_starter_param",
-      message: decoded.repairHint
-        ? `${warning} ${decoded.repairHint}`
-        : warning,
-    });
-  }
-
-  const decodedFormulas = search.formula
-    ? decoded.state.formulas
-    : matchedStarter && matchedStarter.formulas.length > 0
+  const decodedFormulas =
+    matchedStarter &&
+    matchedStarter.formulas.length > 0 &&
+    !(hasCustomFormulaParam && search.series !== undefined)
       ? matchedStarter.formulas
       : undefined;
 
@@ -1794,8 +1801,6 @@ function serializeMultiPanelEntry(
     Boolean(panelStarter) && isStarterSeriesMatch(p.series, panelStarter!);
   const matchesPresetSeries =
     Boolean(panelPreset) && seriesListsEqual(p.series, panelPreset!.series);
-  const matchesStarterFormulas =
-    Boolean(panelStarter) && isStarterFormulasMatch(p.formulas, panelStarter!);
 
   const defaultLayout = panelStarter?.layout ?? panelPreset?.layout ?? "auto";
   const scaleMode = normalizeScaleMode(p.scaleMode);
@@ -1815,11 +1820,6 @@ function serializeMultiPanelEntry(
       ? {
           series: assignStableSeriesKeys(p.series).map(cloneSeriesRequest),
         }
-      : {}),
-    ...(!matchesStarterFormulas &&
-    ((p.formulas && p.formulas.length > 0) ||
-      (panelStarter && panelStarter.formulas.length > 0))
-      ? { formulas: (p.formulas ?? []).map(cloneFormulaRequest) }
       : {}),
     ...(p.granularity ? { granularity: p.granularity } : {}),
     ...(p.compare ? { compare: p.compare } : {}),
@@ -1928,29 +1928,26 @@ export function serializeExploreState(
   const matchedStarter = primary.starterId
     ? starters.get(primary.starterId)
     : undefined;
-  const hasCustomFormulas = Boolean(
-    primary.formulas && primary.formulas.length > 0,
-  );
 
-  // Starter or formula-backed single-panel link via shared starter URL codec.
-  if (matchedStarter || hasCustomFormulas) {
+  // Built-in starter single-panel link via shared starter URL codec.
+  if (matchedStarter) {
     const stablePrimarySeries = assignStableSeriesKeys(primary.series);
     const encoded = encodeStarterUrlState(
       {
-        starterId: matchedStarter?.id,
+        starterId: matchedStarter.id,
         from: state.from,
         to: state.to,
         granularity: primaryGranularity,
         compare: primaryCompare,
         layout: primary.layout,
-        formulas: primary.formulas,
       },
       starters,
     );
 
-    const seriesMatchesStarter =
-      Boolean(matchedStarter) &&
-      isStarterSeriesMatch(stablePrimarySeries, matchedStarter!);
+    const seriesMatchesStarter = isStarterSeriesMatch(
+      stablePrimarySeries,
+      matchedStarter,
+    );
 
     // Preserve full PlotSeriesRequest (including `dimensions`, `filters`, `seriesKey`)
     // whenever the panel's series differ from the starter's defaults.
@@ -1976,8 +1973,6 @@ export function serializeExploreState(
       ledger: primary.ledger,
       breakdown: primary.breakdown,
       series: serializedSeries,
-      formula: encoded.params.formula,
-      fv: encoded.params.fv,
       filters: serializedFilters,
       view: hasCustomView ? state.view : undefined,
       overlays: hasOverlays ? state.overlays.join(",") : undefined,

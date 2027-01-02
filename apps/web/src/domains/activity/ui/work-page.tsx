@@ -605,6 +605,7 @@ export function WorkPage({
       {tab !== "ledger" && (
         <Link
           to="/system/background"
+          search={{ view: "providers" }}
           className="w-fit self-end text-xs text-link hover:underline"
         >
           Background work

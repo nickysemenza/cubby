@@ -1,4 +1,4 @@
-import { vendorOut } from "@cubby/schemas/entities/vendor";
+import { vendorFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/vendor";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { type LedgerPartyShortcode } from "@cubby/schemas/identifiers";
@@ -33,6 +33,8 @@ import {
   buildKernelContext,
   seedReferenceUniverse,
 } from "./reference-universe.fixtures";
+
+const vendorOut = vendorFieldEnvelopeSchemas.output;
 
 describe("complete list composition", () => {
   const ctx = withTestDb();

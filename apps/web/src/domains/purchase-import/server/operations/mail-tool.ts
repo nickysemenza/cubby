@@ -201,8 +201,8 @@ import {
 import { AppError, createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { memoryCheckpoint } from "~/server/observability/isolate-activity";
-import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
 import { assertWorkflowEffect } from "~/server/workflows/runs/execution";
+import { recordTargetedRepairHints } from "~/server/workflows/targeted-repair";
 
 import { evaluateWholeOrderCancellationMailProof } from "../policy/mail-cancellation-proof";
 import { loadMailAttachmentOriginal } from "../repo/gmail/attachment-original";
@@ -3903,13 +3903,11 @@ export async function linkImportedMail(
       uniqueVendors[0],
       buildActorContext(input.actorUserId, "system", { runId: input.runId }),
     );
-    await publishBackgroundTasks(db, [
-      {
-        kind: "maintenance.purchase-discovery",
-        wake: "repair",
-        requestedAt: new Date().toISOString(),
-      },
-    ]);
+    await recordTargetedRepairHints(db, {
+      senders: input.mail.sender ? [input.mail.sender] : [],
+      vendorIds: [uniqueVendors[0]],
+      purchaseIds: targets.map(({ purchaseId }) => purchaseId),
+    });
   }
   await settleMail(db, {
     mail: { ...input.mail, ...mail },

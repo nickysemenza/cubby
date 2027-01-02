@@ -5,7 +5,7 @@ import {
   financialAccountIdentityKind,
   financialAccountLast4 as last4,
 } from "./financial-account-fields";
-import { financialAccountFilterFields as financialAccountBaseFilterFields } from "@cubby/schemas/entities/financialAccount";
+import { financialAccountFilterFields as financialAccountBaseFilterFields } from "./generated/entity-contracts.financialAccount.gen";
 
 export {
   cardLastFoursOn,

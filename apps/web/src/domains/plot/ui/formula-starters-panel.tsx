@@ -1,20 +1,15 @@
 import type { PlotDomain, PlotMetricDescriptor } from "@cubby/schemas/plot";
 import {
-  encodeStarterUrlState,
   filterPlotStarters,
   formatFormulaExpression,
   type PlotFormulaStarter,
-  type StarterUrlSearchParams,
 } from "@cubby/schemas/plot";
 import { cn } from "cn";
 import { useMemo, useState } from "react";
 
 import { formatCount } from "~/lib/number-format";
-import { CheckIcon } from "~/ui/icons/check.gen";
 import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
 import { ChevronUpIcon } from "~/ui/icons/chevron-up.gen";
-import { CopyIcon } from "~/ui/icons/copy.gen";
-import { EditIcon } from "~/ui/icons/edit.gen";
 import { SearchIcon } from "~/ui/icons/search.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
@@ -31,11 +26,6 @@ interface FormulaStartersPanelProps {
   readonly metrics?: readonly PlotMetricDescriptor[];
   readonly healthAuthorized?: boolean;
   readonly onSelectStarter: (starter: PlotFormulaStarter) => void;
-  readonly onEditCopy: (starter: PlotFormulaStarter) => void;
-  readonly onCopyStarterLink?: (
-    starter: PlotFormulaStarter,
-    params: StarterUrlSearchParams,
-  ) => void;
   readonly className?: string;
 }
 
@@ -110,8 +100,6 @@ export function FormulaStartersPanel({
   metrics,
   healthAuthorized,
   onSelectStarter,
-  onEditCopy,
-  onCopyStarterLink,
   className,
 }: FormulaStartersPanelProps) {
   const [selectedDomain, setSelectedDomain] = useState<PlotDomain | "all">(
@@ -119,7 +107,6 @@ export function FormulaStartersPanel({
   );
   const [searchQuery, setSearchQuery] = useState("");
   const [expandedCalcId, setExpandedCalcId] = useState<string | null>(null);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const effectiveHealthAuthorized = useMemo(
     () =>
@@ -174,22 +161,6 @@ export function FormulaStartersPanel({
       }),
     [metrics, effectiveHealthAuthorized, activeDomain, searchQuery],
   );
-
-  const handleCopyLink = (starter: PlotFormulaStarter) => {
-    const encoded = encodeStarterUrlState({
-      starterId: starter.id,
-      granularity: starter.granularity,
-      compare: starter.compare,
-      layout: starter.layout,
-      series: starter.series,
-      formulas: starter.formulas,
-    });
-    onCopyStarterLink?.(starter, encoded.params);
-    setCopiedId(starter.id);
-    setTimeout(() => {
-      setCopiedId((prev) => (prev === starter.id ? null : prev));
-    }, 1800);
-  };
 
   return (
     <section
@@ -297,30 +268,6 @@ export function FormulaStartersPanel({
                         )}
                         Show calculation
                       </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="xs"
-                        onClick={() => onEditCopy(starter)}
-                      >
-                        <EditIcon className="size-3" />
-                        Edit a copy
-                      </Button>
-                      {onCopyStarterLink && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="xs"
-                          onClick={() => handleCopyLink(starter)}
-                        >
-                          {copiedId === starter.id ? (
-                            <CheckIcon className="size-3" />
-                          ) : (
-                            <CopyIcon className="size-3" />
-                          )}
-                          {copiedId === starter.id ? "Copied" : "Copy link"}
-                        </Button>
-                      )}
                     </Row>
                   </Row>
 

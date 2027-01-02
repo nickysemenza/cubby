@@ -1,4 +1,4 @@
-import { gardenEntryOut } from "@cubby/schemas/entities/gardenEntry";
+import { gardenEntryFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/gardenEntry";
 import { testShortcode } from "@cubby/schemas/testing";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import {
@@ -20,6 +20,8 @@ import { entityBrowserMutationResultSchema } from "~/server/entity-kernel/contra
 
 import { EntityEditDialogContent } from "./entity-edit-dialog-content";
 import { createEntityMutationPort } from "./use-entity-commands";
+
+const gardenEntryOut = gardenEntryFieldEnvelopeSchemas.output;
 
 installFeatures();
 

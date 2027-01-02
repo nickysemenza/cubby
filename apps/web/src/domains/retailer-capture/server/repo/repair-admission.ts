@@ -42,6 +42,7 @@ import {
   browserCompanionGrant,
   browserOrderLocator,
 } from "~/server/db/browser-companion-schema";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
@@ -235,8 +236,10 @@ export function purchasesToRepair(
   return older ? query.limit(SCAN_LIMIT) : query;
 }
 
-/** One Purchase, and the Run whose own items it may already hold. */
-type ReceiptScope = { purchaseId: PurchaseId; runId?: RunId };
+/** One or more Purchases, and optionally the Run whose own items they may already hold. */
+type ReceiptScope =
+  | { purchaseId: PurchaseId; runId?: RunId }
+  | { purchaseIds: readonly PurchaseId[]; runId?: RunId };
 
 type ReceiptToReadRow = {
   id: PurchaseId;
@@ -259,8 +262,15 @@ function receiptsToReadSql(member: CaptureMember, scope?: ReceiptScope): SQL {
     sql`${run.input}->>'mode' = ${"repair"}`,
     eq(run.status, runStatus.enum.completed),
   );
+  const scopeFilter = !scope
+    ? undefined
+    : "purchaseIds" in scope
+      ? scope.purchaseIds.length > 0
+        ? inArray(purchase.id, [...scope.purchaseIds])
+        : sql`false`
+      : eq(purchase.id, scope.purchaseId);
   const lackingWhere = and(
-    scope && eq(purchase.id, scope.purchaseId),
+    scopeFilter,
     purchaseMissesItems(
       scope?.runId ? itemizedByRun(purchase.id, scope.runId) : undefined,
     ),
@@ -335,7 +345,15 @@ function receiptsToReadSql(member: CaptureMember, scope?: ReceiptScope): SQL {
         AND ${eq(run.purpose, runPurpose.enum.purchase_repair)}
         AND ${run.input}->>'purchaseId' IS NOT NULL
         AND EXISTS (SELECT 1 FROM lacking)
-        ${scope ? sql`AND ${run.input}->>'purchaseId' = ${scope.purchaseId}::text` : sql``}
+        ${
+          scope
+            ? "purchaseIds" in scope
+              ? scope.purchaseIds.length
+                ? sql`AND ${run.input}->>'purchaseId' = ANY(${textArrayParam([...scope.purchaseIds])})`
+                : sql`AND false`
+              : sql`AND ${run.input}->>'purchaseId' = ${scope.purchaseId}::text`
+            : sql``
+        }
       GROUP BY 1
     )
     SELECT

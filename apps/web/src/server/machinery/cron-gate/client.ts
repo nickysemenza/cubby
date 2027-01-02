@@ -132,7 +132,8 @@ export async function claimCronGateSweep(
     return {
       status: "owned",
       expiresAtMs: Date.now() + input.leaseMs,
-      full: input.ask !== "mail",
+      full: input.ask !== "mail" && input.ask !== "targeted",
+      targeted: input.ask === "targeted",
       restart: input.ask !== "continue" && input.ask !== "adopt",
       mail: false,
       manual: input.manual ?? false,

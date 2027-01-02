@@ -1,4 +1,4 @@
-import type { LedgerTransferUpdateData } from "@cubby/schemas/entities/ledgerTransfer";
+import type { LedgerTransferUpdateData } from "@cubby/schemas/entity-contracts/ledgerTransfer";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { expectStatementBudget } from "tooling/test/statement-budget";

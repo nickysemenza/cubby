@@ -4,10 +4,10 @@ import type {
   CookbookExtraction,
   CookbookRecipe,
 } from "@cubby/schemas/cookbook";
-import { type LocationCreateInput } from "@cubby/schemas/entities/location";
-import { type PlantCreateInput } from "@cubby/schemas/entities/plant";
-import { type ProductCreateInput } from "@cubby/schemas/entities/product";
-import { type RecipeCreateInput } from "@cubby/schemas/entities/recipe";
+import type { LocationCreateInput } from "@cubby/schemas/entity-contracts/location";
+import type { PlantCreateInput } from "@cubby/schemas/entity-contracts/plant";
+import type { ProductCreateInput } from "@cubby/schemas/entity-contracts/product";
+import type { RecipeCreateInput } from "@cubby/schemas/entity-contracts/recipe";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import {
   type EntityId,

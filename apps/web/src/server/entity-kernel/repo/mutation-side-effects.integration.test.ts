@@ -1,5 +1,5 @@
-import { projectCreateInput } from "@cubby/schemas/entities/project";
-import { taskCreateInput } from "@cubby/schemas/entities/task";
+import { projectCreateInput } from "@cubby/schemas/entity-contracts/project";
+import { taskCreateInput } from "@cubby/schemas/entity-contracts/task";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { expenseCreateInput } from "@cubby/schemas/project";

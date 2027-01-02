@@ -1,8 +1,8 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import {
-  type VendorCreateInput,
-  type VendorUpdateData,
-} from "@cubby/schemas/entities/vendor";
+import type {
+  VendorCreateInput,
+  VendorUpdateData,
+} from "@cubby/schemas/entity-contracts/vendor";
 import {
   vendorRawOut as rawVendorOut,
   type VendorRawOut as RawVendorOut,
@@ -181,6 +181,7 @@ import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolv
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { isDirectMember } from "~/server/lib/member-actor";
 import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
+import { recordTargetedRepairHints } from "~/server/workflows/targeted-repair";
 
 import { loadVendorCategoryEvidence } from "./vendor-suggestion-context";
 
@@ -1117,15 +1118,30 @@ async function lockVendorSenderSet(
 }
 
 /**
- * After a member maps a sender: admit the Emails it unblocks now, then walk
- * every phase for what else it can settle.
+ * After a member maps a sender: admit the Emails it unblocks now, then queue
+ * targeted checks for the affected sender and vendor(s) instead of a full walk.
  */
-export const wakeSenderRecheck = (db: Database) => {
+export const wakeSenderRecheck = async (
+  db: Database,
+  hints?: {
+    senders?: readonly string[];
+    vendorIds?: readonly string[];
+  },
+) => {
   const requestedAt = new Date().toISOString();
-  return publishBackgroundTasks(db, [
+  await publishBackgroundTasks(db, [
     { kind: "maintenance.purchase-discovery", wake: "mail", requestedAt },
-    { kind: "maintenance.purchase-discovery", wake: "repair", requestedAt },
   ]);
+  if (hints?.senders?.length || hints?.vendorIds?.length) {
+    await recordTargetedRepairHints(db, {
+      senders: hints.senders,
+      vendorIds: hints.vendorIds,
+    });
+  } else {
+    await publishBackgroundTasks(db, [
+      { kind: "maintenance.purchase-discovery", wake: "targeted", requestedAt },
+    ]);
+  }
 };
 
 type VendorWriterData = VendorUpdateData &
@@ -1150,6 +1166,7 @@ export const updateVendor = defineMutationWriter({
     actor: ActorContext,
   ) => {
     const id = await resolveOrThrow(db, "vendor", shortcode);
+    let previousSenders: readonly string[] = [];
 
     await withMoneyLockTransaction(db, async (tx) => {
       const defaultSpendingCategoryId =
@@ -1197,6 +1214,9 @@ export const updateVendor = defineMutationWriter({
         data.orderEmailSenders === undefined
           ? undefined
           : (await lockVendorSenderSet(tx, [id], data.orderEmailSenders))[0];
+      if (senderBefore?.senders) {
+        previousSenders = senderBefore.senders;
+      }
       await patchEntityRows(
         tx,
         actor,
@@ -1254,7 +1274,12 @@ export const updateVendor = defineMutationWriter({
       if (reclassifies) await validateProductPolicy(tx, { vendorId: id });
     });
 
-    if (data.orderEmailSenders !== undefined) await wakeSenderRecheck(db);
+    if (data.orderEmailSenders !== undefined) {
+      await wakeSenderRecheck(db, {
+        senders: [...previousSenders, ...data.orderEmailSenders],
+        vendorIds: [id],
+      });
+    }
     return readOutput({ entityId: id });
   },
 });

@@ -30,7 +30,6 @@ import { PipelinesIcon } from "~/ui/icons/pipelines.gen";
 import { QualityIcon } from "~/ui/icons/quality.gen";
 import { SchemaIcon } from "~/ui/icons/schema.gen";
 import { SecurityIcon } from "~/ui/icons/security.gen";
-import { ShoppingListIcon } from "~/ui/icons/shopping-list.gen";
 import { TableIcon } from "~/ui/icons/table.gen";
 import { WhatCanIMakeIcon } from "~/ui/icons/what-can-i-make.gen";
 
@@ -72,12 +71,15 @@ function entityList(
 
 function destinationTab(destination: CatalogueDestination): HubTab {
   const { label, route, search, entity, icon, aliases } = destination;
+  const resolvedSearch =
+    search ??
+    (route === "/system/background" ? { view: "providers" } : undefined);
   return {
     to: route,
     label,
     name: label,
     icon: entity ? entityIdentity[entity].icon : navIcons[icon],
-    ...(search ? { search } : {}),
+    ...(resolvedSearch ? { search: resolvedSearch } : {}),
     ...(entity ? { entity } : {}),
     ...(aliases ? { aliases } : {}),
   };
@@ -144,12 +146,6 @@ export const HUBS: readonly Hub[] = [
         name: "What can I make?",
         icon: WhatCanIMakeIcon,
       },
-      {
-        to: "/meals/shopping-list",
-        label: "Shopping list",
-        name: "Shopping list",
-        icon: ShoppingListIcon,
-      },
     ],
   },
   {
@@ -168,13 +164,6 @@ export const HUBS: readonly Hub[] = [
         label: "Graph",
         name: "Recipe graph",
         icon: GraphIcon,
-      },
-      {
-        to: "/recipes/insights",
-        label: "Insights",
-        name: "Recipe insights",
-        icon: InsightsIcon,
-        aliases: ["Ingredient co-occurrence", "Ingredients by recipe"],
       },
     ],
   },
@@ -335,10 +324,11 @@ export const HUBS: readonly Hub[] = [
     tabs: [
       {
         to: "/system/background",
+        search: { view: "providers" },
         label: "Background work",
         name: "Background work",
         icon: PipelinesIcon,
-        aliases: ["Pipelines", "Sources", "Scheduled jobs", "Queue"],
+        aliases: ["Pipelines", "Sources", "Scheduled jobs", "System tools"],
       },
       entityList("run", "/system/runs", "Runs"),
       {

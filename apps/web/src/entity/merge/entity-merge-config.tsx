@@ -1,6 +1,6 @@
+import { productFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/product";
 import { purchaseFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/purchase";
 import { vendorFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/vendor";
-import { productListItemOut } from "@cubby/schemas/entities/product";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { displayGtin } from "@cubby/schemas/external-id";
@@ -17,6 +17,8 @@ import {
 } from "~/entity/types";
 import { formatCurrency } from "~/lib/number-format";
 import { purchaseLabel } from "~/lib/purchase-label";
+
+const productListItemOut = productFieldEnvelopeSchemas.list;
 
 interface NamedMergeRow extends MergeDisplayRow {
   name: string;

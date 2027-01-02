@@ -1,6 +1,8 @@
-import { transactionImportFiltersSchema as transactionImportFilters } from "@cubby/schemas/entities/transactionImport";
 import { sourceTransactionRecordRawOut as rawSourceTransactionRecordOut } from "@cubby/schemas/entity-contracts/sourceTransactionRecord";
-import { transactionImportRawOut as rawTransactionImportOut } from "@cubby/schemas/entity-contracts/transactionImport";
+import {
+  transactionImportFilterFields,
+  transactionImportRawOut as rawTransactionImportOut,
+} from "@cubby/schemas/entity-contracts/transactionImport";
 import type { PaginationParams, SortParams } from "@cubby/schemas/pagination";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import {
@@ -21,6 +23,8 @@ import { loadEntityBinding } from "~/server/entity-kernel/plugins";
 
 import { sourceTransactionRecordScaffold } from "./entity-repositories";
 import { recordSourceTransactionRecords } from "./source-transaction-record";
+
+const transactionImportFilters = z.object(transactionImportFilterFields);
 
 export async function listSourceTransactionRecords(
   db: Database,

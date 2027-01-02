@@ -1,9 +1,9 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import {
-  type RecipeCreateInput,
-  type RecipeUpdateInput,
-} from "@cubby/schemas/entities/recipe";
 import { entityRefKey } from "@cubby/schemas/entity";
+import type {
+  RecipeCreateInput,
+  RecipeUpdateInput,
+} from "@cubby/schemas/entity-contracts/recipe";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import {
   type IngredientShortcode,

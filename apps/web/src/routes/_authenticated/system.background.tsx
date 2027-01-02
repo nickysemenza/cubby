@@ -1,5 +1,4 @@
-import { BACKGROUND_ACCOUNT_LIMIT_MAX } from "@cubby/schemas/background-overview";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 
 import { RouteErrorComponent, RoutePending } from "#web/route-chrome";
 import { BackgroundWorkRoutePage } from "#web/route-page/system/ui/pages/background-work-page";
@@ -14,8 +13,6 @@ import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/
 import { pageTitle } from "~/lib/page-title";
 
 const VIEW_ENTITIES = {
-  overview: ["run", "vendorAccount", "vendor", "ledgerParty"] as const,
-  queue: ["run"] as const,
   mail: ["email", "vendor", "vendorAccount", "purchase", "run"] as const,
   reconciliation: [
     "purchase",
@@ -33,31 +30,29 @@ const VIEW_ENTITIES = {
     "run",
   ] as const,
   jobs: ["run"] as const,
-  map: [] as const,
 };
 
 export const Route = createFileRoute("/_authenticated/system/background")({
   validateSearch: backgroundSearchSchema,
   // Entity pills and lists read this metadata synchronously and throw without it.
   beforeLoad: async ({ context, search }) => {
+    const view = resolveBackgroundView(search);
+    if (!view) {
+      // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
+      throw redirect({ to: "/work", replace: true });
+    }
     await Promise.all(
-      VIEW_ENTITIES[resolveBackgroundView(search)].map((entity) =>
+      VIEW_ENTITIES[view].map((entity) =>
         ensureEntityMetadata(context.queryClient, entity),
       ),
     );
   },
   loaderDeps: ({ search }) => ({ view: resolveBackgroundView(search) }),
   loader: ({ context, deps }) => {
-    // Return the shell immediately on SSR instead of blocking HTML on the
-    // full overview or leaving unawaited DB prefetches past the request scope.
-    if (import.meta.env.SSR) return undefined;
-    if (deps.view === "overview") {
-      void context.queryClient.prefetchQuery(
-        observability.backgroundOverview.queryOptions({
-          accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX,
-        }),
-      );
-    } else if (deps.view === "mail") {
+    // Return the shell immediately on SSR instead of blocking HTML on
+    // unawaited DB prefetches past the request scope.
+    if (import.meta.env.SSR || !deps.view) return undefined;
+    if (deps.view === "mail") {
       void context.queryClient.prefetchQuery(
         purchaseImport.mailCoverage.queryOptions({}),
       );

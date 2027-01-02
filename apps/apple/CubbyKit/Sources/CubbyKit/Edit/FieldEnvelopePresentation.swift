@@ -331,26 +331,11 @@ extension FieldEnvelopePresentation {
     public static let vetoLabel = "Wrong, clear it"
 
     public static func dataQualityLabel(_ status: String) -> String {
-        switch status {
-        case "complete": "Done"
-        case "complete_with_exceptions": "Done with exceptions"
-        case "needs_data": "Needs you"
-        case "defect": "Problem"
-        case "not_assessed": "Waiting"
-        default: "Unsupported quality: \(status)"
-        }
+        SharedConstants.dataQualityStatusLabels[status] ?? "Unsupported quality: \(status)"
     }
 
     public static func stageLabel(_ stage: String) -> String {
-        switch stage {
-        case "ended": "Ended"
-        case "stuck": "Stuck"
-        case "working": "Working"
-        case "needs_you": "Needs you"
-        case "waiting": "Waiting"
-        case "done": "Done"
-        default: "Unsupported stage: \(stage)"
-        }
+        SharedConstants.kernelStageLabels[stage] ?? "Unsupported stage: \(stage)"
     }
 
     public static func instant(_ date: Date, timeZone: TimeZone = HouseholdDay.timeZone) -> String {

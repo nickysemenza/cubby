@@ -47,6 +47,45 @@ function coordinator(answer: () => ReturnType<RunServiceRpc["call"]>) {
 }
 
 describe("coordinator service calls", () => {
+  it("keeps optional product research local when the page cannot send again", async () => {
+    const call = vi.fn<RunServiceRpc["call"]>();
+    const runId = crypto.randomUUID();
+    const unconfigured = withRemoteRunServices(
+      fromPartial({}),
+      { call },
+      runId,
+      () => undefined,
+      () => true,
+    );
+    expect(unconfigured.productResearch).toBeUndefined();
+    const result = { status: "unverified", reason: "stale_target" } as const;
+    const reserved = { kind: "settled", result } as const;
+    const reserve = vi.fn(async () => reserved);
+    const verify = vi.fn(async () => result);
+    const services = withRemoteRunServices(
+      fromPartial({ productResearch: { reserve, verify } }),
+      { call },
+      runId,
+      () => undefined,
+      () => false,
+    );
+    const input = {
+      callId: "synthetic",
+      generation: "generation",
+      focus: "listing" as const,
+    };
+    const verification = { ...input, revision: "synthetic", sources: [] };
+    await expect(services.productResearch?.reserve(input)).resolves.toEqual(
+      reserved,
+    );
+    await expect(
+      services.productResearch?.verify(verification),
+    ).resolves.toEqual(result);
+    expect(reserve).toHaveBeenCalledWith(input);
+    expect(verify).toHaveBeenCalledWith(verification);
+    expect(call).not.toHaveBeenCalled();
+  });
+
   it("reports one lost answer as unknown, not as a coordinator reset", async () => {
     const { sent, write, onLost } = coordinator(() => Promise.reject(reset()));
     const lost = await write().catch((error: unknown) => error);

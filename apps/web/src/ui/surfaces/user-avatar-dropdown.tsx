@@ -88,7 +88,11 @@ export function UserAvatarMenu({
             <SettingsIcon />
             <span>Settings</span>
           </DropdownMenuItem>
-          <DropdownMenuItem render={<Link to="/system/background" />}>
+          <DropdownMenuItem
+            render={
+              <Link to="/system/background" search={{ view: "providers" }} />
+            }
+          >
             <SystemIcon />
             <span>System tools</span>
           </DropdownMenuItem>

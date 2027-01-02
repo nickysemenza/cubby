@@ -1,4 +1,4 @@
-import { type CookbookOut as CookbookSummary } from "@cubby/schemas/entities/cookbook";
+import type { EntityFieldEnvelopeRead } from "@cubby/schemas/entity-field-envelopes";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { useQuery } from "@tanstack/react-query";
 
@@ -18,6 +18,8 @@ import { FieldRecordValue } from "~/ui/machinery/record-value";
 import { Badge } from "~/ui/primitives/badge";
 import { NoneValue } from "~/ui/primitives/none-value";
 import { Row } from "~/ui/surfaces/row";
+
+type CookbookSummary = EntityFieldEnvelopeRead<"cookbook", "output">;
 
 const columnHelper = createCubbyColumnHelper<CookbookSummary>();
 

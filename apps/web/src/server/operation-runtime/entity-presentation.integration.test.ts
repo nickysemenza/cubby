@@ -1,4 +1,4 @@
-import { priceCreateInput } from "@cubby/schemas/entities/price";
+import { priceCreateInput } from "@cubby/schemas/entity-contracts/price";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import { withTestDb } from "tooling/test/test-setup";

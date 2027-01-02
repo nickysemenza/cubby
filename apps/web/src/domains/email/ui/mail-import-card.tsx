@@ -277,12 +277,8 @@ function MailImportSettingsBody({
       {showFooterLinks && mailboxes.length > 0 ? (
         <Row align="center" gap="md" wrap>
           <NeedsYouLink />
-          <Link
-            to="/system/background"
-            search={{ view: "queue" }}
-            className="text-xs underline underline-offset-2"
-          >
-            Background queue
+          <Link to="/work" className="text-xs underline underline-offset-2">
+            Work
           </Link>
         </Row>
       ) : null}
@@ -336,12 +332,8 @@ export function HouseholdHistoryCrawlSettings() {
       </label>
       <Row align="center" gap="md" wrap>
         <NeedsYouLink />
-        <Link
-          to="/system/background"
-          search={{ view: "queue" }}
-          className="text-xs underline underline-offset-2"
-        >
-          Background queue
+        <Link to="/work" className="text-xs underline underline-offset-2">
+          Work
         </Link>
       </Row>
     </Stack>

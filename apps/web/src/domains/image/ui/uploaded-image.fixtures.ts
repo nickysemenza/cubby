@@ -1,10 +1,12 @@
-import { imageDetailOut as imageWithEntitySchema } from "@cubby/schemas/entities/image";
+import { imageFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/image";
 import type { ImageShortcode } from "@cubby/schemas/identifiers";
 
 import {
   entityReadFixture,
   fieldValueFixture,
 } from "~/entity/fields/field-envelope.fixtures";
+
+const imageWithEntitySchema = imageFieldEnvelopeSchemas.detail;
 
 /** What finalizing a stored upload answers. */
 export function uploadedImageRow(imageId: ImageShortcode, file: File) {

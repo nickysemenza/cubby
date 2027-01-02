@@ -13,6 +13,7 @@ import {
   type ShopOrderId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
+import { shipmentTrackingComparisonKey } from "@cubby/schemas/shipment-fields";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import {
   and,
@@ -43,12 +44,18 @@ import {
   purchaseForOrderAliases,
   retainOrderAliases,
 } from "~/domains/purchase-money/server/repo/order-aliases";
-import { vendorOrderIdsSql } from "~/domains/purchase-money/server/repo/order-identity";
+import {
+  normalizeOrderKey,
+  vendorOrderIdsSql,
+} from "~/domains/purchase-money/server/repo/order-identity";
+import { normalizedOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
+import { shipmentTrackingComparisonKeySql } from "~/domains/shipment/server/repo/shipment-identity-sql";
 import { vendorPair } from "~/domains/vendor/server/policy/vendor-identity";
 import { vendorIdentityMatches } from "~/domains/vendor/server/repo/vendor";
 import { readDistinctVendorPairs } from "~/domains/vendor/server/repo/vendor-name-match";
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
@@ -586,10 +593,25 @@ export async function relinkUnlinkedShopOrder(
  * finishes at least one order before it yields to the deadline, so the cursor
  * always advances and null never means "out of time".
  */
+function makeRelinkPageHelpers(
+  db: Database,
+  page: readonly ShopOrderShipmentBridgeInput[],
+  claim?: Pick<DirectPageClaim, "deadline">,
+) {
+  let batch: Promise<ShopOrderBridgeCandidates> | undefined;
+  return {
+    getBatch: () => batch,
+    readBatch: () => (batch ??= readShopOrderBridgeCandidates(db, page)),
+    deadlineReached: () =>
+      claim !== undefined && Date.now() >= claim.deadline.getTime(),
+  };
+}
+
 export async function relinkUnlinkedShopOrdersPage(
   db: Database,
   after: ShopOrderId | null,
   claim?: Pick<DirectPageClaim, "deadline">,
+  options?: { onLinked?: (count: number) => void },
 ): Promise<ShopOrderId | null> {
   const size = 25;
   const page = await getDb(db)
@@ -607,29 +629,32 @@ export async function relinkUnlinkedShopOrdersPage(
 
   // Read shipment evidence when the first order needs it. The writer reads
   // current evidence under the money lock before linking any order.
-  let batch: Promise<ShopOrderBridgeCandidates> | undefined;
-  const readBatch = () => (batch ??= readShopOrderBridgeCandidates(db, page));
-  const deadlineReached = () => claim && Date.now() >= claim.deadline.getTime();
+  const { getBatch, readBatch, deadlineReached } = makeRelinkPageHelpers(
+    db,
+    page,
+    claim,
+  );
   const cachedMisses: Array<{
     order: ShopOrderShipmentBridgeInput;
     after: ShopOrderId;
   }> = [];
 
   let lastProcessedId: ShopOrderId | null = null;
+  let linkedCount = 0;
   let next = page.length === size ? page.at(-1)!.id : null;
   for (const order of page) {
     if (lastProcessedId && deadlineReached()) {
       next = lastProcessedId;
       break;
     }
-    const hadBatch = batch !== undefined;
+    const hadBatch = getBatch() !== undefined;
     const { purchaseId, vendorId } = await resolveShopOrderRelink(
       db,
       order,
       readBatch,
     );
     if (purchaseId) {
-      await relinkUnlinkedShopOrder(db, order.id);
+      if (await relinkUnlinkedShopOrder(db, order.id)) linkedCount += 1;
     } else if (hadBatch && lastProcessedId) {
       cachedMisses.push({
         order: { id: order.id, ledgerPartyId: order.ledgerPartyId, vendorId },
@@ -639,9 +664,10 @@ export async function relinkUnlinkedShopOrdersPage(
     lastProcessedId = order.id;
   }
 
-  if (batch && cachedMisses.length) {
+  const loadedBatch = getBatch();
+  if (loadedBatch && cachedMisses.length) {
     // Catch evidence that arrived since the first read with one more lookup.
-    const initial = await batch;
+    const initial = await loadedBatch;
     const refreshed = await readShopOrderBridgeCandidates(
       db,
       cachedMisses.map(({ order }) => order),
@@ -651,16 +677,147 @@ export async function relinkUnlinkedShopOrdersPage(
         continue;
       // Resume before a changed order if there is no time to recheck it.
       // The order that started the batch already had a fresh read.
-      if (deadlineReached()) return after;
+      if (deadlineReached()) {
+        if (linkedCount > 0) options?.onLinked?.(linkedCount);
+        return after;
+      }
       const purchaseId = await findPurchaseForShopOrderViaShipment(
         db,
         order,
         refreshed,
       );
-      if (purchaseId) await relinkUnlinkedShopOrder(db, order.id);
+      if (purchaseId && (await relinkUnlinkedShopOrder(db, order.id)))
+        linkedCount += 1;
     }
   }
+  if (linkedCount > 0) options?.onLinked?.(linkedCount);
   return next;
+}
+
+type TargetedShopOrderHints = {
+  shopOrderIds?: readonly ShopOrderId[];
+  purchaseIds?: readonly PurchaseId[];
+  vendorIds?: readonly VendorId[];
+  orderKeys?: readonly string[];
+  trackingNumbers?: readonly string[];
+};
+
+/**
+ * Targeted equivalent of `relinkUnlinkedShopOrdersPage` for changed ShopOrders,
+ * Purchases (including soft-deleted linked Purchases), Vendors, order keys, or
+ * tracking numbers. Reuses `resolveShopOrderRelink` and `relinkUnlinkedShopOrder`.
+ */
+export async function relinkTargetedShopOrders(
+  db: Database,
+  hints: TargetedShopOrderHints,
+  claim?: Pick<DirectPageClaim, "deadline">,
+): Promise<{ checked: number; linked: number; incomplete: boolean }> {
+  const shopOrderIds = [...new Set(hints.shopOrderIds ?? [])];
+  const purchaseIds = [...new Set(hints.purchaseIds ?? [])];
+  const vendorIdSet = new Set<VendorId>(hints.vendorIds ?? []);
+  const orderKeySet = new Set<string>();
+  for (const raw of hints.orderKeys ?? []) {
+    const key = normalizeOrderKey(raw);
+    if (key) orderKeySet.add(key);
+  }
+  const trackingKeySet = new Set<string>();
+  for (const raw of hints.trackingNumbers ?? []) {
+    const key = shipmentTrackingComparisonKey(raw);
+    if (key) trackingKeySet.add(key);
+  }
+  const trackingNumbers = [...trackingKeySet];
+
+  // Expand changed Purchases to their vendorId and orderId so unlinked
+  // ShopOrders with matching seller or printed order number are checked too.
+  if (purchaseIds.length) {
+    const purchaseRows = await getDb(db)
+      .select({ vendorId: purchase.vendorId, orderId: purchase.orderId })
+      .from(purchase)
+      .where(inArray(purchase.id, purchaseIds));
+    for (const row of purchaseRows) {
+      if (row.vendorId) vendorIdSet.add(row.vendorId);
+      if (row.orderId?.trim()) {
+        const key = normalizeOrderKey(row.orderId);
+        if (key) orderKeySet.add(key);
+      }
+    }
+  }
+
+  const vendorIds = [...vendorIdSet];
+  const orderKeys = [...orderKeySet];
+
+  const predicates: SQL[] = [];
+  if (shopOrderIds.length) {
+    predicates.push(inArray(shopOrder.id, shopOrderIds));
+  }
+  if (purchaseIds.length) {
+    predicates.push(inArray(shopOrder.linkedPurchaseId, purchaseIds));
+  }
+  if (vendorIds.length) {
+    predicates.push(inArray(shopOrder.vendorId, vendorIds));
+  }
+  if (orderKeys.length) {
+    predicates.push(
+      sql`(${normalizedOrderIdSql(sql`coalesce(${shopOrder.displayName}, '')`)} = ANY(${textArrayParam(orderKeys)})
+        OR ${normalizedOrderIdSql(sql`coalesce(${shopOrder.shopOrderId}, '')`)} = ANY(${textArrayParam(orderKeys)})
+        OR ${normalizedOrderIdSql(sql`coalesce(${shopOrder.shopifyOrderId}, '')`)} = ANY(${textArrayParam(orderKeys)})
+        OR ${normalizedOrderIdSql(sql`coalesce(${shopOrder.rawPayload}->>'order_number', '')`)} = ANY(${textArrayParam(orderKeys)})
+        OR ${normalizedOrderIdSql(sql`coalesce(${shopOrder.rawPayload}->>'order_name', '')`)} = ANY(${textArrayParam(orderKeys)})
+        OR ${normalizedOrderIdSql(sql`coalesce(${shopOrder.rawPayload}->>'name', '')`)} = ANY(${textArrayParam(orderKeys)})
+        OR ${normalizedOrderIdSql(sql`coalesce(${shopOrder.rawPayload}->>'label', '')`)} = ANY(${textArrayParam(orderKeys)}))`,
+    );
+  }
+  if (trackingNumbers.length) {
+    predicates.push(sql`EXISTS (
+      SELECT 1
+      FROM "ShipmentSourceCapture" ssc
+      LEFT JOIN "ShipmentObservationCapture" soc ON soc."captureId" = ssc.id
+      LEFT JOIN "ShipmentObservation" so
+        ON so."sourceCaptureId" = ssc.id OR so.id = soc."observationId"
+      LEFT JOIN "Shipment" s ON s.id = so."shipmentId" AND ${notDeleted("s")}
+      WHERE ssc."shopOrderId" = ${shopOrder.id}
+        AND (
+          ${shipmentTrackingComparisonKeySql(sql`coalesce(ssc.source->>'trackingNumber', '')`)} = ANY(${textArrayParam(trackingNumbers)})
+          OR ${shipmentTrackingComparisonKeySql(sql`coalesce(s."trackingNumber", '')`)} = ANY(${textArrayParam(trackingNumbers)})
+          OR EXISTS (
+            SELECT 1
+            FROM jsonb_array_elements(coalesce(s."extraTrackingNumbers", '[]'::jsonb)) AS et(elem)
+            WHERE ${shipmentTrackingComparisonKeySql(sql`coalesce(et.elem->>'trackingNumber', '')`)} = ANY(${textArrayParam(trackingNumbers)})
+          )
+        )
+    )`);
+  }
+  if (!predicates.length) return { checked: 0, linked: 0, incomplete: false };
+
+  const MAX_TARGETED_SHOP_ORDERS = 100;
+  const rows = await getDb(db)
+    .select(shopOrderRelinkFields)
+    .from(shopOrder)
+    .where(
+      and(notDeleted(shopOrder), shopOrderNeedsRelink(), or(...predicates)),
+    )
+    .orderBy(asc(shopOrder.id))
+    .limit(MAX_TARGETED_SHOP_ORDERS + 1);
+  if (!rows.length) return { checked: 0, linked: 0, incomplete: false };
+  let incomplete = rows.length > MAX_TARGETED_SHOP_ORDERS;
+  const page = rows.slice(0, MAX_TARGETED_SHOP_ORDERS);
+
+  const { readBatch, deadlineReached } = makeRelinkPageHelpers(db, page, claim);
+  let linked = 0;
+  let checked = 0;
+  for (const order of page) {
+    if (checked > 0 && deadlineReached()) {
+      incomplete = true;
+      break;
+    }
+    checked += 1;
+    const { purchaseId } = await resolveShopOrderRelink(db, order, readBatch);
+    if (purchaseId) {
+      const result = await relinkUnlinkedShopOrder(db, order.id);
+      if (result) linked += 1;
+    }
+  }
+  return { checked, linked, incomplete };
 }
 
 /**

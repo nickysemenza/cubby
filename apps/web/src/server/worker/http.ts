@@ -58,6 +58,7 @@ import {
   FORWARD_ID_HEADER,
   isPlacedRequest,
   PLACED_PATH,
+  PLACED_RUN_SERVICE_PATH,
   placedEventCorrelation,
   placedEventSchema,
   withPlacedInvocation,
@@ -107,6 +108,11 @@ const getBrowserOperation = moduleLoader(
 const getOperationObservability = moduleLoader(
   "cf.importOperationObservability",
   () => import("~/lib/operation-observability"),
+);
+const getRunServiceExecutor = moduleLoader(
+  "cf.importRunServiceExecutor",
+  () =>
+    import("~/domains/purchase-import/server/operations/run-service-executor"),
 );
 type DirectHandler = (context: {
   request: Request;
@@ -447,7 +453,19 @@ export async function handleHttpRequest(
   env: Env,
   ctx: HttpContext,
 ): Promise<Response> {
-  if (new URL(request.url).pathname === PLACED_PATH)
+  const url = new URL(request.url);
+  if (url.pathname === PLACED_RUN_SERVICE_PATH)
+    return isPlacedRequest(request, env)
+      ? withPlacedInvocation(async () => {
+          const { executePlacedRunService } = await getRunServiceExecutor();
+          return withPlacement(
+            request,
+            await executePlacedRunService(request, env, ctx),
+            env,
+          );
+        })
+      : new Response("Not found", { status: 404 });
+  if (url.pathname === PLACED_PATH)
     return isPlacedRequest(request, env)
       ? withPlacedInvocation(() =>
           withPlacedRunServices(ctx, () => runPlacedEvent(request, env)),
@@ -455,7 +473,6 @@ export async function handleHttpRequest(
       : new Response("Not found", { status: 404 });
   const startedAt = performance.now();
   const invocationOrdinal = ++fetchInvocationOrdinal;
-  const url = new URL(request.url);
   const requestId = getRequestId(request.headers);
   const workerName = resolveWorkerName(env);
   const startTraceContext =

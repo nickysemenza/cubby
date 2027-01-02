@@ -1,11 +1,11 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { systemActor } from "@cubby/schemas/context";
-import {
-  type LocationCreateInput,
-  type LocationUpdateInput,
-} from "@cubby/schemas/entities/location";
 import { entityRefKey } from "@cubby/schemas/entity";
 import type { ImageRawOut as RawImageOutput } from "@cubby/schemas/entity-contracts/image";
+import type {
+  LocationCreateInput,
+  LocationUpdateInput,
+} from "@cubby/schemas/entity-contracts/location";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import {
   type LocationId,

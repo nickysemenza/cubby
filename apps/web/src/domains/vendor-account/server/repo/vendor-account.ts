@@ -1,8 +1,8 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import {
-  type VendorAccountCreateInput,
-  type VendorAccountUpdateData,
-} from "@cubby/schemas/entities/vendorAccount";
+import type {
+  VendorAccountCreateInput,
+  VendorAccountUpdateData,
+} from "@cubby/schemas/entity-contracts/vendorAccount";
 import { vendorAccountRawOut as rawVendorAccountOut } from "@cubby/schemas/entity-contracts/vendorAccount";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import type {

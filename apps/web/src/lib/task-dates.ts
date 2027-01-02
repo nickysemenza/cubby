@@ -1,4 +1,6 @@
-import { type TaskOut } from "@cubby/schemas/entities/task";
+import type { EntityFieldEnvelopeRead } from "@cubby/schemas/entity-field-envelopes";
+
+type TaskOut = EntityFieldEnvelopeRead<"task", "output">;
 
 /** A task remains due through the inclusive end of its window. */
 export const taskDueDatePrecedence = ["end", "start"] as const;

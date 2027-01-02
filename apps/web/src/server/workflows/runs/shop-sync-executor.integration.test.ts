@@ -1,6 +1,6 @@
 import { actorInRun } from "@cubby/schemas/context";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import type { RunId } from "@cubby/schemas/identifiers";
+import type { LedgerPartyId, RunId } from "@cubby/schemas/identifiers";
 import {
   shopBackfillSummarySchema,
   shopSyncScope,
@@ -17,6 +17,7 @@ import {
   purchaseForOrderAliases,
   retainOrderAliases,
 } from "~/domains/purchase-money/server/repo/order-aliases";
+import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import {
   intakeShopOrder,
@@ -39,8 +40,10 @@ import type {
   ShopRead,
 } from "~/domains/shop/server/policy/read";
 import { shopShipmentCaptures } from "~/domains/shop/server/policy/shipments";
+import { SHOP_HISTORY_ALLOWANCE_KEY } from "~/domains/shop/server/repo/history-allowance";
 import { setCfEnv, withCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
+import { observabilitySnapshot } from "~/server/db/observability-schema";
 import {
   purchase,
   entityExternalId,
@@ -66,10 +69,40 @@ afterEach(() => {
   setCfEnv(undefined);
 });
 
+async function seedFreshShopSyncs(partyId: LedgerPartyId) {
+  const now = new Date();
+  for (const mode of ["tracking", "incremental"] as const) {
+    const id = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "shop_sync",
+      trigger: "scheduled",
+      ledgerPartyId: partyId,
+      execution: false,
+      input: { kind: "shop_sync", mode, from: "2026-01-01", to: "2026-01-01" },
+    });
+    await getDb(ctx.db)
+      .update(runTable)
+      .set({ status: "completed", startedAt: now, endedAt: now })
+      .where(eq(runTable.id, id));
+  }
+}
+
+async function resetShopHistoryAllowance() {
+  await getDb(ctx.db)
+    .delete(observabilitySnapshot)
+    .where(eq(observabilitySnapshot.key, SHOP_HISTORY_ALLOWANCE_KEY));
+}
+
+async function shopBackfillWorld() {
+  const world = await memberImportWorld(ctx.db, ctx.actor);
+  await seedFreshShopSyncs(world.party.id);
+  return world;
+}
+
 async function expireShopWaitingUntil(
   db: ReturnType<typeof getDb>,
   runId: RunId,
 ) {
+  await resetShopHistoryAllowance();
   await db
     .update(runTable)
     .set({
@@ -174,7 +207,7 @@ function syntheticOrder(overrides: {
 
 describe("executeRunStepJob shop_sync full-history backfill", () => {
   it("pages undated status=all to explicit exhaustion, persists counts and oldestPlacedAt, retains summary, and fabricates no dates or receipts", async () => {
-    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const { party } = await shopBackfillWorld();
     const db = getDb(ctx.db);
 
     const pages: Record<string, ShopRead<ShopOrders>> = {
@@ -263,11 +296,15 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
         filters: { status: "all" },
         pagination: { limit: 10 },
       });
-      expect(harness.scheduled).toHaveLength(1);
-      expect(harness.scheduled[0]?.request).toEqual({
-        filters: { status: "all" },
-        pagination: { limit: 10, cursor: "cur-page-2" },
-      });
+      expect(harness.scheduled).toHaveLength(0);
+      expect(harness.queued).toContainEqual(
+        expect.objectContaining({
+          kind: "run_step",
+          runId,
+          purpose: "shop_sync",
+          reason: "shop_backfill_pace",
+        }),
+      );
 
       const [afterPage1] = await db
         .select({ status: runTable.status, progress: runTable.progress })
@@ -331,7 +368,7 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
   });
 
   it("does not complete on a missing pagination cursor and pauses after bounded retries", async () => {
-    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const { party } = await shopBackfillWorld();
     const db = getDb(ctx.db);
 
     let searchCalls = 0;
@@ -401,7 +438,7 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
   });
 
   it("recovers an expired cursor once safely regardless of depth, resets counts/summary with no double-counting, and visibly pauses on repeat", async () => {
-    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const { party } = await shopBackfillWorld();
     const db = getDb(ctx.db);
     let callCount = 0;
 
@@ -509,7 +546,8 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
         },
       });
 
-      // Re-runs from page 1 -> fresh count is 1 page / 1 nativeOrder (no double-counting!)
+      // Re-runs from page 1 on the next household day -> fresh count is 1 page / 1 nativeOrder (no double-counting!)
+      await resetShopHistoryAllowance();
       await executeRunStepJob(ctx.db, { runId, purpose: "shop_sync" });
       const [afterRestartPage1] = await db
         .select({ progress: runTable.progress })
@@ -592,7 +630,7 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
   });
 
   it("prevents stale duplicate wakes from rewinding checkpoints via FOR UPDATE + CAS", async () => {
-    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const { party } = await shopBackfillWorld();
     const db = getDb(ctx.db);
 
     const firstSearchStarted = Promise.withResolvers<void>();
@@ -655,6 +693,19 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
         }),
       ]);
       try {
+        // Immediate duplicate delivery while Wake 1 is in flight skips before hitting Shop.
+        const duplicateInFlight = await executeRunStepJob(ctx.db, {
+          runId,
+          purpose: "shop_sync",
+        });
+        expect(duplicateInFlight).toEqual({
+          status: "skipped",
+          detail: "attempt_in_flight",
+        });
+        expect(inFlight).toBe(1);
+
+        // Once the in-flight fence clears (e.g. next retry after expiry), Wake 2 completes page 1 -> stepSeq=1.
+        await resetShopHistoryAllowance();
         const wake2Result = await executeRunStepJob(ctx.db, {
           runId,
           purpose: "shop_sync",
@@ -663,7 +714,8 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
           status: "waiting",
           detail: "shop_backfill_pace",
         });
-        // Advance page 2 while Wake 1 still holds its page-1 snapshot.
+        // Advance page 2 on the next day while Wake 1 still holds its page-1 snapshot.
+        await resetShopHistoryAllowance();
         const page2Result = await executeRunStepJob(ctx.db, {
           runId,
           purpose: "shop_sync",
@@ -681,19 +733,19 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
         detail: "checkpoint_advanced",
       });
 
-      // Run stays completed at stepSeq=2, never rewound, and only Wake 2 scheduled a pending fetch!
+      // Run stays completed at stepSeq=2, never rewound, and backfill never schedules an unguarded DO prefetch.
       const [finalRow] = await db
         .select({ status: runTable.status, progress: runTable.progress })
         .from(runTable)
         .where(eq(runTable.id, runId));
       expect(finalRow?.status).toBe("completed");
       expect(finalRow?.progress).toMatchObject({ shopStepSeq: 2 });
-      expect(harness.scheduled).toHaveLength(1);
+      expect(harness.scheduled).toHaveLength(0);
     });
   });
 
   it("fences post-transaction pacing save via CAS so a newer step is never rewound or given a stale DO fetch", async () => {
-    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const { party } = await shopBackfillWorld();
     const db = getDb(ctx.db);
 
     let runIdForHook: RunId | null = null;
@@ -774,7 +826,7 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
   });
 
   it("isolates ambiguous similar seller refusals in a savepoint, retains ShopOrder evidence without overriding safeguards, and advances BOTH dated and all-history backfills", async () => {
-    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const { party } = await shopBackfillWorld();
     const db = getDb(ctx.db);
 
     // Seed an existing similar vendor so "Synthetic Harbor Coffee Roasters"
@@ -958,7 +1010,7 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
   });
 
   it("books the rest of a page when one order's parcel fails its identity check", async () => {
-    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const { party } = await shopBackfillWorld();
     const db = getDb(ctx.db);
     const shipped = (id: string, trackingNumber: string) => ({
       ...syntheticOrder({
@@ -1059,7 +1111,7 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
   });
 
   it("books the rest of a page when one order's parcel was rejected", async () => {
-    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const { party } = await shopBackfillWorld();
     const db = getDb(ctx.db);
     let day = 6;
     const shipped = (id: string) => ({
@@ -1094,6 +1146,7 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
       }),
     });
     const sync = async () => {
+      await resetShopHistoryAllowance();
       const runId = await startShopSync(
         ctx.db,
         ctx.actor,
@@ -1170,7 +1223,7 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
   });
 
   it("keeps the orders a page already committed and repeats it safely after a crash", async () => {
-    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const { party } = await shopBackfillWorld();
     const db = getDb(ctx.db);
     const shipped = (id: string) => ({
       ...syntheticOrder({
@@ -1237,7 +1290,9 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
         .update(runTable)
         .set({ status: "running", failureCode: null })
         .where(eq(runTable.id, runId));
-      // Two wakes repeat the same page at once; only one may finish it.
+      // Simulate the next household day so both concurrent wakes can enter commit.
+      await resetShopHistoryAllowance();
+      // Two wakes repeat the same page at once; only one may fetch and finish it.
       const outcomes = await Promise.all([step(), step()]);
       expect(outcomes).toContainEqual({
         status: "terminal",
@@ -1245,7 +1300,9 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
       });
       expect(outcomes).toContainEqual({
         status: "skipped",
-        detail: "checkpoint_advanced",
+        detail: expect.stringMatching(
+          /^(attempt_in_flight|checkpoint_advanced)$/,
+        ),
       });
       const bought = await db.select().from(purchase);
       expect(bought).toHaveLength(2);
@@ -1263,7 +1320,7 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
   });
 
   it("counts a booked order's refused parcel with its reason", async () => {
-    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const { party } = await shopBackfillWorld();
     const db = getDb(ctx.db);
     const scan = (id: string, trackingNumber: string, day: string) => ({
       id,
@@ -1334,7 +1391,7 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
   ])(
     "orders a stored order against $name by when Shop was asked",
     async ({ retried, first }) => {
-      const { party } = await memberImportWorld(ctx.db, ctx.actor);
+      const { party } = await shopBackfillWorld();
       const db = getDb(ctx.db);
       const order = (id: string, delivery_status: string) => ({
         ...syntheticOrder({
@@ -1399,7 +1456,7 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
   );
 
   it("isolates per-record parse failures (preserving usable raw evidence and surfacing unretainable IDs), pauses on auth expiry, and recovers auth-paused + stranded runs", async () => {
-    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const { party } = await shopBackfillWorld();
     const db = getDb(ctx.db);
 
     // 1) Mixed page: one record with a whitespace-only item title (fails
@@ -1617,7 +1674,7 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
   });
 
   it("prevents joining mismatched backfill scopes or from dates and preserves active dated runs", async () => {
-    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const { party } = await shopBackfillWorld();
     const db = getDb(ctx.db);
     const harness = makeShopTestEnv({
       searchOrders: async () => ({
@@ -1696,7 +1753,7 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
   });
 
   it("clears financialChecksum to null in retainUnresolvedShopOrder when a still-linked purchase has a changed payload", async () => {
-    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const { party } = await shopBackfillWorld();
     const db = getDb(ctx.db);
     const runId = await startShopSync(ctx.db, ctx.actor, party.id, "backfill");
 
@@ -1771,7 +1828,7 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
   });
 
   it("seeds missing shopSummary on legacy in-flight dated backfills from prior receipts plus current window counts", async () => {
-    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const { party } = await shopBackfillWorld();
     const db = getDb(ctx.db);
     const harness = makeShopTestEnv({
       searchOrders: async () => ({
@@ -1874,7 +1931,7 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
   it.each([false, true])(
     "isolates order-alias CONFLICT errors in savepoints and advances the page (unpriced: %s)",
     async (unpriced) => {
-      const { party } = await memberImportWorld(ctx.db, ctx.actor);
+      const { party } = await shopBackfillWorld();
       const db = getDb(ctx.db);
       const seedVendor = await insertWithShortcode(ctx.db, "vendor", {
         name: "Synthetic Alias Vendor",
@@ -2141,7 +2198,7 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
   );
 
   it("holds an unlinked token before matching a different Purchase's parcel", async () => {
-    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const { party } = await shopBackfillWorld();
     const db = getDb(ctx.db);
     const seller = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic Token Seller",
@@ -2258,7 +2315,7 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
   });
 
   it("holds shipment associations when seller identifiers belong to different vendors", async () => {
-    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const { party } = await shopBackfillWorld();
     const db = getDb(ctx.db);
     const sellerA = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic Seller A",
@@ -2349,7 +2406,7 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
   });
 
   it("keeps the exact cursor on generic upstream rejections without resetting or fabricating dates, and allows later cursor-expiry recoveries after passing prior depth", async () => {
-    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const { party } = await shopBackfillWorld();
     const db = getDb(ctx.db);
 
     // Part 1: Generic upstream rejection keeps exact cursor across retries, pauses
@@ -2453,7 +2510,8 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
       expect(pausedCursor?.from).toBeUndefined();
       expect(pausedCursor?.to).toBeUndefined();
 
-      // Resume retries the exact same cursor and completes.
+      // Resume retries the exact same cursor on the next day and completes.
+      await resetShopHistoryAllowance();
       rejectUpstream = false;
       genericHarness.searchRequests.length = 0;
       await startShopSync(ctx.db, ctx.actor, party.id, "backfill");
@@ -2565,13 +2623,15 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
       expect(
         await executeRunStepJob(ctx.db, { runId, purpose: "shop_sync" }),
       ).toMatchObject({ status: "waiting", detail: "shop_cursor_reset" });
-      // Progress through pages 1, 2, 3 (pagesFetched=3 > 2 clears cursorResets)
+      // Progress through pages 1, 2, 3 across household days (pagesFetched=3 > 2 clears cursorResets)
       for (let i = 0; i < 3; i++) {
+        await resetShopHistoryAllowance();
         expect(
           await executeRunStepJob(ctx.db, { runId, purpose: "shop_sync" }),
         ).toMatchObject({ status: "waiting", detail: "shop_backfill_pace" });
       }
       // Second expiry deeper at page 3 -> automatically resets again instead of pausing!
+      await resetShopHistoryAllowance();
       expect(
         await executeRunStepJob(ctx.db, { runId, purpose: "shop_sync" }),
       ).toMatchObject({ status: "waiting", detail: "shop_cursor_reset" });
@@ -2684,7 +2744,7 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
   });
 
   it("rethrows post-commit errors when CAS misses so the queue retries instead of stranding the Run", async () => {
-    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const { party } = await shopBackfillWorld();
     const db = getDb(ctx.db);
     let pageNum = 0;
     const harness = makeShopTestEnv({
@@ -2711,13 +2771,20 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
 
       // 1) Transient commit-ack error AFTER Postgres committed shopStepSeq 0 -> 1
       const origTx = db.transaction.bind(db);
-      vi.spyOn(db, "transaction").mockImplementationOnce(async (cb, cfg) => {
-        await origTx(cb, cfg);
-        throw new Error("connection terminated unexpectedly");
+      let txCount = 0;
+      vi.spyOn(db, "transaction").mockImplementation(async (cb, cfg) => {
+        txCount += 1;
+        const result = await origTx(cb, cfg);
+        // tx #1 is claimShopHistoryPageAttempt; tx #2 is commitShopSyncPage.
+        if (txCount === 2) {
+          throw new Error("connection terminated unexpectedly");
+        }
+        return result;
       });
       await expect(
         executeRunStepJob(ctx.db, { runId, purpose: "shop_sync" }),
       ).rejects.toThrow("connection terminated unexpectedly");
+      vi.restoreAllMocks();
 
       const [afterTransient] = await db
         .select({ status: runTable.status, progress: runTable.progress })
@@ -2730,13 +2797,19 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
       });
 
       // 2) Non-transient post-commit error AFTER Postgres committed shopStepSeq 1 -> 2
-      vi.spyOn(db, "transaction").mockImplementationOnce(async (cb, cfg) => {
-        await origTx(cb, cfg);
-        throw new Error("post-commit effect failure");
+      txCount = 0;
+      vi.spyOn(db, "transaction").mockImplementation(async (cb, cfg) => {
+        txCount += 1;
+        const result = await origTx(cb, cfg);
+        if (txCount === 2) {
+          throw new Error("post-commit effect failure");
+        }
+        return result;
       });
       await expect(
         executeRunStepJob(ctx.db, { runId, purpose: "shop_sync" }),
       ).rejects.toThrow("post-commit effect failure");
+      vi.restoreAllMocks();
 
       const [afterNonTransient] = await db
         .select({ status: runTable.status, progress: runTable.progress })
@@ -2748,7 +2821,7 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
   });
 
   it("handles blank/overlong shipment fields, NUL bytes, and remaining ZodErrors across normal, fallback, and valid sibling orders without pausing or rolling back siblings", async () => {
-    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const { party } = await shopBackfillWorld();
     const db = getDb(ctx.db);
 
     // Direct refusal classification checks: ZodError in cause chain is
@@ -3003,6 +3076,91 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
       expect(serialized).not.toContain("\\u0000");
       expect(serialized).toContain("syn-nul-raw-5");
       expect(serialized).toContain("BrokenSeller");
+    });
+  });
+
+  it("enforces the Shop history daily allowance: waits for fresh syncs, caps at 2 pages/day, and stops after a Shop refusal", async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    let pageCalls = 0;
+    let refuseNext = false;
+    const harness = makeShopTestEnv({
+      searchOrders: async () => {
+        pageCalls += 1;
+        if (refuseNext) {
+          return {
+            ok: false,
+            code: "shop_rate_limited",
+            retryAfterMs: 60_000,
+            source: "http_429",
+            detail: "429 from Shop",
+          };
+        }
+        return {
+          ok: true,
+          data: {
+            orders: [],
+            shipments: [],
+            pagination: { has_next_page: true, cursor: `cur-${pageCalls}` },
+          },
+        };
+      },
+    });
+
+    await withCfEnv(harness.env, async () => {
+      const runId = await startShopSync(
+        ctx.db,
+        ctx.actor,
+        party.id,
+        "backfill",
+      );
+
+      // 1. Before tracking & incremental complete today, backfill waits without calling Shop.
+      const beforeFresh = await executeRunStepJob(ctx.db, {
+        runId,
+        purpose: "shop_sync",
+      });
+      expect(beforeFresh).toMatchObject({
+        status: "waiting",
+        detail: "awaiting_fresh_orders",
+      });
+      expect(pageCalls).toBe(0);
+
+      // 2. Once both tracking & incremental are current today, 2 pages run and the 3rd stops.
+      await seedFreshShopSyncs(party.id);
+      expect(
+        await executeRunStepJob(ctx.db, { runId, purpose: "shop_sync" }),
+      ).toMatchObject({ status: "waiting", detail: "shop_backfill_pace" });
+      expect(
+        await executeRunStepJob(ctx.db, { runId, purpose: "shop_sync" }),
+      ).toMatchObject({ status: "waiting", detail: "shop_backfill_pace" });
+      expect(pageCalls).toBe(2);
+
+      const third = await executeRunStepJob(ctx.db, {
+        runId,
+        purpose: "shop_sync",
+      });
+      expect(third).toMatchObject({
+        status: "waiting",
+        detail: "daily_limit_reached",
+      });
+      expect(pageCalls).toBe(2);
+
+      // 3. On a fresh day, an upstream refusal stops older pages immediately.
+      await resetShopHistoryAllowance();
+      refuseNext = true;
+      await executeRunStepJob(ctx.db, { runId, purpose: "shop_sync" });
+      expect(pageCalls).toBe(3);
+
+      refuseNext = false;
+      const afterRefusal = await executeRunStepJob(ctx.db, {
+        runId,
+        purpose: "shop_sync",
+      });
+      expect(afterRefusal).toMatchObject({
+        status: "waiting",
+        detail: "shop_refused_today",
+      });
+      expect(pageCalls).toBe(3);
     });
   });
 });

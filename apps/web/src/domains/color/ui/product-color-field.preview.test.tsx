@@ -1,5 +1,5 @@
 import type { ProductColorOut } from "@cubby/schemas/color";
-import { productDetailOut } from "@cubby/schemas/entities/product";
+import { productFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/product";
 import { testShortcode } from "@cubby/schemas/testing";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import { toast } from "sonner";
@@ -15,6 +15,8 @@ import { mock } from "~/lib/test/mock-schema";
 import { Toaster } from "~/ui/primitives/sonner";
 
 import { BRANDS, colorRecordFixture, PALETTE } from "./color.fixtures";
+
+const productDetailOut = productFieldEnvelopeSchemas.detail;
 
 installFeatures();
 await ensureAllEntityWebPlugins();

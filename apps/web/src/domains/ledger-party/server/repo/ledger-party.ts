@@ -1,8 +1,8 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import {
-  type LedgerPartyCreateInput,
-  type LedgerPartyUpdateData,
-} from "@cubby/schemas/entities/ledgerParty";
+import type {
+  LedgerPartyCreateInput,
+  LedgerPartyUpdateData,
+} from "@cubby/schemas/entity-contracts/ledgerParty";
 import { ledgerPartyRawOut as rawLedgerPartyOut } from "@cubby/schemas/entity-contracts/ledgerParty";
 import type {
   LedgerPartyId,

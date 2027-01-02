@@ -1,5 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import type { WishlistItemCreateInput } from "@cubby/schemas/entities/wishlistItem";
+import type { WishlistItemCreateInput } from "@cubby/schemas/entity-contracts/wishlistItem";
 import { wishlistItemRawOut as rawWishlistItemOut } from "@cubby/schemas/entity-contracts/wishlistItem";
 import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import {

@@ -1,4 +1,4 @@
-import { productListItemOut } from "@cubby/schemas/entities/product";
+import { productFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/product";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -6,6 +6,8 @@ import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
 
 import { mergeConfigFor } from "./merge/entity-merge-config";
 import { defineMergeableConfig, type MergeDisplayRow } from "./types";
+
+const productListItemOut = productFieldEnvelopeSchemas.list;
 
 interface ProductMergeRow extends MergeDisplayRow {
   gtins: string[];

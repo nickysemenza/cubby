@@ -13,8 +13,8 @@ import {
   type CookbookRecipe,
   flattenCookbookRecipes,
 } from "@cubby/schemas/cookbook";
-import { type RecipeCreateInput } from "@cubby/schemas/entities/recipe";
 import { entityRefKey } from "@cubby/schemas/entity";
+import type { RecipeCreateInput } from "@cubby/schemas/entity-contracts/recipe";
 import type {
   CookbookId,
   IngredientShortcode,

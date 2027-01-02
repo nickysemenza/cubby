@@ -10,7 +10,6 @@ import { inventoryListOverride } from "~/domains/inventory/ui/list-columns";
 import { locationListOverride } from "~/domains/location/ui/list-columns";
 import { mealListOverride } from "~/domains/meal/ui/list-columns";
 import { productListOverride } from "~/domains/product/ui/list-columns";
-import { purchaseListOverride } from "~/domains/purchase/ui/list-columns";
 import { recipeListOverride } from "~/domains/recipe/ui/list-columns";
 import { taskListOverride } from "~/domains/task/ui/list-columns";
 
@@ -33,7 +32,6 @@ export const listOverrides: ListOverrideRegistry = {
   location: locationListOverride,
   meal: mealListOverride,
   product: productListOverride,
-  purchase: purchaseListOverride,
   recipe: recipeListOverride,
   task: taskListOverride,
 };

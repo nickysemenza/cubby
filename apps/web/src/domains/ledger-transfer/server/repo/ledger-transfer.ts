@@ -1,8 +1,8 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import {
-  type LedgerTransferCreateInput,
-  type LedgerTransferUpdateData,
-} from "@cubby/schemas/entities/ledgerTransfer";
+import type {
+  LedgerTransferCreateInput,
+  LedgerTransferUpdateData,
+} from "@cubby/schemas/entity-contracts/ledgerTransfer";
 import { ledgerTransferRawOut as rawLedgerTransferOut } from "@cubby/schemas/entity-contracts/ledgerTransfer";
 import type { LedgerTransferShortcode } from "@cubby/schemas/identifiers";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";

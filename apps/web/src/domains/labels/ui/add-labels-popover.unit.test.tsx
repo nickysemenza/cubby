@@ -1,4 +1,4 @@
-import { locationDetailOut } from "@cubby/schemas/entities/location";
+import { locationFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/location";
 import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
 import { locationPickerItemOut } from "@cubby/schemas/location";
 import { productPickerItemOut } from "@cubby/schemas/product";
@@ -16,6 +16,8 @@ import { mock } from "~/lib/test/mock-schema";
 import { AddLabelsPopover } from "./add-labels-popover";
 import { LabelSheet } from "./label-sheet";
 import { SHEET_LAYOUTS } from "./sheet-layouts";
+
+const locationDetailOut = locationFieldEnvelopeSchemas.detail;
 
 const locationTypeSchema =
   entityFieldEnvelopeSchemas.location.detail.shape.fields.shape.type;

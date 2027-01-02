@@ -1,4 +1,4 @@
-import { taskCreateInput } from "@cubby/schemas/entities/task";
+import { taskCreateInput } from "@cubby/schemas/entity-contracts/task";
 import { testUserId } from "@cubby/schemas/testing";
 import { createRepoEntity } from "tooling/factories/repo";
 import { buildKernelContext } from "tooling/scenarios/context";

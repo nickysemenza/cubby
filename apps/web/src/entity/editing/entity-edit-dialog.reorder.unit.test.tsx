@@ -1,4 +1,4 @@
-import { locationOut } from "@cubby/schemas/entities/location";
+import { locationFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/location";
 import { imageOut } from "@cubby/schemas/image";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import {
@@ -20,6 +20,8 @@ import { entityBrowserMutationResultSchema } from "~/server/entity-kernel/contra
 
 import { EntityEditDialogContent } from "./entity-edit-dialog-content";
 import { createEntityMutationPort } from "./use-entity-commands";
+
+const locationOut = locationFieldEnvelopeSchemas.output;
 
 installFeatures();
 

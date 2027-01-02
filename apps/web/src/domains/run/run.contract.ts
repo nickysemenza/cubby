@@ -13,9 +13,9 @@ import {
   runRepairWrite,
   purchaseRunRepairWrite,
 } from "@cubby/schemas/browser-repair";
+import { runFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/run";
 import { mailReclassificationRead } from "@cubby/schemas/email-actions";
 import { mailImportGapCategory } from "@cubby/schemas/email-fields";
-import { runOut } from "@cubby/schemas/entities/run";
 import { runWaitingOn } from "@cubby/schemas/execution";
 import {
   ledgerPartyShortcode,
@@ -91,6 +91,8 @@ import { sweepEstimateOut, sweepStartInput } from "@cubby/schemas/sweep";
 import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
+
+const runOut = runFieldEnvelopeSchemas.output;
 
 const runProgress = z.object({
   eventId: z.string().min(1),

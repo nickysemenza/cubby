@@ -59,18 +59,6 @@ export async function publishBackgroundTasks(
           },
           `maintenance.purchase-discovery:${task.wake}`,
         );
-        // One mailbox poll per commit, whichever wakes it carries.
-        await repositoryAfterCommit(
-          tx,
-          async () => {
-            await enqueueBackgroundJob({
-              version: BACKGROUND_JOB_MESSAGE_VERSION,
-              kind: "scheduled_job",
-              jobKey: "mailbox-discovery",
-            });
-          },
-          "maintenance.mailbox-discovery",
-        );
         continue;
       }
       if (task.kind === "calendar-feed.mark-dirty") {

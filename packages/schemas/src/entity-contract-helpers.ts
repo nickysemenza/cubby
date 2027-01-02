@@ -1,3 +1,4 @@
+import type { ShortcodeFor } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 
 import {
@@ -19,21 +20,17 @@ import type { ParseableSchema } from "./parseable-schema";
 
 export type SchemaOutput<S extends ParseableSchema> = z.output<S>;
 
+export type UpdateInput<
+  E extends ShortcodeEntity,
+  Data extends ParseableSchema,
+> = {
+  id: ShortcodeFor<E>;
+  data: SchemaOutput<Data>;
+};
+
 export const objectSchema = <const Shape extends z.ZodRawShape>(
   shape: Shape,
 ): z.ZodObject<Shape> => z.object(shape);
-
-export const compileUpdateInputSchema = <
-  const E extends ShortcodeEntity,
-  const Data extends z.ZodType,
->(
-  entity: E,
-  data: Data,
-) =>
-  z.object({
-    id: shortcodeSchema(entity),
-    data,
-  });
 
 type RelatedFilterFieldSpec =
   | Readonly<{

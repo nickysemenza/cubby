@@ -1,7 +1,7 @@
 import { auditEntitySchema } from "@cubby/schemas/audit";
-import { type RunOut } from "@cubby/schemas/entities/run";
 import { entityRefKey } from "@cubby/schemas/entity";
 import { purchaseRawOut as rawPurchaseOut } from "@cubby/schemas/entity-contracts/purchase";
+import type { EntityFieldEnvelopeRead } from "@cubby/schemas/entity-field-envelopes";
 import type {
   EntityReportOut,
   ReportBlock,
@@ -71,6 +71,8 @@ import {
 import { runId } from "~/server/generic/entity-report/repo/record-dependencies";
 import { shortcodeLabels } from "~/server/generic/shortcode/repo/shortcode-labels";
 import { lookupEntityLabels } from "~/server/generic/shortcode/repo/shortcode-resolver";
+
+type RunOut = EntityFieldEnvelopeRead<"run", "output">;
 
 const PAGE_SIZE = 25;
 

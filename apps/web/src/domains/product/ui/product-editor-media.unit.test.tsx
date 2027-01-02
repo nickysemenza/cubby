@@ -1,4 +1,4 @@
-import { productDetailOut } from "@cubby/schemas/entities/product";
+import { productFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/product";
 import type { ResolvedListItem } from "@cubby/schemas/field-resolution";
 import type { ProductCategoryFeature } from "@cubby/schemas/product-category-fields";
 import { testShortcode } from "@cubby/schemas/testing";
@@ -10,6 +10,8 @@ import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtu
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
 
 import { productMedia } from "./product-editor-media";
+
+const productDetailOut = productFieldEnvelopeSchemas.detail;
 
 const people = [
   {

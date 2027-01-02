@@ -1,8 +1,5 @@
 import { MCP_DEFAULT_BATCH_MAX_ITEMS } from "@cubby/schemas/batch";
-import {
-  productMcpOut as productTopLevelMcpEntityOut,
-  productMcpDetailOut as productWithFoodMcpEntityOut,
-} from "@cubby/schemas/entities/product";
+import { productFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/product";
 import { entitySchema } from "@cubby/schemas/entity";
 import { entityConnectionsInput } from "@cubby/schemas/entity-connections";
 import { PRODUCT_RESOLVE_CANDIDATE_LIMIT } from "@cubby/schemas/entity-definitions/definition-constants";
@@ -95,6 +92,9 @@ import {
 } from "~/domains/usda-food/usda.contract";
 import { workQueueContract } from "~/domains/work-queue/work-queue.contract";
 import { workContract } from "~/domains/work/work.contract";
+
+const productTopLevelMcpEntityOut = productFieldEnvelopeSchemas.mcpOutput;
+const productWithFoodMcpEntityOut = productFieldEnvelopeSchemas.mcpDetail;
 
 const usdaFoodLookupOut = z.object({ food: usdaFoodMcpOut });
 const usdaFood = <TInput>(output: { food: TInput | null }) => ({

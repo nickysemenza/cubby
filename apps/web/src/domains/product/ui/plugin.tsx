@@ -1,7 +1,4 @@
-import {
-  productDetailOut,
-  productListItemOut,
-} from "@cubby/schemas/entities/product";
+import { productFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/product";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import {
   type ProductShortcode,
@@ -58,6 +55,9 @@ import {
   useRowCategoryFeature,
 } from "./product-row-feature";
 import { SizeLabel } from "./size-label";
+
+const productDetailOut = productFieldEnvelopeSchemas.detail;
+const productListItemOut = productFieldEnvelopeSchemas.list;
 
 const ProductExternalIdsField = lazy(() =>
   named(import("./product-editor-fields"), "ProductExternalIdsField"),

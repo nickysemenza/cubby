@@ -1,4 +1,5 @@
-import { expenseOut } from "@cubby/schemas/entities/expense";
+import { expenseFieldEnvelopeSchemas } from "./generated/entity-field-envelopes.expense.gen";
+const expenseOut = expenseFieldEnvelopeSchemas.output;
 import {
   expenseFieldEnvelopeFields,
   expensePublicReadFields,
@@ -54,11 +55,7 @@ import {
   expenseLineBasisSchema,
   expenseLineKindSchema,
 } from "./expense-line-kind";
-import {
-  createPaginatedResponseSchema,
-  oneOrMany,
-  presenceFilter,
-} from "./pagination";
+import { createPaginatedResponseSchema } from "./pagination";
 import {
   foreignCurrencyCode,
   money,
@@ -70,10 +67,9 @@ import {
   PRODUCT_QUANTITY_DESCRIPTION,
   tradeSchema,
 } from "./project";
-import {
-  purchaseFilterFields as purchaseBaseFilterFields,
-  purchaseOut,
-} from "@cubby/schemas/entities/purchase";
+import { purchaseFilterFields as purchaseBaseFilterFields } from "./generated/entity-contracts.purchase.gen";
+import { purchaseFieldEnvelopeSchemas } from "./generated/entity-field-envelopes.purchase.gen";
+const purchaseOut = purchaseFieldEnvelopeSchemas.output;
 
 /**
  * The purchase read shape is exactly the declaration's read projection —
@@ -248,23 +244,6 @@ export type PurchaseSettlementSuggestOut = z.infer<
   typeof purchaseSettlementSuggestOut
 >;
 
-const purchaseCreateFields = {
-  ...generatedPurchaseFieldSchemas.create,
-  /**
-   * Newly-uploaded document ids awaiting association. The
-   * `PendingDocumentUpload` widget pushes the file to R2 first and hands back a
-   * PENDING image's public `IMG-` shortcode; it only becomes a real attachment
-   * when a save carries it here. Without this an uploaded invoice sits
-   * unassociated and gets culled in 24 hours. `Image` mints a shortcode at
-   * insert time, so the repo layer resolves this to a uuid before the
-   * join-table write.
-   */
-  pendingImageIds: z.array(imageShortcode).optional(),
-};
-
-export const purchaseCreateInput = z.object(purchaseCreateFields);
-export type PurchaseCreateInput = z.infer<typeof purchaseCreateInput>;
-
 /**
  * A partial update makes every create field optional. `removeImageIds` /
  * `imageOrder` are update-only — you can't reorder or detach a document on a
@@ -381,16 +360,7 @@ export const primaryPurchaseDocumentKinds = [
 /** The settlement-mismatch gap, the one state its filter selects. */
 export const purchaseFinancialReconciliation = z.enum(["mismatch"]);
 
-export const purchaseFilterFields = {
-  ...purchaseBaseFilterFields,
-  expenseStatus: oneOrMany(purchaseExpenseStatus).optional(),
-  /** Shared soft verdict over statedTotal versus SUM(expense.cost). */
-  reconciliation: oneOrMany(purchaseReconciliation).optional(),
-  financialReconciliation: oneOrMany(
-    purchaseFinancialReconciliation,
-  ).optional(),
-  documentPresenceFilter: presenceFilter,
-};
+export const purchaseFilterFields = purchaseBaseFilterFields;
 export const purchaseFiltersSchema = z.object(purchaseFilterFields);
 export type PurchaseFilters = z.infer<typeof purchaseFiltersSchema>;
 

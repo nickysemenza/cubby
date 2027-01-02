@@ -1,4 +1,4 @@
-import { type ProductCategoryFilters } from "@cubby/schemas/entities/productCategory";
+import type { productCategoryFilterFields } from "@cubby/schemas/entity-contracts/productCategory";
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import type { ProjectFilters, TaskFilters } from "@cubby/schemas/project";
 import { rawTaskOut } from "@cubby/schemas/work-raw-read";
@@ -8,6 +8,10 @@ import { taxonomyId } from "tooling/test/product-category-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
+
+type ProductCategoryFilters = z.output<
+  z.ZodObject<typeof productCategoryFilterFields>
+>;
 
 import { productCategoryScaffold } from "~/domains/product-category/server/repo/product-category";
 import { projectScaffold } from "~/domains/project/server/repo/lookup";

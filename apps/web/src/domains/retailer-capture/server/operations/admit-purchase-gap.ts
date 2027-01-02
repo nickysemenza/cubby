@@ -1,5 +1,6 @@
 import {
   parseShortcodeFor,
+  type LedgerPartyId,
   type PurchaseId,
   type RunShortcode,
 } from "@cubby/schemas/identifiers";
@@ -233,6 +234,13 @@ async function nextResearch(
   };
 }
 
+type AdmitReceiptsScope = {
+  /** Restrict receipt lookup to these Purchases (indexed PK probe instead of full table scan). */
+  purchaseIds?: readonly PurchaseId[];
+  /** Restrict receipt lookup to these household members. */
+  ledgerPartyIds?: readonly LedgerPartyId[];
+};
+
 /**
  * Start a private repair Run for each member's highest ranked purchase that a receipt in
  * their own mailbox may itemize, linked or not. It opens no page, so it needs no
@@ -241,15 +249,32 @@ async function nextResearch(
  * two failed Runs in a row start no next one, so a spent allowance does not use
  * up every purchase.
  */
-export const admitReceipts = (db: Database, afterFailure = false) =>
-  startReceipts(db, afterFailure).catch((error: unknown) =>
+export const admitReceipts = (
+  db: Database,
+  afterFailure = false,
+  scope?: AdmitReceiptsScope,
+): Promise<number> =>
+  startReceipts(db, afterFailure, scope).catch((error: unknown) => {
     // Its callers have finished work of their own. The next one tries again.
-    log.warn("receipt admission failed", { error }),
-  );
+    log.warn("receipt admission failed", { error });
+    return 0;
+  });
 
-async function startReceipts(db: Database, afterFailure: boolean) {
+async function startReceipts(
+  db: Database,
+  afterFailure: boolean,
+  scope?: AdmitReceiptsScope,
+): Promise<number> {
+  if (scope?.purchaseIds && scope.purchaseIds.length === 0) return 0;
+  if (scope?.ledgerPartyIds && scope.ledgerPartyIds.length === 0) return 0;
   const now = new Date();
-  if (nearQuietHours(now)) return;
+  if (nearQuietHours(now)) return 0;
+  const scopedPurchaseIds = scope?.purchaseIds
+    ? [...new Set(scope.purchaseIds)]
+    : undefined;
+  const scopedPartyIds = scope?.ledgerPartyIds
+    ? [...new Set(scope.ledgerPartyIds)]
+    : undefined;
   const members = await repositoryQueries(db)
     .select({
       ledgerPartyId: ledgerParty.id,
@@ -260,31 +285,44 @@ async function startReceipts(db: Database, afterFailure: boolean) {
     .where(
       and(
         notDeleted(ledgerParty),
+        scopedPartyIds ? inArray(ledgerParty.id, scopedPartyIds) : undefined,
         unattendedSwitchHint(sql`${outer(ledgerParty.id)}`),
       ),
     );
+  let admitted = 0;
   for (const { ledgerPartyId, userId, memberName } of members) {
     if (!userId) continue;
     const member = { ledgerPartyId, userId };
     try {
-      const receipt = await nextReceipt(db, member, { afterFailure, now });
-      if (receipt)
-        await start(db, { member, memberName }, receipt, async (tx) =>
-          (await unattendedEnabled(tx, ledgerPartyId))
-            ? nextReceipt(tx, member, {
-                afterFailure,
-                now,
-                only: {
-                  clientKey: receipt.scheduled.clientKey,
-                  purchaseId: receipt.purchaseId,
-                },
-              })
-            : null,
+      const receipt = await nextReceipt(db, member, {
+        afterFailure,
+        now,
+        purchaseIds: scopedPurchaseIds,
+      });
+      if (receipt) {
+        const started = await start(
+          db,
+          { member, memberName },
+          receipt,
+          async (tx) =>
+            (await unattendedEnabled(tx, ledgerPartyId))
+              ? nextReceipt(tx, member, {
+                  afterFailure,
+                  now,
+                  only: {
+                    clientKey: receipt.scheduled.clientKey,
+                    purchaseId: receipt.purchaseId,
+                  },
+                })
+              : null,
         );
+        if (started) admitted += 1;
+      }
     } catch (error) {
       log.warn("member receipt admission failed", { ledgerPartyId, error });
     }
   }
+  return admitted;
 }
 
 /** Everything read outside the transaction is read `again` under lock. */
@@ -364,10 +402,12 @@ async function nextReceipt(
   member: ActiveGrant["member"],
   {
     only,
+    purchaseIds,
     afterFailure,
     now,
   }: {
     only?: { clientKey: string; purchaseId: PurchaseId };
+    purchaseIds?: readonly PurchaseId[];
     afterFailure?: boolean;
     now: Date;
   },
@@ -427,7 +467,11 @@ async function nextReceipt(
   const rows = await receiptsToRead(
     db,
     member,
-    only ? { purchaseId: only.purchaseId } : undefined,
+    only
+      ? { purchaseId: only.purchaseId }
+      : purchaseIds
+        ? { purchaseIds }
+        : undefined,
   );
   const ranked = await rankPurchaseRepairs(
     db,

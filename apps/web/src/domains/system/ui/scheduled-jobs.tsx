@@ -55,7 +55,7 @@ registerAttributeIcons({
   health: HealthIcon,
 });
 
-export const scheduledJobsQueryOptions = () =>
+const scheduledJobsQueryOptions = () =>
   machinery.scheduledJobs.queryOptions({});
 
 /** Re-read while a job runs so its progress moves; idle schedules never poll. */

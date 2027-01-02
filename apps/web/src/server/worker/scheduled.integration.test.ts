@@ -390,7 +390,8 @@ it("wakes each discovery scope once per commit and polls the mailbox once", asyn
   );
   const job = { version: 4, kind: "scheduled_job" };
   const discovery = { ...job, jobKey: "purchase-discovery" };
-  expect(sent).toHaveLength(3);
+  // Local discovery wakes no longer enqueue an unconditional mailbox-discovery poll.
+  expect(sent).toHaveLength(2);
   expect(sent).toEqual(
     expect.arrayContaining([
       { body: { ...discovery, cursor: { wake: "mail" } } },
@@ -401,7 +402,6 @@ it("wakes each discovery scope once per commit and polls the mailbox once", asyn
         },
         delaySeconds: DISCOVERY_REPAIR_DELAY_SECONDS,
       },
-      { body: { ...job, jobKey: "mailbox-discovery" } },
     ]),
   );
 });

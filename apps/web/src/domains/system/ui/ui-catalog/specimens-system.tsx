@@ -1,9 +1,3 @@
-import {
-  countProgress,
-  cursorProgress,
-  fractionProgress,
-  freshnessProgress,
-} from "@cubby/schemas/background-overview";
 import { ledgerPartyShortcode } from "@cubby/schemas/identifiers";
 import type { SourcesOverview } from "@cubby/schemas/observability";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -15,10 +9,6 @@ import {
   type MemberView,
   MemberViewToggle,
 } from "~/domains/ledger-party/ui/member-scope";
-import {
-  GoalProgressCell,
-  GoalStateBadge,
-} from "~/domains/system/ui/background/goal-progress";
 import { FreshnessStrip } from "~/domains/system/ui/freshness-strip";
 import { CodeLink, Count, Pct } from "~/domains/system/ui/quality/shared";
 import { GoogleCalendarSyncPanel } from "~/domains/system/ui/sources/google-calendar-sync";
@@ -145,41 +135,6 @@ function FreshnessRecoverySpecimen() {
           refreshing={false}
           onRefresh={() => {}}
         />
-      </Demo>
-      <Demo label="GoalProgressCell (fraction, cursor, freshness, count)" stack>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <GoalProgressCell
-            progress={fractionProgress(32, 50, "items")}
-            state="running"
-          />
-          <GoalProgressCell
-            progress={cursorProgress(
-              "2025-04-10T12:00:00.000Z",
-              "2025-04-10",
-              "Back to Apr 10, 2025",
-              "Total unknown",
-            )}
-            state="paused"
-          />
-          <GoalProgressCell
-            progress={freshnessProgress(
-              "2026-12-17T18:00:00.000Z",
-              "Checked 10:00 AM",
-            )}
-            state="waiting"
-          />
-          <GoalProgressCell
-            progress={countProgress(7, "open items", { shared: true })}
-            state="waiting"
-          />
-        </div>
-      </Demo>
-      <Demo label="GoalStateBadge (including unknown)" className="gap-2">
-        <GoalStateBadge state="running" label="Running" />
-        <GoalStateBadge state="paused" label="Rate limited" />
-        <GoalStateBadge state="failed" label="Failed" />
-        <GoalStateBadge state="done" label="Caught up" />
-        <GoalStateBadge state="unknown" label="Unknown" />
       </Demo>
     </div>
   );

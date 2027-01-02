@@ -1,5 +1,5 @@
 import type { DecisionStep } from "@cubby/schemas/decision-step";
-import { type ProductListItemOut as ProductListItem } from "@cubby/schemas/entities/product";
+import type { EntityFieldEnvelopeRead } from "@cubby/schemas/entity-field-envelopes";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type {
   InventoryShortcode,
@@ -42,6 +42,8 @@ import { Description } from "~/ui/primitives/description";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
+
+type ProductListItem = EntityFieldEnvelopeRead<"product", "list">;
 
 const formSchema = z.object({
   quantity: z.number().positive(),

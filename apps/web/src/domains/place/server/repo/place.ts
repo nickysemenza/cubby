@@ -2,7 +2,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import type {
   PlaceCreateInput,
   PlaceUpdateInput,
-} from "@cubby/schemas/entities/place";
+} from "@cubby/schemas/entity-contracts/place";
 import { placeRawOut as rawPlaceOut } from "@cubby/schemas/entity-contracts/place";
 import {
   type PlaceId,

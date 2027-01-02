@@ -1,5 +1,6 @@
 import type { EntityRelationPageInput } from "@cubby/schemas/common";
 import type { ActorContext } from "@cubby/schemas/context";
+import type { PurchaseCreateInput } from "@cubby/schemas/entity-contracts/purchase";
 import {
   resolveExpenseLineKind,
   type ExpenseLineKind,
@@ -26,7 +27,6 @@ import type {
   LinkExpensesToPurchaseInput,
   MergePurchasesInput,
   MergePurchasesOut,
-  PurchaseCreateInput,
   PurchaseUpdateData,
   ReclassifyPurchaseDocumentInput,
   SplitExpenseInput,
@@ -315,6 +315,7 @@ import {
   resolveOrThrow,
   resolveShortcodes,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { recordTargetedRepairHints } from "~/server/workflows/targeted-repair";
 
 import { correctLineCosts } from "./line-cost-correction";
 import { correctLineReferences } from "./line-reference-correction";
@@ -2289,6 +2290,21 @@ export const updatePurchase = defineMutationWriter({
         await reconcileEmailOrderInputs(txDb, {
           purchaseIds: [id],
         });
+      if (
+        after.orderId !== before.orderId ||
+        after.vendorId !== before.vendorId ||
+        after.lifecycleDisposition !== before.lifecycleDisposition
+      ) {
+        await recordTargetedRepairHints(txDb, {
+          purchaseIds: [id],
+          vendorIds: [before.vendorId, after.vendorId].filter(
+            (value): value is VendorId => Boolean(value),
+          ),
+          orderKeys: [before.orderId, after.orderId].filter(
+            (value): value is string => Boolean(value?.trim()),
+          ),
+        });
+      }
       if (correction) await correction.record(after);
       if (needsPurchaseReadSnapshotRefresh(request))
         await refreshPurchaseReadSnapshots(tx, [id]);
@@ -3707,6 +3723,16 @@ export const removePurchases = (
   actor: ActorContext,
 ) =>
   withTransactionOn(db, async (tx) => {
+    const beforeRows = ids.length
+      ? await tx
+          .select({
+            id: purchase.id,
+            vendorId: purchase.vendorId,
+            orderId: purchase.orderId,
+          })
+          .from(purchase)
+          .where(inArray(purchase.id, ids))
+      : [];
     // Every transaction holding a slice of any purchase being deleted — the
     // mirror alone would miss a split one, whose mirror is NULL.
     const affectedTransactionIds = await transactionIdsAllocatedTo(tx, ids);
@@ -3720,6 +3746,18 @@ export const removePurchases = (
         actor,
       }),
     });
+    if (beforeRows.length) {
+      await recordTargetedRepairHints(databaseForTransaction(tx), {
+        purchaseIds: beforeRows.map((row) => row.id),
+        vendorIds: beforeRows.flatMap((row) =>
+          row.vendorId ? [row.vendorId] : [],
+        ),
+        orderKeys: beforeRows.flatMap((row) =>
+          row.orderId?.trim() ? [row.orderId] : [],
+        ),
+        transactionIds: affectedTransactionIds,
+      });
+    }
     return {
       financialTransactionIds: affectedTransactionIds,
       detachedImageKeys: removed.detachedImageKeys,

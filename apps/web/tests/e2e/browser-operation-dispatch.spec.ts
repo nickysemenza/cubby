@@ -1,4 +1,4 @@
-import { vendorOut } from "@cubby/schemas/entities/vendor";
+import { vendorFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/vendor";
 import { request } from "@playwright/test";
 
 import { z } from "zod";
@@ -8,6 +8,8 @@ import { browserOperationPath } from "~/lib/browser-operation-path";
 import { ensureMemberParty } from "./fixtures/core";
 import { entityApi } from "./support/entity-api";
 import { expect, test } from "./support/e2e-test";
+
+const vendorOut = vendorFieldEnvelopeSchemas.output;
 
 async function createVendor(
   requestContext: Parameters<typeof entityApi>[0],

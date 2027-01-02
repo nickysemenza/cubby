@@ -157,7 +157,7 @@ export function fieldAssignmentActions(
   return actions;
 }
 
-const KERNEL_STAGE_LABEL = {
+export const KERNEL_STAGE_LABEL = {
   ended: "Ended",
   stuck: "Stuck",
   working: "Working",
@@ -313,20 +313,17 @@ export function explanationFactLabel(key: string): string | null {
   return Object.entries(labels).find(([value]) => value === key)?.[1] ?? null;
 }
 
+export const DATA_QUALITY_STATUS_LABEL: Readonly<Record<string, string>> = {
+  complete: "Done",
+  complete_with_exceptions: "Done with exceptions",
+  needs_data: "Needs you",
+  defect: "Problem",
+  not_assessed: "Waiting",
+};
+
 /** Member-facing quality outcomes; exceptions remain distinct in filters. */
 export function dataQualityLabel(status: string): string {
-  switch (status) {
-    case "complete":
-      return "Done";
-    case "complete_with_exceptions":
-      return "Done with exceptions";
-    case "needs_data":
-      return "Needs you";
-    case "defect":
-      return "Problem";
-    case "not_assessed":
-      return "Waiting";
-    default:
-      return `Unsupported quality: ${status}`;
-  }
+  return Object.hasOwn(DATA_QUALITY_STATUS_LABEL, status)
+    ? DATA_QUALITY_STATUS_LABEL[status]!
+    : `Unsupported quality: ${status}`;
 }

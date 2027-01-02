@@ -30,6 +30,10 @@ import {
   WEIGHT_SOURCE_LABELS,
 } from "@cubby/schemas/coaching";
 import { MERGE_IMPACT_LABELS } from "@cubby/schemas/entity-integrity";
+import {
+  DATA_QUALITY_STATUS_LABEL,
+  KERNEL_STAGE_LABEL,
+} from "@cubby/schemas/field-envelope-presentation";
 import { ENTITY_TIMELINE_KIND_LABELS } from "@cubby/schemas/entity-timeline";
 import {
   NEEDS_YOU_ANOMALY_LABELS,
@@ -376,6 +380,8 @@ ${Object.entries(APPLE_BACKGROUND_TASK_IDENTIFIERS)
         "public enum SharedConstants {\n" +
         Object.entries({
           shipmentStatusLabels: SHIPMENT_STATUS_LABELS,
+          dataQualityStatusLabels: DATA_QUALITY_STATUS_LABEL,
+          kernelStageLabels: KERNEL_STAGE_LABEL,
           needsYouAnomalyLabels: NEEDS_YOU_ANOMALY_LABELS,
           needsYouSupplierLabels: NEEDS_YOU_SUPPLIER_LABELS,
           mergeImpactLabels: MERGE_IMPACT_LABELS,

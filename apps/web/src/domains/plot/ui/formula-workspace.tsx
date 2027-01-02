@@ -1,22 +1,18 @@
 import {
-  PLOT_FORMULA_MAX_FORMULAS,
   PLOT_FORMULA_STARTER_BY_ID,
   formatFormulaExpression,
   type PlotBucket,
   type PlotFormulaDependency,
   type PlotFormulaReasonCode,
   type PlotFormulaRequest,
-  type PlotFormulaSeriesDescriptor,
   type PlotFormulaSeriesOut,
   type PlotFormulaStarter,
-  type PlotGranularity,
   type PlotMetricDescriptor,
   type PlotQueryOutput,
   type PlotSeriesOut,
-  type PlotSeriesRequest,
 } from "@cubby/schemas/plot";
 import { cn } from "cn";
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 
 import { formatCount, formatPercent } from "~/lib/number-format";
 import { SparkStrip } from "~/ui/data-ink/spark-echarts";
@@ -24,12 +20,8 @@ import {
   StaticTable,
   type StaticTableColumn,
 } from "~/ui/data-ink/table/static-table";
-import { AddIcon } from "~/ui/icons/add.gen";
 import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
 import { ChevronUpIcon } from "~/ui/icons/chevron-up.gen";
-import { CloseIcon } from "~/ui/icons/close.gen";
-import { CopyIcon } from "~/ui/icons/copy.gen";
-import { EditIcon } from "~/ui/icons/edit.gen";
 import { InfoIcon } from "~/ui/icons/info.gen";
 import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
@@ -38,7 +30,6 @@ import { Button } from "~/ui/primitives/button";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { FormulaEditor } from "./formula-editor";
 import {
   FormulaStartersPanel,
   filterAuthorizedPlotStarters,
@@ -47,13 +38,10 @@ import { formatPlotDelta, formatPlotValue, plotUnitLabel } from "./plot-format";
 
 interface FormulaWorkspaceProps {
   readonly metrics: readonly PlotMetricDescriptor[];
-  readonly series: PlotSeriesRequest[];
   readonly formulas: PlotFormulaRequest[];
   readonly starterId?: string;
   readonly data?: PlotQueryOutput;
-  readonly granularity: PlotGranularity;
   readonly onStarter: (starter: PlotFormulaStarter) => void;
-  readonly onChange: (formulas: PlotFormulaRequest[]) => void;
   readonly onInspect: (
     series: PlotSeriesOut,
     bucketIndex: number | null,
@@ -88,139 +76,6 @@ function formulaReasonLabel(
 ): string {
   if (!code) return "Unavailable";
   return REASON_LABELS[code];
-}
-
-function sanitizeIdFragment(raw: string): string {
-  const cleaned = raw
-    .trim()
-    .toLowerCase()
-    .replaceAll(/[^a-z0-9._-]+/g, "-")
-    .replaceAll(/^-+|-+$/g, "");
-  return cleaned.length > 0 ? cleaned.slice(0, 56) : "formula";
-}
-
-export function createUniqueFormulaId(
-  baseId: string,
-  usedIds: ReadonlySet<string>,
-): string {
-  const base = sanitizeIdFragment(baseId);
-  if (!usedIds.has(base)) return base;
-  for (let i = 2; i < 1000; i += 1) {
-    const suffix = `-${i}`;
-    const candidate = `${base.slice(0, 64 - suffix.length)}${suffix}`;
-    if (!usedIds.has(candidate)) return candidate;
-  }
-  return `${base.slice(0, 52)}-${Date.now().toString(36)}`;
-}
-
-function cloneFormulaRequest(
-  formula: PlotFormulaRequest,
-  usedIds: ReadonlySet<string>,
-): PlotFormulaRequest {
-  const baseLabel = formula.label.endsWith(" (copy)")
-    ? formula.label
-    : `${formula.label} (copy)`;
-  const nextLabel = baseLabel.slice(0, 100);
-  return {
-    ...formula,
-    id: createUniqueFormulaId(`${formula.id}-copy`, usedIds),
-    label: nextLabel,
-    shortLabel: nextLabel.slice(0, 32),
-    expression: {
-      nodes: formula.expression.nodes.map((node) =>
-        node.op === "ref" && node.groupPath
-          ? { ...node, groupPath: node.groupPath.map((g) => ({ ...g })) }
-          : { ...node },
-      ),
-      root: formula.expression.root,
-    },
-  };
-}
-
-/**
- * Build formula editor descriptors and denied-request map from the active
- * series requests, authorized metric catalog, and latest query response.
- */
-export function buildFormulaSeriesDescriptors(
-  series: readonly PlotSeriesRequest[],
-  metrics: readonly PlotMetricDescriptor[],
-  data?: PlotQueryOutput,
-): {
-  readonly descriptors: PlotFormulaSeriesDescriptor[];
-  readonly deniedRequestIds: ReadonlyMap<string, string>;
-} {
-  const metricById = new Map(metrics.map((m) => [m.id, m]));
-  const deniedRequestIds = new Map<string, string>();
-  const descriptors: PlotFormulaSeriesDescriptor[] = [];
-
-  const dataSeriesByRequestId = new Map<string, PlotSeriesOut[]>();
-  for (const s of data?.series ?? []) {
-    const list = dataSeriesByRequestId.get(s.requestId);
-    if (list) {
-      list.push(s);
-    } else {
-      dataSeriesByRequestId.set(s.requestId, [s]);
-    }
-  }
-
-  series.forEach((req, index) => {
-    const requestId = req.seriesKey ?? `s${index}`;
-    const metricDesc = metricById.get(req.metric);
-    if (!metricDesc) {
-      deniedRequestIds.set(
-        requestId,
-        `Metric "${req.metric}" is not authorized in the current catalog.`,
-      );
-      descriptors.push({
-        requestId,
-        metric: req.metric,
-        label: req.seriesKey ?? req.metric,
-        unit: "count",
-        missingPolicy: "gap",
-        aggregation: "sum",
-        additive: false,
-        authorized: false,
-      });
-      return;
-    }
-
-    const slices = dataSeriesByRequestId.get(requestId);
-    if (slices && slices.length > 0) {
-      for (const slice of slices) {
-        descriptors.push({
-          requestId: slice.requestId,
-          metric: slice.metric,
-          label: slice.label,
-          unit: slice.unit,
-          missingPolicy: slice.missingPolicy,
-          aggregation: slice.aggregation,
-          additive: slice.additive,
-          breakdownKey: slice.breakdownKey,
-          path: slice.path?.map((p) => ({
-            dimension: p.dimension,
-            key: p.key,
-          })),
-          supportedGranularities: metricDesc.supportedGranularities,
-          authorized: true,
-        });
-      }
-      return;
-    }
-
-    descriptors.push({
-      requestId,
-      metric: metricDesc.id,
-      label: metricDesc.label,
-      unit: metricDesc.unit,
-      missingPolicy: metricDesc.missingPolicy,
-      aggregation: metricDesc.defaultAggregation,
-      additive: metricDesc.additive,
-      supportedGranularities: metricDesc.supportedGranularities,
-      authorized: true,
-    });
-  });
-
-  return { descriptors, deniedRequestIds };
 }
 
 /**
@@ -272,13 +127,6 @@ export function resolveFormulaDependencySeries(
   if (rollup) return rollup;
 
   return byReq.length === 1 ? byReq[0]! : null;
-}
-
-interface EditorDraft {
-  readonly key: string;
-  readonly mode: "create" | "edit" | "copy";
-  readonly editingId?: string;
-  readonly initialFormula: PlotFormulaRequest | null;
 }
 
 interface ResolvedDependency {
@@ -528,11 +376,7 @@ interface FormulaResultItemProps {
   readonly result?: PlotFormulaSeriesOut;
   readonly buckets: readonly PlotBucket[];
   readonly regularSeries: readonly PlotSeriesOut[];
-  readonly canCopy: boolean;
   readonly defaultTableOpen: boolean;
-  readonly onEdit?: (formula: PlotFormulaRequest) => void;
-  readonly onCopy?: (formula: PlotFormulaRequest) => void;
-  readonly onRemove?: (formulaId: string) => void;
   readonly onInspect: (
     series: PlotSeriesOut,
     bucketIndex: number | null,
@@ -542,27 +386,17 @@ interface FormulaResultItemProps {
 function FormulaResultHeader({
   label,
   displayFormula,
-  request,
   result,
   hasBuckets,
   tableOpen,
-  canCopy,
   onToggleTable,
-  onEdit,
-  onCopy,
-  onRemove,
 }: {
   readonly label: string;
   readonly displayFormula: string;
-  readonly request?: PlotFormulaRequest;
   readonly result?: PlotFormulaSeriesOut;
   readonly hasBuckets: boolean;
   readonly tableOpen: boolean;
-  readonly canCopy: boolean;
   readonly onToggleTable: () => void;
-  readonly onEdit?: (formula: PlotFormulaRequest) => void;
-  readonly onCopy?: (formula: PlotFormulaRequest) => void;
-  readonly onRemove?: (formulaId: string) => void;
 }) {
   const status = result?.formula.status;
   const compareDelta =
@@ -659,48 +493,6 @@ function FormulaResultHeader({
               {tableOpen ? "Hide table" : "Table"}
             </Button>
           )}
-          {request && onEdit && (
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              onClick={() => onEdit(request)}
-              aria-label={`Edit ${label}`}
-            >
-              <EditIcon className="size-3" />
-              Edit
-            </Button>
-          )}
-          {request && onCopy && (
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              disabled={!canCopy}
-              onClick={() => onCopy(request)}
-              aria-label={`Copy ${label}`}
-              title={
-                canCopy
-                  ? "Duplicate this formula"
-                  : `Maximum of ${PLOT_FORMULA_MAX_FORMULAS} formulas reached`
-              }
-            >
-              <CopyIcon className="size-3" />
-              Copy
-            </Button>
-          )}
-          {request && onRemove && (
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              onClick={() => onRemove(request.id)}
-              aria-label={`Remove ${label}`}
-            >
-              <CloseIcon className="size-3" />
-              Remove
-            </Button>
-          )}
         </Row>
       </Row>
     </Row>
@@ -712,11 +504,7 @@ function FormulaResultItem({
   result,
   buckets,
   regularSeries,
-  canCopy,
   defaultTableOpen,
-  onEdit,
-  onCopy,
-  onRemove,
   onInspect,
 }: FormulaResultItemProps) {
   const [tableOpen, setTableOpen] = useState(defaultTableOpen);
@@ -766,15 +554,10 @@ function FormulaResultItem({
         <FormulaResultHeader
           label={label}
           displayFormula={displayFormula}
-          request={request}
           result={result}
           hasBuckets={buckets.length > 0}
           tableOpen={tableOpen}
-          canCopy={canCopy}
           onToggleTable={() => setTableOpen((open) => !open)}
-          onEdit={onEdit}
-          onCopy={onCopy}
-          onRemove={onRemove}
         />
 
         {result && <FormulaResultReasons result={result} />}
@@ -834,28 +617,20 @@ function FormulaResultItem({
 }
 
 /**
- * Full-width formula workspace rendered directly below the Explore chart
- * toolbar. Composes the authorized starter library, searchable token formula
- * editor, and compact formula result charts/tables with dependency record
- * drills.
+ * Full-width workspace rendered directly below the Explore chart toolbar.
+ * Composes the authorized built-in starter library and read-only derived
+ * formula result charts/tables with dependency record drills.
  */
 export function FormulaWorkspace({
   metrics,
-  series,
   formulas,
   starterId,
   data,
-  granularity,
   onStarter,
-  onChange,
   onInspect,
   className,
 }: FormulaWorkspaceProps) {
-  const [panelMode, setPanelMode] = useState<"idle" | "starters" | "editor">(
-    "idle",
-  );
-  const [editorDraft, setEditorDraft] = useState<EditorDraft | null>(null);
-  const draftSeqRef = useRef(0);
+  const [startersOpen, setStartersOpen] = useState(false);
 
   const authorizedStarters = useMemo(
     () => filterAuthorizedPlotStarters({ metrics, domain: "all" }),
@@ -868,22 +643,6 @@ export function FormulaWorkspace({
     if (!starter) return null;
     return authorizedStarters.some((s) => s.id === starter.id) ? starter : null;
   }, [starterId, authorizedStarters]);
-
-  const { descriptors, deniedRequestIds } = useMemo(
-    () => buildFormulaSeriesDescriptors(series, metrics, data),
-    [series, metrics, data],
-  );
-
-  const usedIds = useMemo(() => {
-    const ids = new Set<string>();
-    series.forEach((req, index) => {
-      ids.add(req.seriesKey ?? `s${index}`);
-    });
-    for (const f of formulas) {
-      ids.add(f.id);
-    }
-    return ids;
-  }, [series, formulas]);
 
   const formulaResultById = useMemo(() => {
     const map = new Map<string, PlotFormulaSeriesOut>();
@@ -923,109 +682,16 @@ export function FormulaWorkspace({
     return items;
   }, [formulas, formulaResultById, data?.formulas]);
 
-  const canAddFormula =
-    formulas.length < PLOT_FORMULA_MAX_FORMULAS && series.length > 0;
-
-  const openNewFormula = () => {
-    draftSeqRef.current += 1;
-    setEditorDraft({
-      key: `new-${draftSeqRef.current}`,
-      mode: "create",
-      initialFormula: null,
-    });
-    setPanelMode("editor");
-  };
-
-  const openEditFormula = (formula: PlotFormulaRequest) => {
-    draftSeqRef.current += 1;
-    setEditorDraft({
-      key: `edit-${formula.id}-${draftSeqRef.current}`,
-      mode: "edit",
-      editingId: formula.id,
-      initialFormula: formula,
-    });
-    setPanelMode("editor");
-  };
-
-  const handleCopyFormula = (formula: PlotFormulaRequest) => {
-    if (formulas.length >= PLOT_FORMULA_MAX_FORMULAS) return;
-    const cloned = cloneFormulaRequest(formula, usedIds);
-    onChange([...formulas, cloned]);
-  };
-
-  const handleRemoveFormula = (formulaId: string) => {
-    onChange(formulas.filter((f) => f.id !== formulaId));
-    if (panelMode === "editor" && editorDraft?.editingId === formulaId) {
-      setPanelMode("idle");
-      setEditorDraft(null);
-    }
-  };
-
   const handleSelectStarter = (starter: PlotFormulaStarter) => {
     onStarter(starter);
-    setPanelMode("idle");
-    setEditorDraft(null);
+    setStartersOpen(false);
   };
 
-  const handleEditStarterCopy = (starter: PlotFormulaStarter) => {
-    onStarter(starter);
-    draftSeqRef.current += 1;
-    const baseFormula = starter.formulas[0] ?? null;
-    const starterUsedIds = new Set<string>(usedIds);
-    starter.series.forEach((s, i) => {
-      starterUsedIds.add(s.seriesKey ?? `s${i}`);
-    });
-    for (const f of starter.formulas) {
-      starterUsedIds.add(f.id);
-    }
-    const copyDraft = baseFormula
-      ? cloneFormulaRequest(baseFormula, starterUsedIds)
-      : null;
-    setEditorDraft({
-      key: `starter-copy-${starter.id}-${draftSeqRef.current}`,
-      mode: "copy",
-      initialFormula: copyDraft,
-    });
-    setPanelMode("editor");
-  };
-
-  const handleApplyFormula = (applied: PlotFormulaRequest) => {
-    if (editorDraft?.mode === "edit" && editorDraft.editingId) {
-      const otherIds = new Set<string>(usedIds);
-      otherIds.delete(editorDraft.editingId);
-      const safeId = otherIds.has(applied.id)
-        ? createUniqueFormulaId(applied.id, otherIds)
-        : applied.id;
-      const next = formulas.map((f) =>
-        f.id === editorDraft.editingId ? { ...applied, id: safeId } : f,
-      );
-      onChange(next);
-    } else {
-      if (formulas.length >= PLOT_FORMULA_MAX_FORMULAS) return;
-      const safeId = usedIds.has(applied.id)
-        ? createUniqueFormulaId(applied.id, usedIds)
-        : applied.id;
-      onChange([...formulas, { ...applied, id: safeId }]);
-    }
-    setPanelMode("idle");
-    setEditorDraft(null);
-  };
-
-  const handleEditorDrill = (dependency: PlotFormulaDependency) => {
-    const target = resolveFormulaDependencySeries(
-      dependency,
-      data?.series ?? [],
-    );
-    if (target) {
-      onInspect(target, null);
-    }
-  };
-
-  const hasBody = panelMode !== "idle" || mergedResults.length > 0;
+  const hasBody = startersOpen || mergedResults.length > 0;
 
   return (
     <section
-      aria-label="Formula workspace"
+      aria-label="Built-in starters"
       className={cn(
         "w-full rounded-sheet border border-border bg-sheet text-foreground",
         className,
@@ -1036,7 +702,7 @@ export function FormulaWorkspace({
         <Row justify="between" gap="sm" wrap align="center">
           <Row gap="xs" wrap align="center">
             <span className="text-xs font-medium text-foreground">
-              Formulas &amp; starters
+              Built-in starters
             </span>
             {activeStarter && (
               <Badge variant="plum" size="xs">
@@ -1057,86 +723,35 @@ export function FormulaWorkspace({
           <Row gap="xs" wrap align="center">
             <Button
               type="button"
-              variant={panelMode === "starters" ? "secondary" : "outline"}
+              variant={startersOpen ? "secondary" : "outline"}
               size="xs"
-              aria-expanded={panelMode === "starters"}
-              onClick={() =>
-                setPanelMode((mode) =>
-                  mode === "starters" ? "idle" : "starters",
-                )
-              }
+              aria-expanded={startersOpen}
+              onClick={() => setStartersOpen((open) => !open)}
             >
               Starters ({formatCount(authorizedStarters.length)})
-              {panelMode === "starters" ? (
+              {startersOpen ? (
                 <ChevronUpIcon className="size-3" />
               ) : (
                 <ChevronDownIcon className="size-3" />
               )}
-            </Button>
-            <Button
-              type="button"
-              variant={panelMode === "editor" ? "secondary" : "outline"}
-              size="xs"
-              disabled={!canAddFormula && panelMode !== "editor"}
-              onClick={() => {
-                if (panelMode === "editor") {
-                  setPanelMode("idle");
-                  setEditorDraft(null);
-                } else {
-                  openNewFormula();
-                }
-              }}
-              title={
-                series.length === 0
-                  ? "Add at least one measure to build a formula"
-                  : formulas.length >= PLOT_FORMULA_MAX_FORMULAS
-                    ? `Maximum of ${PLOT_FORMULA_MAX_FORMULAS} formulas reached`
-                    : "Build a custom formula from active measures"
-              }
-            >
-              <AddIcon className="size-3" />
-              {panelMode === "editor" ? "Close editor" : "New formula"}
             </Button>
           </Row>
         </Row>
       </div>
 
       {/* Authorized starter library */}
-      {panelMode === "starters" && (
+      {startersOpen && (
         <div className="border-b border-border p-3 last:border-b-0">
           <FormulaStartersPanel
             activeStarterId={starterId}
             metrics={metrics}
             onSelectStarter={handleSelectStarter}
-            onEditCopy={handleEditStarterCopy}
             className="border-0 bg-transparent p-0"
           />
         </div>
       )}
 
-      {/* Searchable token formula editor */}
-      {panelMode === "editor" && editorDraft && (
-        <div className="border-b border-border p-3 last:border-b-0">
-          <FormulaEditor
-            key={editorDraft.key}
-            series={descriptors}
-            alignedSeries={data?.series}
-            bucketCount={data?.buckets.length}
-            granularity={granularity}
-            deniedRequestIds={deniedRequestIds}
-            initialFormula={editorDraft.initialFormula}
-            onApply={handleApplyFormula}
-            onCancel={() => {
-              setPanelMode("idle");
-              setEditorDraft(null);
-            }}
-            onDrillDependency={handleEditorDrill}
-            className="border-0 bg-transparent p-0"
-          />
-        </div>
-      )}
-
-      {/* Active formula results (distinct from regular data.series) */}
+      {/* Active built-in formula results (distinct from regular data.series) */}
       {mergedResults.length > 0 && (
         <div className="divide-y divide-border">
           {mergedResults.map((item) => (
@@ -1146,11 +761,7 @@ export function FormulaWorkspace({
               result={item.result}
               buckets={data?.buckets ?? []}
               regularSeries={data?.series ?? []}
-              canCopy={formulas.length < PLOT_FORMULA_MAX_FORMULAS}
               defaultTableOpen={mergedResults.length === 1}
-              onEdit={item.request ? openEditFormula : undefined}
-              onCopy={item.request ? handleCopyFormula : undefined}
-              onRemove={item.request ? handleRemoveFormula : undefined}
               onInspect={onInspect}
             />
           ))}

@@ -1,6 +1,6 @@
 import { recipeAvailabilityOut } from "@cubby/schemas/availability";
 import { amount, positiveAmount } from "@cubby/schemas/codec";
-import { cookbookOut as cookbookSummary } from "@cubby/schemas/entities/cookbook";
+import { cookbookFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/cookbook";
 import { equivalenceReportSchema } from "@cubby/schemas/equivalences";
 import {
   ingredientShortcode,
@@ -86,6 +86,8 @@ import {
   query,
   subscription,
 } from "~/contracts/define";
+
+const cookbookSummary = cookbookFieldEnvelopeSchemas.output;
 
 const recipeNutritionInput = z.object({
   recipeId: recipeShortcode,

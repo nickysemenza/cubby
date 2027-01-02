@@ -1,8 +1,7 @@
-import { type inventoryListItemOut } from "@cubby/schemas/entities/inventory";
+import type { EntityFieldEnvelopeRead } from "@cubby/schemas/entity-field-envelopes";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { ProductColorFact } from "@cubby/schemas/product-color";
 import type { ReactNode } from "react";
-import type { z } from "zod";
 
 import { ColorLabel } from "~/domains/color/ui/color-swatch";
 import { SizeLabel } from "~/domains/product/ui/size-label";
@@ -17,7 +16,7 @@ import type {
 import { CategoryLabel } from "~/entity/presentation/category-label";
 import { formatCurrency, formatUnits } from "~/lib/number-format";
 
-type InventoryListItem = z.infer<typeof inventoryListItemOut>;
+type InventoryListItem = EntityFieldEnvelopeRead<"inventory", "list">;
 
 const DEFAULT_APPAREL_CARD_FIELDS = [
   "valuation",

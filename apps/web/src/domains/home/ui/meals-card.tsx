@@ -32,7 +32,7 @@ interface TodayMealsOperations {
 
 const MEAL_ROWS = 5;
 
-/** The recurring meal verbs: "What can I make?" and the shopping list. */
+/** The recurring meal verbs shown on Today. */
 const mealActions = actionsForSurface("home-quick");
 
 function MealsSection({

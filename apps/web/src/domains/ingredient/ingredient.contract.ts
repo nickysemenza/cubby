@@ -1,10 +1,11 @@
 import { ingredientFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/ingredient";
-import { ingredientOut } from "@cubby/schemas/entities/ingredient";
 import * as schemas from "@cubby/schemas/ingredient";
 import { mutationSideEffectsSchema } from "@cubby/schemas/mutation-side-effects";
 import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
+
+const ingredientOut = ingredientFieldEnvelopeSchemas.output;
 
 const mergeOutput = z.object({
   ingredient: ingredientOut,

@@ -41,8 +41,13 @@ import { reviewMailSource } from "~/domains/purchase-import/server/repo/mail-sou
 import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
 import type { Database } from "~/server/db/database";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
+import { repositoryAfterCommit } from "~/server/db/repository-access.boundary";
 import { createAppError } from "~/server/errors/app-error";
 import type { AuthenticatedRequestContext } from "~/server/http/request-context";
+import {
+  BACKGROUND_JOB_MESSAGE_VERSION,
+  enqueueBackgroundJob,
+} from "~/server/worker/background-jobs";
 import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
 import { promoteMailDiscovery } from "~/server/workflows/runs/control";
 
@@ -223,6 +228,17 @@ export async function changeMailImport(
         requestedAt: new Date().toISOString(),
       },
     ]);
+    await repositoryAfterCommit(
+      tx,
+      async () => {
+        await enqueueBackgroundJob({
+          version: BACKGROUND_JOB_MESSAGE_VERSION,
+          kind: "scheduled_job",
+          jobKey: "mailbox-discovery",
+        });
+      },
+      "maintenance.mailbox-discovery",
+    );
   });
   return mailImportStatusFor(context, change.member);
 }

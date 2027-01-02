@@ -55,13 +55,14 @@ export type CronGateSlotOptions = {
  * What a delivery asks of a sweep chain:
  * - `continue`: run the chain's next step; `from` is the token that sent it.
  * - `mail`: admit fresh mail now.
+ * - `targeted`: changed records at `atMs` need targeted checks (never starts a second full walk).
  * - `repair`: evidence recorded at `atMs` needs a full walk that begins later.
  *   Without `atMs` its age is unknown, so no earlier walk covers it.
  * - `sweep`: a full walk; one already running answers it.
  * - `adopt`: a continuation an older Worker sent without a token, for a walk
  *   that began at `atMs`. A newer walk replaces it; without `atMs` it restarts.
  */
-type SweepAsk = "continue" | "mail" | "repair" | "sweep" | "adopt";
+type SweepAsk = "continue" | "mail" | "targeted" | "repair" | "sweep" | "adopt";
 
 export type SweepClaimInput = {
   ask: SweepAsk;
@@ -80,8 +81,12 @@ export type SweepClaimResult =
   | {
       status: "owned";
       expiresAtMs: number;
-      /** Whether the chain is a full walk, or fresh mail alone. */
+      /** Whether the chain is a full walk, or a scoped pass (targeted / fresh mail). */
       full: boolean;
+      /** Whether this step runs targeted checks for changed records instead of a full walk. */
+      targeted?: boolean;
+      /** True only for a scheduled daily morning full sweep (never routine repair or manual). */
+      scheduled?: boolean;
       /** Begin the walk again; the message's own cursor is spent. */
       restart: boolean;
       /** Fresh mail arrived since the last step claimed. */

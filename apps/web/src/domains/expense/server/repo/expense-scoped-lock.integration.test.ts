@@ -1,4 +1,4 @@
-import type { ExpenseUpdateInput } from "@cubby/schemas/entities/expense";
+import type { ExpenseUpdateInput } from "@cubby/schemas/entity-contracts/expense";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { eq, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";

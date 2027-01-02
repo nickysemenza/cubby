@@ -18,7 +18,6 @@ import { PointsIcon } from "~/ui/icons/points.gen";
 import { RankingsIcon } from "~/ui/icons/rankings.gen";
 import { RecordsIcon } from "~/ui/icons/records.gen";
 import { RulesIcon } from "~/ui/icons/rules.gen";
-import { ShoppingListIcon } from "~/ui/icons/shopping-list.gen";
 import { SourcesIcon } from "~/ui/icons/sources.gen";
 import { SpendingCategoryIcon } from "~/ui/icons/spending-category.gen";
 import { SystemIcon } from "~/ui/icons/system.gen";
@@ -46,7 +45,6 @@ export const navIcons: Record<NavIconName, Icon> = {
   rankings: RankingsIcon,
   records: RecordsIcon,
   rules: RulesIcon,
-  shoppingList: ShoppingListIcon,
   sources: SourcesIcon,
   spendingCategory: SpendingCategoryIcon,
   system: SystemIcon,

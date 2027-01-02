@@ -12,11 +12,6 @@ export const purchaseFilters = defineEntityFilters({
       columnId: "spendingCategoryOrigin",
       deriveSchema: true,
       placeholder: "Filter by fallback provenance...",
-      options: [
-        { value: "legacy", label: "Legacy" },
-        { value: "manual", label: "Manual" },
-        { value: "source", label: "Source" },
-      ],
     },
     {
       columnId: "lifecycleDisposition",
@@ -62,6 +57,7 @@ export const purchaseFilters = defineEntityFilters({
     {
       columnId: "financialReconciliation",
       kind: "multiselect",
+      deriveSchema: true,
       placeholder: "Filter financial reconciliation...",
     },
     {
@@ -126,6 +122,7 @@ export const purchaseFilters = defineEntityFilters({
       field: "expenseStatus",
       urlKey: "lines",
       kind: "multiselect",
+      deriveSchema: true,
       derived: "expenseStatus",
       placeholder: "Filter by expense status...",
       options: [
@@ -164,20 +161,15 @@ export const purchaseFilters = defineEntityFilters({
     },
     {
       columnId: "reconciliation",
-      kind: "multiselect",
+      deriveSchema: true,
       placeholder: "Filter reconciliation...",
-      options: [
-        { value: "match", label: "Reconciles" },
-        { value: "refund_adjusted", label: "Refund-adjusted" },
-        { value: "mismatch", label: "Needs review" },
-        { value: "unknown", label: "No stated total" },
-      ],
     },
     {
       columnId: "documentCount",
       field: "documentPresenceFilter",
       urlKey: "documents",
       kind: "presence",
+      deriveSchema: true,
       derived: "hasDocuments",
       placeholder: "Filter by documents...",
       options: presenceOptions("Has documents"),

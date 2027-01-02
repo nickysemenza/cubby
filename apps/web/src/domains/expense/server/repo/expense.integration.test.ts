@@ -1,4 +1,4 @@
-import { expenseUpdateData } from "@cubby/schemas/entities/expense";
+import { expenseUpdateData } from "@cubby/schemas/entity-contracts/expense";
 import type {
   ExpenseId,
   PurchaseId,

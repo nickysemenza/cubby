@@ -1,7 +1,5 @@
-import {
-  productCreateInput,
-  productOut as productTopLevelOut,
-} from "@cubby/schemas/entities/product";
+import { productFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/product";
+import { productCreateInput } from "@cubby/schemas/entity-contracts/product";
 import { publicImpactItemSchema } from "@cubby/schemas/entity-integrity";
 import { testShortcode } from "@cubby/schemas/testing";
 import { act, renderHook } from "@testing-library/react";
@@ -20,6 +18,8 @@ import {
   useEntityCommands,
 } from "./use-entity-commands";
 import { useEntityEditSession } from "./use-entity-edit-session";
+
+const productTopLevelOut = productFieldEnvelopeSchemas.output;
 
 function refusalPort(error: OperationError) {
   const mutation = entityMutation.mutate.withTransport(async () => {

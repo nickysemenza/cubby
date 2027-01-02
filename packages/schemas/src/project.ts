@@ -1,16 +1,12 @@
+import { taskFilterFields as taskBaseFilterFields } from "./generated/entity-contracts.task.gen";
+import { taskFieldEnvelopeSchemas } from "./generated/entity-field-envelopes.task.gen";
 import {
-  taskOut,
-  taskFilterFields as taskBaseFilterFields,
-} from "@cubby/schemas/entities/task";
-import {
-  projectOut,
   projectFilterFields as projectBaseFilterFields,
   projectCreateInput,
-} from "@cubby/schemas/entities/project";
-import {
-  expenseOut,
-  expenseFilterFields as expenseBaseFilterFields,
-} from "@cubby/schemas/entities/expense";
+} from "./generated/entity-contracts.project.gen";
+import { projectFieldEnvelopeSchemas } from "./generated/entity-field-envelopes.project.gen";
+import { expenseFilterFields as expenseBaseFilterFields } from "./generated/entity-contracts.expense.gen";
+import { expenseFieldEnvelopeSchemas } from "./generated/entity-field-envelopes.expense.gen";
 
 import {
   purchaseFieldEnvelopeFields,
@@ -32,6 +28,10 @@ import { countLabel } from "@cubby/schemas/values/pluralize";
 import { valueListFilterFields } from "./filter-sentinel-fields";
 import { z } from "zod";
 import { dateTime } from "./codec";
+
+const taskOut = taskFieldEnvelopeSchemas.output;
+const projectOut = projectFieldEnvelopeSchemas.output;
+const expenseOut = expenseFieldEnvelopeSchemas.output;
 export {
   type ProjectDateWindow,
   type ProjectRollup,

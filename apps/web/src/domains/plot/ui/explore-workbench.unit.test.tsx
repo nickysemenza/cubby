@@ -432,48 +432,85 @@ describe("ExploreWorkbench Market desk", () => {
     },
   );
 
-  it("protects referenced measures before removing a watchlist row", async () => {
-    const { wrapper: Wrapper } = setupHarness();
-    const initialSearch = {
-      v: 2,
-      desk: "pair" as const,
-      panels: JSON.stringify([
-        {
-          id: "p1",
-          layout: "lanes",
-          series: [
-            { metric: "shipment.count", seriesKey: "s0" },
-            { metric: "expense.spending_net", seriesKey: "s1" },
-          ],
-          formulas: [
-            {
-              id: "linked",
-              label: "Package total",
-              expression: { nodes: [{ op: "ref", requestId: "s0" }] },
-            },
-          ],
-        },
-        {
-          id: "p2",
-          layout: "lanes",
-          series: [{ metric: "expense.spending_net" }],
-        },
+  it("shows an inline notice for legacy custom formula links, opens Explore cleanly, and renders zero formula editor controls", async () => {
+    const queries: PlotQueryInput[] = [];
+    const { wrapper: Wrapper } = setupHarness(queries);
+    const initialSearch: ExploreSearch = {
+      series: JSON.stringify([
+        { metric: "shipment.count", seriesKey: "s0" },
+        { metric: "expense.spending_net", seriesKey: "s1" },
       ]),
+      formula: JSON.stringify({
+        v: 1,
+        formulas: [
+          {
+            id: "linked",
+            label: "Package total",
+            expression: { nodes: [{ op: "ref", requestId: "s0" }] },
+          },
+        ],
+      }),
+      fv: "1",
     };
     render(
       <Wrapper>
         <Harness initialSearch={initialSearch} />
       </Wrapper>,
     );
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Remove Shipments" }),
-    );
     expect(
-      await screen.findByText(/Edit or remove .*Package total/),
+      await screen.findByText(/Custom formulas are no longer supported/i),
+    ).toBeTruthy();
+    await waitFor(() => expect(queries.length).toBeGreaterThan(0));
+    expect(queries[0]?.formulas).toBeUndefined();
+    expect(queries[0]?.series.map((s) => s.metric)).toEqual([
+      "shipment.count",
+      "expense.spending_net",
+    ]);
+
+    // Wait for lazy FormulaWorkspace to mount and confirm zero editor controls appear.
+    expect(
+      await screen.findByRole("button", { name: /Starters \(/ }),
     ).toBeTruthy();
     expect(
-      JSON.parse(screen.getByTestId("serialized-search").textContent ?? "{}"),
-    ).toEqual(initialSearch);
+      screen.queryByRole("button", {
+        name: /New formula|Edit formula|Edit a copy/i,
+      }),
+    ).toBeNull();
+  });
+
+  it("loads a built-in formula starter with its formula query and detaches cleanly if a measure is removed", async () => {
+    const queries: PlotQueryInput[] = [];
+    const { wrapper: Wrapper } = setupHarness(queries);
+    render(
+      <Wrapper>
+        <Harness initialSearch={{ starter: "money-refund-rate" }} />
+      </Wrapper>,
+    );
+    await waitFor(() => expect(queries.length).toBeGreaterThan(0));
+    expect(queries[0]?.formulas?.map((f) => f.id)).toEqual(["refund-rate"]);
+
+    // Wait for lazy FormulaWorkspace to mount and confirm zero editor controls appear.
+    expect(
+      await screen.findByRole("button", { name: /Starters \(/ }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", {
+        name: /New formula|Edit formula|Edit a copy|Edit Refund rate|Copy Refund rate|Remove Refund rate/i,
+      }),
+    ).toBeNull();
+
+    // Removing a measure detaches from the built-in starter and clears its formula cleanly.
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Remove Credits" }),
+    );
+    await waitFor(() => {
+      const serialized = JSON.parse(
+        screen.getByTestId("serialized-search").textContent ?? "{}",
+      ) as ExploreSearch;
+      expect(serialized.starter).toBeUndefined();
+      expect(serialized.formula).toBeUndefined();
+      expect(serialized.fv).toBeUndefined();
+    });
   });
 
   it("supports swapping panels in pair layout and undoing the swap", async () => {

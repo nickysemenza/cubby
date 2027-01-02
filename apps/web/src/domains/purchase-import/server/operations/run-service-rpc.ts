@@ -8,6 +8,8 @@ export const REMOTE_RUN_SERVICES = [
   "loadScope",
   "readRepair",
   "writeRepair",
+  "productResearchReserve",
+  "productResearchVerify",
   "receiptWork",
   "mcpFetch",
   "claimNextWork",
@@ -21,7 +23,7 @@ export const REMOTE_RUN_SERVICES = [
 export type RemoteRunService = (typeof REMOTE_RUN_SERVICES)[number];
 
 /** The Run and live turn a call acts under. The callee checks both in Postgres. */
-type RunServiceTurn = {
+export type RunServiceTurn = {
   runId: string;
   token: string;
   generation: string;

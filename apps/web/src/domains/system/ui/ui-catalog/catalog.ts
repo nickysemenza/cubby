@@ -768,11 +768,6 @@ const SPECIMEN_SPECS = {
       { sourceFiles: ["domains/meal/ui/diary-week-strip.tsx"] },
     ],
     [
-      "shopping-card",
-      "ShoppingCard",
-      { sourceFiles: ["domains/meal/ui/shopping-card.tsx"] },
-    ],
-    [
       "recipe-tags-scale",
       "RecipeTagList and RecipeScaleControl",
       {
@@ -946,12 +941,9 @@ const SPECIMEN_SPECS = {
     ],
     [
       "freshness-recovery",
-      "Snapshot freshness and goal progress",
+      "Snapshot freshness",
       {
-        sourceFiles: [
-          "domains/system/ui/freshness-strip.tsx",
-          "domains/system/ui/background/goal-progress.tsx",
-        ],
+        sourceFiles: ["domains/system/ui/freshness-strip.tsx"],
       },
     ],
     [

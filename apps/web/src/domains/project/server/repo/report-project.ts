@@ -1,4 +1,4 @@
-import { projectOut } from "@cubby/schemas/entities/project";
+import { projectFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/project";
 import type { ReportBlock } from "@cubby/schemas/entity-report";
 import { COST_TYPE_LABELS } from "@cubby/schemas/expense-fields";
 import { projectContributionInput } from "@cubby/schemas/household-contribution";
@@ -34,6 +34,8 @@ import { buildDetailScheduleRows } from "~/lib/project-schedule";
 import type { Database } from "~/server/db";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
 import { listAll } from "~/server/generic/list/repo/list-all";
+
+const projectOut = projectFieldEnvelopeSchemas.output;
 
 export interface ProjectReportContext {
   code: ProjectShortcode;

@@ -55,12 +55,18 @@ function destinationItem(
   { route, label, search, entity, icon, root, aliases }: CatalogueDestination,
   domain: WayfindingDomain | null,
 ): NavItem {
+  const to = route === "/system" ? "/system/background" : route;
+  const resolvedSearch =
+    search ??
+    (route === "/system/background" || route === "/system"
+      ? { view: "providers" }
+      : undefined);
   return {
-    to: route,
+    to,
     label,
     domain,
     icon: entity ? entityIdentity[entity].icon : navIcons[icon],
-    ...(search ? { search } : {}),
+    ...(resolvedSearch ? { search: resolvedSearch } : {}),
     ...(entity ? { entity } : {}),
     ...(root ? { root } : {}),
     ...(aliases ? { aliases } : {}),

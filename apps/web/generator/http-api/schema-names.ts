@@ -59,55 +59,55 @@ const packageModules = (packageJsonUrl: URL): SchemaModule[] => {
   const { exports } = packageExports.parse(
     JSON.parse(readFileSync(packageJsonUrl, "utf8")),
   );
+  const cwd = fileURLToPath(new URL(".", packageJsonUrl));
+  // Register generated entity field-envelope schemas at the exact sort slot
+  // `./entities/<key>` previously occupied so Swift model naming stays stable.
+  const entityEnvelopeModules: [string, string][] = globSync(
+    "./src/generated/entity-field-envelopes.*.gen.ts",
+    { cwd },
+  )
+    .map((file): [string, string] => [
+      file.slice(
+        "src/generated/entity-field-envelopes.".length,
+        -".gen.ts".length,
+      ),
+      file,
+    ])
+    .filter(([key]) => ENTITY_KEYS.some((entityKey) => entityKey === key))
+    .map(([key, file]): [string, string] => [`./entities/${key}`, file]);
   return (
-    Object.entries(exports)
-      // Compiler inputs are authoring metadata, not HTTP schema-name owners.
-      .filter(
-        ([subpath]) =>
-          !subpath.startsWith("./values/") &&
-          !subpath.startsWith("./golden-vectors/") &&
-          !subpath.startsWith("./compiler/") &&
-          !subpath.startsWith("./entity-contracts/") &&
-          !EXCLUDED_SUBPATHS.has(subpath),
-      )
-      .flatMap(([subpath, target]): [string, string][] => {
-        const path = z.string().parse(target);
-        if (!subpath.includes("*")) return [[subpath, path]];
-        const [prefix, suffix] = path.replace(/^\.\//, "").split("*");
-        if (prefix === undefined || suffix === undefined)
-          throw new Error(
-            `Pattern export @cubby/schemas/${subpath} requires a pattern target.`,
-          );
-        return (
-          globSync(path, {
-            cwd: fileURLToPath(new URL(".", packageJsonUrl)),
-          })
-            // Retired wrapper files survive until the final prune. They must not
-            // become schema owners while generating from a smaller source catalog.
-            .filter(
-              (file) =>
-                subpath !== "./entities/*" ||
-                ENTITY_KEYS.some(
-                  (key) =>
-                    key ===
-                    file.slice(
-                      prefix.length,
-                      suffix.length ? -suffix.length : undefined,
-                    ),
-                ),
-            )
-            .map((file) => [
-              subpath.replace(
-                "*",
-                file.slice(
-                  prefix.length,
-                  suffix.length ? -suffix.length : undefined,
-                ),
+    [
+      ...Object.entries(exports)
+        // Compiler inputs are authoring metadata, not HTTP schema-name owners.
+        .filter(
+          ([subpath]) =>
+            !subpath.startsWith("./values/") &&
+            !subpath.startsWith("./golden-vectors/") &&
+            !subpath.startsWith("./compiler/") &&
+            !subpath.startsWith("./entity-contracts/") &&
+            !EXCLUDED_SUBPATHS.has(subpath),
+        )
+        .flatMap(([subpath, target]): [string, string][] => {
+          const path = z.string().parse(target);
+          if (!subpath.includes("*")) return [[subpath, path]];
+          const [prefix, suffix] = path.replace(/^\.\//, "").split("*");
+          if (prefix === undefined || suffix === undefined)
+            throw new Error(
+              `Pattern export @cubby/schemas/${subpath} requires a pattern target.`,
+            );
+          return globSync(path, { cwd }).map((file) => [
+            subpath.replace(
+              "*",
+              file.slice(
+                prefix.length,
+                suffix.length ? -suffix.length : undefined,
               ),
-              file,
-            ])
-        );
-      })
+            ),
+            file,
+          ]);
+        }),
+      ...entityEnvelopeModules,
+    ]
       // Code-unit order, as `Object.keys(...).sort()` gave before the URLs
       // replaced bare specifiers: first-export-wins naming depends on it.
       .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
@@ -159,16 +159,12 @@ export async function registerSchemaNames(
       claimedPackageIds = true;
     }
     const entityMatch =
-      /\/packages\/schemas\/src\/generated\/entities\/([^/]+)\.gen\.ts$/u.exec(
+      /\/packages\/schemas\/src\/generated\/entity-field-envelopes\.([^/]+)\.gen\.ts$/u.exec(
         specifier,
       );
     if (entityMatch?.[1]) {
       const entityKey = entityMatch[1];
-      const envUrl = new URL(
-        `../../../packages/schemas/src/generated/entity-field-envelopes.${entityKey}.gen.ts`,
-        srcUrl,
-      ).href;
-      const envMod: Record<string, unknown> = await import(envUrl);
+      const envMod: Record<string, unknown> = await import(specifier);
       const schemas = envMod[`${entityKey}FieldEnvelopeSchemas`];
       if (schemas && typeof schemas === "object") {
         const entries = Object.values(schemas)
@@ -188,9 +184,10 @@ export async function registerSchemaNames(
             a.explicit < b.explicit ? -1 : a.explicit > b.explicit ? 1 : 0,
           );
         for (const { value, explicit } of entries) {
-          claim(explicit, value, `${envUrl}#${explicit}`);
+          claim(explicit, value, `${specifier}#${explicit}`);
         }
       }
+      continue;
     }
     const module: object = await import(specifier);
     // ESM namespaces list their exports in sorted order, so first-wins is

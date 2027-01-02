@@ -2,10 +2,7 @@ import { shoppingListOut } from "@cubby/schemas/meal";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  buildMealDetailTree,
-  buildShoppingByMealTree,
-} from "./meal-tree-model";
+import { buildMealDetailTree } from "./meal-tree-model";
 
 const MEL_1 = testShortcode("meal", "MEL-1");
 const RCP_MAIN = testShortcode("recipe", "RCP-1");
@@ -13,6 +10,16 @@ const RCP_STOCK = testShortcode("recipe", "RCP-2");
 const ING_CHICKEN = testShortcode("ingredient", "ING-1");
 const ING_NOODLES = testShortcode("ingredient", "ING-2");
 const MR_1 = "00000000-0000-4000-8000-000000000001";
+
+const plannedSoup = [
+  {
+    id: MR_1,
+    recipeId: RCP_MAIN,
+    scale: 1,
+    decisions: {},
+    recipe: { id: RCP_MAIN, name: "Synthetic soup" },
+  } as never,
+];
 
 function syntheticShopping(options?: { stockOnHand?: boolean }) {
   const stockOnHand = options?.stockOnHand ?? false;
@@ -139,15 +146,7 @@ describe("meal-tree-model", () => {
     const shopping = syntheticShopping();
     const [recipeRow] = buildMealDetailTree({
       mealId: MEL_1,
-      recipes: [
-        {
-          id: MR_1,
-          recipeId: RCP_MAIN,
-          scale: 1,
-          decisions: {},
-          recipe: { id: RCP_MAIN, name: "Synthetic soup" },
-        } as never,
-      ],
+      recipes: plannedSoup,
       shopping,
     });
 
@@ -171,19 +170,15 @@ describe("meal-tree-model", () => {
 
   it("retains sub-recipe nodes marked Already made so users can toggle them back", () => {
     const shopping = syntheticShopping({ stockOnHand: true });
-    const [mealRow] = buildShoppingByMealTree({
-      data: shopping,
-      excluded: new Set(),
-      checked: new Set(),
+    const [recipe] = buildMealDetailTree({
+      mealId: MEL_1,
+      recipes: plannedSoup,
+      shopping,
     });
 
-    expect(mealRow?.kind).toBe("meal");
-    if (mealRow?.kind !== "meal") return;
-    expect(mealRow.recipeCount).toBe(1);
-    expect(mealRow.buyCount).toBe(1);
-    const recipe = mealRow.subRows[0]!;
-    expect(recipe.kind).toBe("recipe");
-    if (recipe.kind !== "recipe") return;
+    expect(recipe?.kind).toBe("recipe");
+    if (recipe?.kind !== "recipe") return;
+    expect(recipe.buyCount).toBe(1);
     const sub = recipe.subRows.find((r) => r.kind === "subrecipe");
     expect(sub).toBeDefined();
     if (sub?.kind !== "subrecipe") return;
@@ -222,12 +217,11 @@ describe("meal-tree-model", () => {
         ],
       });
 
-      const [meal] = buildShoppingByMealTree({
-        data: shopping,
-        excluded: new Set(),
-        checked: new Set(),
+      const [recipe] = buildMealDetailTree({
+        mealId: MEL_1,
+        recipes: plannedSoup,
+        shopping,
       });
-      const recipe = meal?.subRows[0];
       const branches = recipe?.subRows.filter(
         (row) => row.kind === "subrecipe",
       );
@@ -285,16 +279,13 @@ describe("meal-tree-model", () => {
       ],
     });
 
-    const [mealRow] = buildShoppingByMealTree({
-      data: shopping,
-      excluded: new Set(),
-      checked: new Set(),
+    const [recipe] = buildMealDetailTree({
+      mealId: MEL_1,
+      recipes: plannedSoup,
+      shopping,
     });
-    expect(mealRow?.kind).toBe("meal");
-    if (mealRow?.kind !== "meal") return;
-    const recipe = mealRow.subRows[0]!;
-    expect(recipe.kind).toBe("recipe");
-    if (recipe.kind !== "recipe") return;
+    expect(recipe?.kind).toBe("recipe");
+    if (recipe?.kind !== "recipe") return;
     const decision = recipe.subRows.find((r) => r.kind === "decision");
     expect(decision).toBeDefined();
     if (decision?.kind !== "decision") return;

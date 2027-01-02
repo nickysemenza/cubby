@@ -8,7 +8,7 @@
  * `withTransaction`) — the create + move happen inline against the same `tx`.
  */
 import type { ActorContext } from "@cubby/schemas/context";
-import { projectCreateInput } from "@cubby/schemas/entities/project";
+import { projectCreateInput } from "@cubby/schemas/entity-contracts/project";
 import type { ProjectId, TaskId } from "@cubby/schemas/identifiers";
 import type { CreateProjectFromTasksInput } from "@cubby/schemas/project";
 import type { RawProjectOut, RawTaskOut } from "@cubby/schemas/work-raw-read";

@@ -36,8 +36,8 @@ const locationAiInventoryRefreshTaskSchema = z.object({
 const maintenancePurchaseDiscoveryTaskSchema = z.object({
   kind: z.literal("maintenance.purchase-discovery"),
   ...taskEnvelopeFields,
-  /** `mail` admits Emails ready to import now; `repair` rechecks every phase. */
-  wake: z.enum(["mail", "repair"]),
+  /** `mail` admits Emails ready to import now; `targeted` checks changed records; `repair` rechecks every phase. */
+  wake: z.enum(["mail", "repair", "targeted"]),
 });
 
 /**

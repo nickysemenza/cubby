@@ -103,7 +103,7 @@ import { AppError, createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { PHOTO_PURCHASE_DUPLICATE_CLUSTER } from "~/server/generic/data-quality/repo/sql";
 import { LIKELY_DUPLICATES_CLUSTER_KEY } from "~/server/generic/duplicates/storage";
-import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
+import { recordTargetedRepairHints } from "~/server/workflows/targeted-repair";
 
 const accountPayloadSchema = z.object({
   accountId: z.string().min(1),
@@ -1502,7 +1502,10 @@ async function applyConfirmVendorSenderAction(
   });
 
   // After commit, never synchronous nested admission.
-  await wakeSenderRecheck(tx);
+  await wakeSenderRecheck(tx, {
+    senders: [parsed.sender],
+    vendorIds: receipt.affectedVendorIds,
+  });
 
   const [targetVendor] = await repositoryQueries(tx)
     .select({ name: vendor.name })
@@ -1594,13 +1597,10 @@ export async function undoVendorSenderQuestionAnswer(
         })
         .where(eq(needsYouQuestion.id, row.id));
 
-      await publishBackgroundTasks(tx, [
-        {
-          kind: "maintenance.purchase-discovery",
-          wake: "repair",
-          requestedAt: new Date().toISOString(),
-        },
-      ]);
+      await recordTargetedRepairHints(tx, {
+        senders: [undone.sender],
+        vendorIds: undone.restoredVendorIds,
+      });
     }
 
     return undone;

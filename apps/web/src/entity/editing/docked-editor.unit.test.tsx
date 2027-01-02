@@ -1,5 +1,5 @@
-import { expenseOut } from "@cubby/schemas/entities/expense";
-import { vendorOut } from "@cubby/schemas/entities/vendor";
+import { expenseFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/expense";
+import { vendorFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/vendor";
 import {
   act,
   fireEvent,
@@ -35,6 +35,9 @@ import {
 import { EntityEditDialog } from "./entity-edit-dialog";
 import type { EntityMutationPort } from "./types";
 import { createEntityMutationPort } from "./use-entity-commands";
+
+const expenseOut = expenseFieldEnvelopeSchemas.output;
+const vendorOut = vendorFieldEnvelopeSchemas.output;
 
 installFeatures();
 

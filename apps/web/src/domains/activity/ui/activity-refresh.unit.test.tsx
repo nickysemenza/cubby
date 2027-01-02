@@ -1,10 +1,9 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it } from "vite-plus/test";
 
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
-import { BackgroundWorkPage } from "./background-work-page";
 import { RetailerSessions } from "./retailer-sessions";
 
 let harness: ReturnType<typeof createBrowserTestHarness>;
@@ -15,95 +14,6 @@ beforeEach(() => {
 afterEach(() => {
   restore?.();
   harness.dispose();
-});
-
-const group = {
-  id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-  kind: "pass",
-  workClass: "routine",
-  label: "Check parcels",
-  state: "eligible",
-  actor: null,
-  reason: "Evidence ready",
-  count: 51,
-  unknownTargetCount: 0,
-  canRunNowCount: 51,
-  nextEligibleAt: null,
-  samples: [],
-} as const;
-
-function mockWork() {
-  let overviewRead = 0;
-  let runs = 0;
-  const cursors: unknown[] = [];
-  restore = overrideOperationDispatch(async (operation, input) => {
-    if (operation === "machinery.runNow") {
-      if (++runs === 1) return { ok: true, data: { started: true } };
-      throw new Error("Start was rejected");
-    }
-    if (operation !== "machinery.backgroundWork") throw new Error(operation);
-    const { groupKey, cursor } = input as {
-      groupKey?: string;
-      cursor?: string;
-    };
-    if (groupKey) cursors.push(cursor);
-    else overviewRead++;
-    return {
-      ok: true,
-      data: {
-        observedAt: new Date(
-          Date.UTC(2026, 11, 29, 0, 0, overviewRead),
-        ).toISOString(),
-        groups: [group],
-        items: groupKey
-          ? [
-              {
-                ...group,
-                id: cursor
-                  ? "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-                  : "cccccccccccccccccccccccccccccccc",
-                eligibleAt: null,
-                record: null,
-                run: null,
-                canRunNow: true,
-              },
-            ]
-          : [],
-        count: 51,
-        nextCursor: groupKey && !cursor ? "next-page" : null,
-        nextRelevantAt: null,
-      },
-    };
-  });
-  render(<BackgroundWorkPage />, { wrapper: harness.wrapper });
-  return cursors;
-}
-
-it("clears the previous start feedback when the next start fails", async () => {
-  mockWork();
-  fireEvent.click(await screen.findByRole("button", { name: "View items" }));
-  fireEvent.click(
-    await screen.findByRole("button", { name: /^Run Check parcels/u }),
-  );
-  expect(await screen.findByText("Selected work started.")).toBeVisible();
-  fireEvent.click(
-    await screen.findByRole("button", { name: /^Run Check parcels/u }),
-  );
-  expect(await screen.findByText("Start was rejected")).toBeVisible();
-  expect(screen.queryByText("Selected work started.")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-});
-
-it("refreshes the displayed work page without resetting its cursor", async () => {
-  const cursors = mockWork();
-  fireEvent.click(await screen.findByRole("button", { name: "View items" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Next" }));
-  expect(await screen.findByText("Page 2")).toBeVisible();
-  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
-  await waitFor(() =>
-    expect(cursors.filter((cursor) => cursor === "next-page")).toHaveLength(2),
-  );
-  expect(screen.getByText("Page 2")).toBeVisible();
 });
 
 it("returns a fallback retailer to its first page when the previous retailer disappears", async () => {

@@ -1,8 +1,8 @@
-import { deviceDetailOut } from "@cubby/schemas/entities/device";
-import { priceDetailOut } from "@cubby/schemas/entities/price";
-import { purchaseDetailOut } from "@cubby/schemas/entities/purchase";
-import { shipmentDetailOut } from "@cubby/schemas/entities/shipment";
-import { wishlistItemDetailOut } from "@cubby/schemas/entities/wishlistItem";
+import { deviceFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/device";
+import { priceFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/price";
+import { purchaseFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/purchase";
+import { shipmentFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/shipment";
+import { wishlistItemFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/wishlistItem";
 import { and, eq } from "drizzle-orm";
 import { raceUniqueInsert, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -45,6 +45,12 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 import { entityListPresentation } from "./entity-presentation.server";
 import { readListWithInlineEdit } from "./list-inline-edit.server";
 import { createOperationDispatch } from "./operation-dispatch.server";
+
+const deviceDetailOut = deviceFieldEnvelopeSchemas.detail;
+const priceDetailOut = priceFieldEnvelopeSchemas.detail;
+const purchaseDetailOut = purchaseFieldEnvelopeSchemas.detail;
+const shipmentDetailOut = shipmentFieldEnvelopeSchemas.detail;
+const wishlistItemDetailOut = wishlistItemFieldEnvelopeSchemas.detail;
 
 describe("HTTP editor revisions", () => {
   const ctx = withTestDb("web");

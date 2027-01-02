@@ -1,13 +1,13 @@
-import {
-  ingredientOut,
-  ingredientDetailOut as ingredientWithFoodOut,
-  ingredientFilterFields as ingredientBaseFilterFields,
-} from "@cubby/schemas/entities/ingredient";
+import { ingredientFilterFields as ingredientBaseFilterFields } from "./generated/entity-contracts.ingredient.gen";
+import { ingredientFieldEnvelopeSchemas } from "./generated/entity-field-envelopes.ingredient.gen";
 
 import { z } from "zod";
 import { ingredientShortcode } from "./identifiers";
 import { presenceFilter } from "./pagination";
 import { recipeUsageOut } from "./recipe-fields";
+
+const ingredientOut = ingredientFieldEnvelopeSchemas.output;
+const ingredientWithFoodOut = ingredientFieldEnvelopeSchemas.detail;
 
 export const ingredientFilterFields = {
   ...ingredientBaseFilterFields,

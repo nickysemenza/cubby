@@ -275,6 +275,14 @@ export const renderFieldSchemaArtifacts = (
     const pascal = `${name[0]?.toUpperCase()}${name.slice(1)}`;
     const hasCreate = fieldModel.create.length > 0;
     const hasUpdate = fieldModel.update.length > 0;
+    // Domain write refinements keep their declared owner; only ordinary
+    // contracts publish standard write input types under entity-contracts.
+    const ordinaryInput = (operation: "create" | "update") =>
+      entity.contract?.[operation]?.module ===
+      `@cubby/schemas/entity-contracts/${entity.key}`;
+    const ordinaryCreate = hasCreate && ordinaryInput("create");
+    const ordinaryUpdate = hasUpdate && ordinaryInput("update");
+    const hasUpdateInputType = ordinaryUpdate && entity.shortcode !== null;
     const mergeFactory = entity.filterAudit
       ? "mergeAuditFilterFields"
       : "mergeFilterFields";
@@ -297,10 +305,36 @@ export const renderFieldSchemaArtifacts = (
       name: spec.val,
       value: tsReference("definition", "readSchemas", spec.prop),
     }));
-    const contractTypes = rawSpecs.map((spec) => ({
-      name: spec.type,
-      target: `SchemaOutput<typeof ${spec.val}>`,
-    }));
+    const contractTypes = [
+      ...rawSpecs.map((spec) => ({
+        name: spec.type,
+        target: `SchemaOutput<typeof ${spec.val}>`,
+      })),
+      ...(ordinaryCreate
+        ? [
+            {
+              name: `${pascal}CreateInput`,
+              target: `SchemaOutput<typeof ${name}CreateInput>`,
+            },
+          ]
+        : []),
+      ...(ordinaryUpdate
+        ? [
+            {
+              name: `${pascal}UpdateData`,
+              target: `SchemaOutput<typeof ${name}UpdateData>`,
+            },
+          ]
+        : []),
+      ...(hasUpdateInputType
+        ? [
+            {
+              name: `${pascal}UpdateInput`,
+              target: `UpdateInput<${JSON.stringify(entity.key)}, typeof ${name}UpdateData>`,
+            },
+          ]
+        : []),
+    ];
 
     const wantWrites = hasCreate || hasUpdate;
     const contractBindings = [
@@ -351,7 +385,10 @@ export const renderFieldSchemaArtifacts = (
             {
               from: "../entity-contract-helpers",
               typeOnly: true,
-              names: ["SchemaOutput"],
+              names: [
+                "SchemaOutput",
+                ...(hasUpdateInputType ? ["UpdateInput"] : []),
+              ],
             },
             {
               from: `./entity-field-schemas.${entity.key}.gen`,

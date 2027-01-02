@@ -4,7 +4,7 @@ import {
   productCatalogInputSchema,
   productCatalogOutSchema,
 } from "@cubby/schemas/catalog-table";
-import { productDetailOut as productWithFoodOut } from "@cubby/schemas/entities/product";
+import { productFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/product";
 import { productShortcode } from "@cubby/schemas/identifiers";
 import {
   PRODUCT_BULK_CANDIDATES_MAX_ITEMS,
@@ -58,6 +58,8 @@ import {
   repairSelection,
   repairPreview,
 } from "~/contracts/nutrition-repair";
+
+const productWithFoodOut = productFieldEnvelopeSchemas.detail;
 
 export const productContract = defineContract(
   "product",

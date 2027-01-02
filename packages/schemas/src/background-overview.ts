@@ -114,9 +114,6 @@ const backgroundGoalMeasuresSchema = z.discriminatedUnion("kind", [
     total: count,
   }),
 ]);
-export type BackgroundGoalMeasures = z.infer<
-  typeof backgroundGoalMeasuresSchema
->;
 
 /** Why a table's rows do not add up to the goal's total. */
 const backgroundGoalOverlapSchema = z.object({

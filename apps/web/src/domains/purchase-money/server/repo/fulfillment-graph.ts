@@ -2152,12 +2152,22 @@ END`;
 export async function dirtyUnsettledEmailsForLinkedShipmentsPage(
   db: Database,
   after: EmailId | null,
-  options: { limit?: number; trackingRefsOnly?: boolean } = {},
+  options: {
+    limit?: number;
+    trackingRefsOnly?: boolean;
+    shipmentIds?: readonly ShipmentId[];
+  } = {},
 ): Promise<{ emailIds: EmailId[]; nextAfter: EmailId | null }> {
+  if (options.shipmentIds && options.shipmentIds.length === 0) {
+    return { emailIds: [], nextAfter: null };
+  }
   const limit = Math.max(1, Math.min(options.limit ?? 50, 100));
   const q = repositoryQueries(db);
   const afterFilter = (id: SQL) =>
     after ? sql`AND ${id} > ${after}::uuid` : sql``;
+  const shipmentFilter = options.shipmentIds?.length
+    ? sql`AND s.id = ANY(${uuidArrayParam([...new Set(options.shipmentIds)])})`
+    : sql``;
   const scanned = options.trackingRefsOnly
     ? sql`length(l."comparisonKey") < ${MIN_TRACKING_REF_LENGTH}`
     : sql`true`;
@@ -2174,6 +2184,7 @@ export async function dirtyUnsettledEmailsForLinkedShipmentsPage(
       LEFT JOIN "VendorAccount" va
         ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
       WHERE ${notDeleted("s")}
+        ${shipmentFilter}
     ),
     settled AS MATERIALIZED (
       SELECT

@@ -1,5 +1,5 @@
-import { inventoryDetailOut as inventoryWithLocationAndProductOut } from "@cubby/schemas/entities/inventory";
-import { productDetailOut as productWithFoodOut } from "@cubby/schemas/entities/product";
+import { inventoryFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/inventory";
+import { productFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/product";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { entityApi } from "./support/entity-api";
 import { readFileSync, statSync } from "node:fs";
@@ -19,6 +19,9 @@ import { expect, test } from "./support/e2e-test";
 import { uniqueName } from "./support/e2e-helpers";
 import { createEntityFixture } from "./fixtures/core";
 import { deferredImport } from "./support/deferred-import";
+
+const inventoryWithLocationAndProductOut = inventoryFieldEnvelopeSchemas.detail;
+const productWithFoodOut = productFieldEnvelopeSchemas.detail;
 
 const catalogFixtures = await deferredImport(
   () => import("./fixtures/catalog"),

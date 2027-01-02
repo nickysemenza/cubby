@@ -378,8 +378,8 @@ const log = createLogger("background-jobs");
 export const discoveryChainCursor = z.object({
   /** Token of the delivery that sent this continuation. */
   chain: z.string().min(1).optional(),
-  /** Admit fresh mail alone, repair for evidence from `at`, or start the daily walk. */
-  wake: z.enum(["mail", "repair", "sweep"]).optional(),
+  /** Admit fresh mail alone, run targeted checks, repair every phase, or start the daily walk. */
+  wake: z.enum(["mail", "targeted", "repair", "sweep"]).optional(),
   at: z.number().optional(),
   /** When the walk began. An older Worker's cursor may lack it. */
   sweepStartedAt: z.iso.datetime().optional().catch(undefined),
@@ -394,20 +394,22 @@ type DiscoveryWakeOptions = {
 
 /**
  * New evidence waits this long for its neighbors, so a burst of imports
- * shares one full walk. Mail never waits for it.
+ * shares one pass. Mail never waits for it.
  */
 export const DISCOVERY_REPAIR_DELAY_SECONDS = 5 * 60;
 
 /**
  * Wake `purchase-discovery`: `mail` admits Emails ready for Mail import now,
- * `repair` walks every phase again for evidence older records may need, and
- * `sweep` is the daily walk, which one already running answers. `CronGateDO`
- * keeps a wake that finds the sweep running.
+ * `targeted` checks only records related to what changed, `repair` walks every
+ * phase again as a full fallback, and `sweep` is the daily morning walk.
+ * `CronGateDO` keeps a wake that finds the sweep running.
  */
 export async function enqueuePurchaseDiscovery(
   wake: DiscoveryWake,
   {
-    delaySeconds = wake === "repair" ? DISCOVERY_REPAIR_DELAY_SECONDS : 0,
+    delaySeconds = wake === "repair" || wake === "targeted"
+      ? DISCOVERY_REPAIR_DELAY_SECONDS
+      : 0,
     at = Date.now(),
   }: DiscoveryWakeOptions = {},
 ): Promise<boolean> {
@@ -416,7 +418,10 @@ export async function enqueuePurchaseDiscovery(
       version: BACKGROUND_JOB_MESSAGE_VERSION,
       kind: "scheduled_job",
       jobKey: "purchase-discovery",
-      cursor: { wake, ...(wake === "repair" ? { at } : {}) },
+      cursor: {
+        wake,
+        ...(wake === "repair" || wake === "targeted" ? { at } : {}),
+      },
     },
     { delaySeconds },
   );

@@ -1,10 +1,12 @@
-import { type ProjectOut } from "@cubby/schemas/entities/project";
-import { type TaskOut } from "@cubby/schemas/entities/task";
+import type { EntityFieldEnvelopeRead } from "@cubby/schemas/entity-field-envelopes";
 // The one place a Project or Task becomes a schedule row, shared by the server
 // (the `project.schedule` report both clients draw) and the web portfolio list.
 import type { ReportScheduleRow } from "@cubby/schemas/entity-report";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { FIELD_WAITING_LABEL } from "@cubby/schemas/field-envelope-presentation";
+
+type ProjectOut = EntityFieldEnvelopeRead<"project", "output">;
+type TaskOut = EntityFieldEnvelopeRead<"task", "output">;
 
 export type ProjectScheduleRow = ReportScheduleRow;
 

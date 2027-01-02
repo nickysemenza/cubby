@@ -1,7 +1,7 @@
 import type { WIngredient, WRecipeYield } from "@cubby/recipebridge";
 import { sanitizeSectionName } from "@cubby/schemas/codec";
 import type { CookbookRecipe } from "@cubby/schemas/cookbook";
-import { type RecipeCreateInput } from "@cubby/schemas/entities/recipe";
+import type { RecipeCreateInput } from "@cubby/schemas/entity-contracts/recipe";
 import {
   composeNotesMarkdown,
   type ImportRecipe,

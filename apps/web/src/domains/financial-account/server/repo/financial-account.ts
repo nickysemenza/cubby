@@ -1,8 +1,8 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import {
-  type FinancialAccountCreateInput,
-  type FinancialAccountUpdateData,
-} from "@cubby/schemas/entities/financialAccount";
+import type {
+  FinancialAccountCreateInput,
+  FinancialAccountUpdateData,
+} from "@cubby/schemas/entity-contracts/financialAccount";
 import { financialAccountRawOut as rawFinancialAccountOut } from "@cubby/schemas/entity-contracts/financialAccount";
 import {
   financialAccountIdentity,

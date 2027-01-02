@@ -345,7 +345,7 @@ export function SourceSyncCard({
     ? { view: sourcesView }
     : sourcesSource
       ? { view: "providers" as const, provider: sourcesSource }
-      : {};
+      : { view: "providers" as const };
   return (
     <section
       aria-label={`${name} sync`}

@@ -1,5 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import { expenseUpdateData } from "@cubby/schemas/entities/expense";
+import { expenseUpdateData } from "@cubby/schemas/entity-contracts/expense";
 import {
   parseEntityId,
   parseShortcodeFor,

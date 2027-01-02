@@ -36,6 +36,7 @@ type FundingDiscoveryServices = {
     work: () => Promise<number>,
   ): Promise<number>;
   retryReleasedFundingDiscovery(db: Database): Promise<number>;
+  retryPendingTargetedRepairWake?(db: Database): Promise<boolean>;
 };
 
 type ScheduledServices = {
@@ -48,7 +49,14 @@ const scheduledServices: ScheduledServices = {
     const { db, withInvocationDb } = await import("~/server/db");
     const { retryReleasedFundingDiscovery } =
       await import("~/domains/run/server/repo/execution-context");
-    return { db, withInvocationDb, retryReleasedFundingDiscovery };
+    const { retryPendingTargetedRepairWake } =
+      await import("~/server/workflows/targeted-repair");
+    return {
+      db,
+      withInvocationDb,
+      retryReleasedFundingDiscovery,
+      retryPendingTargetedRepairWake,
+    };
   },
   refreshPricing: refreshAiModelPricingSnapshot,
 };
@@ -113,11 +121,19 @@ export async function runScheduledInvocation(
               env.HYPERDRIVE_BACKGROUND?.connectionString;
             if (hourlyDue && connectionString) {
               try {
-                const { db, withInvocationDb, retryReleasedFundingDiscovery } =
-                  await services.loadFundingDiscovery();
-                await withInvocationDb(connectionString, () =>
-                  retryReleasedFundingDiscovery(db),
-                );
+                const {
+                  db,
+                  withInvocationDb,
+                  retryReleasedFundingDiscovery,
+                  retryPendingTargetedRepairWake,
+                } = await services.loadFundingDiscovery();
+                await withInvocationDb(connectionString, async () => {
+                  const count = await retryReleasedFundingDiscovery(db);
+                  if (retryPendingTargetedRepairWake) {
+                    await retryPendingTargetedRepairWake(db);
+                  }
+                  return count;
+                });
               } catch (error) {
                 cronLog.warn("funding discovery retry failed", {
                   error: getErrorMessage(error),

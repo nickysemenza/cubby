@@ -248,7 +248,10 @@ it("retries through the queue when the pause RPC fails but a routine claim succe
   expect(sibling.ack).toHaveBeenCalledOnce();
   expect(discoverPurchases).toHaveBeenCalledExactlyOnceWith(
     expect.anything(),
-    null,
+    expect.objectContaining({
+      phase: "pending_emails",
+      scheduledMorning: false,
+    }),
     expect.anything(),
   );
 });

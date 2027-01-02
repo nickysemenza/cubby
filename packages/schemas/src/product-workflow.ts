@@ -1,4 +1,4 @@
-import { productOut } from "@cubby/schemas/entities/product";
+import { productFieldEnvelopeSchemas } from "./generated/entity-field-envelopes.product.gen";
 import { z } from "zod";
 import { optionalAiUnavailableSchema } from "./ai";
 import { batchProgressEvent } from "./batch";
@@ -44,6 +44,8 @@ import {
   productComponentsOut,
 } from "./product-components";
 import { productProjectUsesInput, productProjectUsesOut } from "./project";
+
+const productOut = productFieldEnvelopeSchemas.output;
 
 export const productSearchInput = z.object({
   filters: productFiltersSchema,

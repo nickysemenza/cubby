@@ -1,4 +1,4 @@
-import { locationDetailOut as infLocation } from "@cubby/schemas/entities/location";
+import { locationFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/location";
 import { locationValuation } from "@cubby/schemas/location";
 import { testShortcode } from "@cubby/schemas/testing";
 import { renderHook, waitFor } from "@testing-library/react";
@@ -9,6 +9,8 @@ import { location } from "~/integrations/tanstack-query/generated/domains/locati
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
 import { useLocationHierarchy } from "./use-location-hierarchy";
+
+const infLocation = locationFieldEnvelopeSchemas.detail;
 
 let harness: ReturnType<typeof createBrowserTestHarness>;
 beforeEach(() => {

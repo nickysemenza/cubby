@@ -1,4 +1,4 @@
-import { type LocationListItemOut } from "@cubby/schemas/entities/location";
+import type { EntityFieldEnvelopeRead } from "@cubby/schemas/entity-field-envelopes";
 import {
   locationShortcode,
   type LocationShortcode,
@@ -18,6 +18,8 @@ import { requiredLocationCode } from "~/ui/forms/form-fields";
 import { StatusText } from "~/ui/primitives/status-text";
 import { BulkActionDialog } from "~/ui/surfaces/bulk-action-dialog";
 import { Stack } from "~/ui/surfaces/stack";
+
+type LocationListItemOut = EntityFieldEnvelopeRead<"location", "list">;
 
 const formSchema = z.object({
   targetParent: requiredLocationCode,

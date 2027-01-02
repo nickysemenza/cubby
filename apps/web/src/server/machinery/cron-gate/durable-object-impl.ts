@@ -183,6 +183,9 @@ const OWES_FULL = 2;
 const OWES_MANUAL = 4;
 /** The step that began its walk, so a redelivery of it begins there too. */
 const BEGINS_WALK = 8;
+const OWES_TARGETED = 16;
+/** Scheduled daily morning full sweep (never routine repair or manual). */
+const OWES_SCHEDULED = 32;
 
 /** Clock difference allowed between a repair's sender and this object. */
 const REPAIR_CLOCK_MARGIN_MS = 5_000;
@@ -712,7 +715,7 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
     const asks = dated
       ? owed & OWES_FULL
         ? 0
-        : OWES_FULL
+        : OWES_FULL | OWES_SCHEDULED
       : this.takeRequest(pool, input, chain, owed, now);
     // A failed step reserves time for its queue retry. A member can take over
     // once the step has released its token, even if its retry never arrives.
@@ -774,7 +777,17 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
         return OWES_MAIL;
       case "sweep":
         // A walk that runs or waits answers it.
-        return (owed & OWES_FULL ? 0 : OWES_FULL) | manual;
+        return (
+          (owed & OWES_FULL
+            ? 0
+            : OWES_FULL | (input.manual ? 0 : OWES_SCHEDULED)) | manual
+        );
+      case "targeted":
+        // A change arriving during a full walk queues only a targeted check,
+        // never a second full walk.
+        return chain && this.walkCovers(chain, input)
+          ? 0
+          : OWES_TARGETED | manual;
       default:
         return chain && this.walkCovers(chain, input) ? 0 : OWES_FULL | manual;
     }
@@ -786,7 +799,10 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
    */
   private walkCovers(chain: SweepChainRow, input: SweepClaimInput): boolean {
     if (input.atMs === undefined) return false;
-    const margin = input.ask === "repair" ? REPAIR_CLOCK_MARGIN_MS : 0;
+    const margin =
+      input.ask === "repair" || input.ask === "targeted"
+        ? REPAIR_CLOCK_MARGIN_MS
+        : 0;
     return input.atMs + margin <= this.lastWalkStart(chain);
   }
 
@@ -809,16 +825,44 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
       ((chain.wanted | (resumed ? chain.doing : 0)) & OWES_MAIL) !== 0;
     const walking = (chain.doing & OWES_FULL) !== 0;
     const full = walking || (chain.wanted & OWES_FULL) !== 0;
-    // A full walk takes fresh mail along; a second one waits for it to end.
+    const runningTargeted = !full && (chain.doing & OWES_TARGETED) !== 0;
+    // Let an in-flight paginated mail-only pass finish before starting a newly
+    // queued targeted pass so the mail cursor and obligation are never dropped.
+    const runningMailOnly =
+      !full && !runningTargeted && (chain.doing & OWES_MAIL) !== 0;
+    const targeted =
+      !full &&
+      !runningMailOnly &&
+      (runningTargeted || (chain.wanted & OWES_TARGETED) !== 0);
+    const scheduled =
+      full &&
+      ((walking ? chain.doing : chain.wanted | chain.doing) &
+        OWES_SCHEDULED) !==
+        0;
+    // A full walk takes fresh mail along; a second full walk or targeted check waits for it to end.
     const restart =
       (resumed && (chain.doing & BEGINS_WALK) !== 0) ||
       (full
         ? !walking
-        : (chain.wanted & OWES_MAIL) !== 0 || (chain.doing & OWES_MAIL) === 0);
+        : targeted
+          ? !runningTargeted
+          : (chain.wanted & OWES_MAIL) !== 0 ||
+            (chain.doing & OWES_MAIL) === 0);
     const doing =
       manual |
       (restart ? BEGINS_WALK : 0) |
-      (full ? OWES_FULL | (mail ? OWES_MAIL : 0) : OWES_MAIL);
+      (full
+        ? OWES_FULL | (mail ? OWES_MAIL : 0) | (scheduled ? OWES_SCHEDULED : 0)
+        : targeted
+          ? OWES_TARGETED | (mail ? OWES_MAIL : 0)
+          : OWES_MAIL);
+    const remainingWanted = walking
+      ? chain.wanted & (OWES_FULL | OWES_TARGETED | OWES_SCHEDULED)
+      : runningMailOnly
+        ? chain.wanted & (OWES_FULL | OWES_TARGETED | OWES_SCHEDULED)
+        : runningTargeted
+          ? chain.wanted & OWES_TARGETED
+          : 0;
     const expiresAtMs = now + input.leaseMs;
     this.sql.exec(
       `INSERT INTO sweep_chain (pool, token, claimed_by, doing, wanted, walk_started_at_ms)
@@ -833,7 +877,7 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
       input.token,
       input.from,
       doing,
-      walking ? chain.wanted & OWES_FULL : 0,
+      remainingWanted,
       restart && !resumed ? now : chain.walk_started_at_ms,
     );
     this.writeLease(pool, SWEEP_SLOT_HOLDER_ID, input.token, expiresAtMs, now);
@@ -843,6 +887,8 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
       status: "owned",
       expiresAtMs,
       full,
+      targeted,
+      scheduled,
       restart,
       mail,
       manual: manual !== 0,

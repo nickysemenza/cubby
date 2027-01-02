@@ -1,5 +1,5 @@
-import { financialTransactionDetailOut } from "@cubby/schemas/entities/financialTransaction";
-import { vendorDetailOut } from "@cubby/schemas/entities/vendor";
+import { financialTransactionFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/financialTransaction";
+import { vendorFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/vendor";
 import { testShortcode } from "@cubby/schemas/testing";
 import {
   act,
@@ -29,6 +29,10 @@ import {
   resolveEntityEdit,
 } from "./kernel";
 import { createEntityMutationPort } from "./use-entity-commands";
+
+const financialTransactionDetailOut =
+  financialTransactionFieldEnvelopeSchemas.detail;
+const vendorDetailOut = vendorFieldEnvelopeSchemas.detail;
 
 installFeatures();
 

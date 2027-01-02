@@ -1,4 +1,4 @@
-import { type RecipeCreateInput } from "@cubby/schemas/entities/recipe";
+import type { RecipeCreateInput } from "@cubby/schemas/entity-contracts/recipe";
 import { useRouter } from "@tanstack/react-router";
 import { toast } from "sonner";
 

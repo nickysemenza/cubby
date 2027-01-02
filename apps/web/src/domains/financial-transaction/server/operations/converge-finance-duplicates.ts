@@ -6,7 +6,13 @@ import {
   financialTransactionKind,
   financialTransactionStatus,
 } from "@cubby/schemas/financial-transaction-fields";
-import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type FinancialTransactionId,
+  type PurchaseId,
+  type VendorId,
+} from "@cubby/schemas/identifiers";
 import { purchaseLifecycleDisposition } from "@cubby/schemas/purchase-fields";
 import { and, inArray, sql } from "drizzle-orm";
 
@@ -49,6 +55,7 @@ import {
 import { shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { expense } from "~/server/db/schema";
@@ -283,6 +290,121 @@ async function openOrderCardsPage(
  * list. Empty-order charge cards come last, a few orders per page.
  * `remaining` counts merges and empty orders left for the next page.
  */
+async function applySplitOrderPaymentGroup(
+  db: Database,
+  proposedId: PurchaseId,
+  actor: ReturnType<typeof systemActor>,
+): Promise<boolean> {
+  return withMoneyLock(db, async (tx) => {
+    const group = (await splitOrderPayments(tx, proposedId)).find(
+      (row) => row.id === proposedId,
+    );
+    if (!group) return false;
+    await withWriteReceipt(
+      tx,
+      {
+        section: "split-order-payments",
+        entityKind: "purchase",
+        survivorId: group.id,
+        donorIds: group.donors.map((row) => row.id),
+        actor,
+      },
+      async () => {
+        for (const donor of group.donors) {
+          await retireMatchingBankLumpBeforeFold(
+            tx,
+            group.id,
+            donor.id,
+            actor,
+            { matchTotalMinor: donor.amount },
+          );
+        }
+        const remaining = await repositoryQueries(tx)
+          .select({ id: expense.id })
+          .from(expense)
+          .where(
+            and(
+              inArray(
+                expense.purchaseId,
+                group.donors.map((row) => row.id),
+              ),
+              notDeleted(expense),
+            ),
+          )
+          .limit(1);
+        if (remaining.length)
+          throw createAppError(
+            "CONSTRAINT_VIOLATION",
+            "Split payment still has a live bank expense.",
+          );
+        await mergePurchases(
+          tx,
+          {
+            keepId: parseShortcodeFor("purchase", group.shortcode),
+            mergeIds: group.donors.map((row) =>
+              parseShortcodeFor("purchase", row.shortcode),
+            ),
+          },
+          actor,
+        );
+      },
+    );
+    return true;
+  });
+}
+
+async function applyTwinTransactionAutoMerge(
+  db: Database,
+  group: { accountId: string; amount: string },
+  keeperId: string,
+  loserId: string,
+  actor: ReturnType<typeof systemActor>,
+): Promise<boolean> {
+  return withMoneyLock(db, async (tx) => {
+    const [live, liveDistinctPairs] = await Promise.all([
+      loadTwinTransactionCandidates(tx, {
+        accountId: group.accountId,
+        amount: group.amount,
+        position: "exact",
+      }),
+      loadDistinctFinancePairs(tx),
+    ]);
+    const verified = findTwinTransactionConvergenceActions({
+      candidates: live.candidates,
+      distinctPairs: liveDistinctPairs,
+    }).some(
+      (candidate) =>
+        candidate.kind === "auto_merge" &&
+        candidate.keeperId === keeperId &&
+        candidate.loserId === loserId,
+    );
+    if (!verified) return false;
+    await mergeTwinFinancialTransactions(
+      tx,
+      parseEntityId("financialTransaction", keeperId),
+      parseEntityId("financialTransaction", loserId),
+      actor,
+    );
+    return true;
+  });
+}
+
+function scopedCreditFilterSql(options: {
+  transactionIds?: readonly string[];
+  dateWindow?: { from: string; to: string };
+}) {
+  const parts: ReturnType<typeof sql>[] = [];
+  if (options.transactionIds?.length) {
+    parts.push(sql`ft.id = ANY(${uuidArrayParam(options.transactionIds)})`);
+  }
+  if (options.dateWindow) {
+    parts.push(
+      sql`coalesce(ft."postedDate", ft."transactionDate") BETWEEN ${options.dateWindow.from}::date AND ${options.dateWindow.to}::date`,
+    );
+  }
+  return parts.length ? sql`AND (${sql.join(parts, sql` OR `)})` : sql``;
+}
+
 export async function convergeFinanceDuplicatesPage(
   db: Database,
   options: {
@@ -315,6 +437,7 @@ export async function convergeFinanceDuplicatesPage(
   // Run before twin detection so each ticket is covered by its reservation.
   const actor = systemActor();
   const page = financePage(maxMerges, stopAtMs);
+
   const splits = await splitOrderPayments(db);
   for (const { item: proposed, key } of pendingPairs(
     splits,
@@ -322,64 +445,7 @@ export async function convergeFinanceDuplicatesPage(
     options.after,
   )) {
     await page.attempt("split", key, () =>
-      withMoneyLock(db, async (tx) => {
-        const group = (await splitOrderPayments(tx, proposed.id)).find(
-          (row) => row.id === proposed.id,
-        );
-        if (!group) return false;
-        await withWriteReceipt(
-          tx,
-          {
-            section: "split-order-payments",
-            entityKind: "purchase",
-            survivorId: group.id,
-            donorIds: group.donors.map((row) => row.id),
-            actor,
-          },
-          async () => {
-            for (const donor of group.donors) {
-              await retireMatchingBankLumpBeforeFold(
-                tx,
-                group.id,
-                donor.id,
-                actor,
-                {
-                  matchTotalMinor: donor.amount,
-                },
-              );
-            }
-            const remaining = await repositoryQueries(tx)
-              .select({ id: expense.id })
-              .from(expense)
-              .where(
-                and(
-                  inArray(
-                    expense.purchaseId,
-                    group.donors.map((row) => row.id),
-                  ),
-                  notDeleted(expense),
-                ),
-              )
-              .limit(1);
-            if (remaining.length)
-              throw createAppError(
-                "CONSTRAINT_VIOLATION",
-                "Split payment still has a live bank expense.",
-              );
-            await mergePurchases(
-              tx,
-              {
-                keepId: parseShortcodeFor("purchase", group.shortcode),
-                mergeIds: group.donors.map((row) =>
-                  parseShortcodeFor("purchase", row.shortcode),
-                ),
-              },
-              actor,
-            );
-          },
-        );
-        return true;
-      }),
+      applySplitOrderPaymentGroup(db, proposed.id, actor),
     );
   }
   const after = options.after;
@@ -425,36 +491,16 @@ export async function convergeFinanceDuplicatesPage(
     },
     twinCursor ? after : undefined,
   )) {
-    await page.attempt("twin", key, () =>
-      withMoneyLock(db, async (tx) => {
-        const row = txById.get(item.keeperId)!;
-        const [live, liveDistinctPairs] = await Promise.all([
-          loadTwinTransactionCandidates(tx, {
-            accountId: row.accountId,
-            amount: row.amountMinor.toString(),
-            position: "exact",
-          }),
-          loadDistinctFinancePairs(tx),
-        ]);
-        const verified = findTwinTransactionConvergenceActions({
-          candidates: live.candidates,
-          distinctPairs: liveDistinctPairs,
-        }).some(
-          (action) =>
-            action.kind === "auto_merge" &&
-            action.keeperId === item.keeperId &&
-            action.loserId === item.loserId,
-        );
-        if (!verified) return false;
-        await mergeTwinFinancialTransactions(
-          tx,
-          item.keeperId,
-          item.loserId,
-          actor,
-        );
-        return true;
-      }),
-    );
+    await page.attempt("twin", key, () => {
+      const row = txById.get(item.keeperId)!;
+      return applyTwinTransactionAutoMerge(
+        db,
+        { accountId: row.accountId, amount: row.amountMinor.toString() },
+        item.keeperId,
+        item.loserId,
+        actor,
+      );
+    });
   }
   const nextGroup = twinPage?.nextGroup;
   const purchaseMerges =
@@ -537,7 +583,13 @@ function creditPageResult(
 
 async function loadP2pInflows(
   db: Database,
-  scope: { id: string } | { after?: string | null },
+  scope:
+    | { id: string }
+    | {
+        after?: string | null;
+        transactionIds?: readonly string[];
+        dateWindow?: { from: string; to: string };
+      },
 ) {
   const q = repositoryQueries(db);
   const postedStatus = sqlEnumConstant(financialTransactionStatus, "posted");
@@ -546,6 +598,10 @@ async function loadP2pInflows(
     financialAccountIdentityKind,
     "stored_value",
   );
+  const scopeFilter =
+    "id" in scope
+      ? sql`AND ft.id = ${scope.id}::uuid`
+      : sql`${scopedCreditFilterSql(scope)} ${creditAfter(scope.after)}`;
   const { rows } = await q.execute<{
     id: string;
     shortcode: string;
@@ -581,7 +637,7 @@ async function loadP2pInflows(
         SELECT 1 FROM "Expense" e
         WHERE e."bookingTransactionCode" = ft.shortcode AND ${notDeleted("e")}
       )
-    ${"id" in scope ? sql`AND ft.id = ${scope.id}::uuid` : creditAfter(scope.after)}
+    ${scopeFilter}
     ORDER BY coalesce(ft."postedDate", ft."transactionDate") DESC, ft.id
     LIMIT ${"id" in scope ? 1 : CREDIT_PAGE_SIZE}
   `);
@@ -688,6 +744,8 @@ export async function convergeP2pReimbursementsPage(
     maxBookings?: number;
     after?: string | null;
     claim?: Pick<DirectPageClaim, "deadline">;
+    transactionIds?: readonly string[];
+    dateWindow?: { from: string; to: string };
   } = {},
 ) {
   const maxBookings = Math.max(
@@ -697,7 +755,11 @@ export async function convergeP2pReimbursementsPage(
   const stopAtMs = options.claim
     ? options.claim.deadline.getTime() - CONVERGE_PAGE_HEADROOM_MS
     : null;
-  const inflows = await loadP2pInflows(db, { after: options.after });
+  const inflows = await loadP2pInflows(db, {
+    after: options.after,
+    transactionIds: options.transactionIds,
+    dateWindow: options.dateWindow,
+  });
   const page = financePage(maxBookings, stopAtMs);
   if (inflows.length === 0) return creditPageResult(inflows, page);
 
@@ -874,6 +936,8 @@ export async function convergeRefundsPage(
     maxBookings?: number;
     after?: string | null;
     claim?: Pick<DirectPageClaim, "deadline">;
+    transactionIds?: readonly string[];
+    dateWindow?: { from: string; to: string };
   } = {},
 ) {
   const maxBookings = Math.max(
@@ -886,6 +950,7 @@ export async function convergeRefundsPage(
   const q = repositoryQueries(db);
   const postedStatus = sqlEnumConstant(financialTransactionStatus, "posted");
   const refundKind = sqlEnumConstant(financialTransactionKind, "refund");
+  const refundScopeSql = scopedCreditFilterSql(options);
   const eligibleRefunds = sql`
     SELECT
       ft.id,
@@ -914,6 +979,7 @@ export async function convergeRefundsPage(
   `;
   const refunds = await q.execute<RefundRow>(sql`
     ${eligibleRefunds}
+    ${refundScopeSql}
     ${creditAfter(options.after)}
     ORDER BY coalesce(ft."postedDate", ft."transactionDate") DESC, ft.id
     LIMIT ${CREDIT_PAGE_SIZE}
@@ -998,4 +1064,415 @@ export async function convergeRefundsPage(
   }
 
   return creditPageResult(refunds.rows, page);
+}
+
+type TargetedFinanceHints = {
+  purchaseIds?: readonly PurchaseId[];
+  transactionIds?: readonly FinancialTransactionId[];
+  vendorIds?: readonly VendorId[];
+};
+
+async function convergeTargetedSplitOrderPayments(
+  db: Database,
+  purchaseIds: readonly string[],
+  vendorIds: readonly string[],
+  page: ReturnType<typeof financePage>,
+  actor: ReturnType<typeof systemActor>,
+): Promise<boolean> {
+  const q = repositoryQueries(db);
+  let incomplete = false;
+  const splitTargetIds = new Set<string>(purchaseIds);
+  if (purchaseIds.length || vendorIds.length) {
+    const { rows: relatedOrders } = await q.execute<{
+      id: string;
+      vendor_id: string | null;
+      date: string | null;
+    }>(sql`
+      SELECT
+        p.id::text AS id,
+        p."vendorId"::text AS vendor_id,
+        p.date::text AS date
+      FROM "Purchase" p
+      WHERE p.id = ANY(${uuidArrayParam(purchaseIds)})
+    `);
+    const touchedVendors = new Set<string>(vendorIds);
+    const dates: string[] = [];
+    for (const row of relatedOrders) {
+      if (row.vendor_id) touchedVendors.add(row.vendor_id);
+      if (row.date) dates.push(row.date);
+    }
+    if (touchedVendors.size && dates.length) {
+      dates.sort();
+      const minDate = shiftPlainDate(dates[0]!, -14);
+      const maxDate = shiftPlainDate(dates.at(-1)!, 14);
+      const { rows: sameVendorUnpaid } = await q.execute<{ id: string }>(sql`
+        SELECT p.id::text AS id
+        FROM "Purchase" p
+        WHERE ${notDeleted("p")}
+          AND p."vendorId" = ANY(${uuidArrayParam([...touchedVendors])})
+          AND p.date BETWEEN ${minDate}::date AND ${maxDate}::date
+          AND NOT EXISTS (
+            SELECT 1 FROM "FinancialTransactionAllocation" fa
+            WHERE fa."purchaseId" = p.id AND ${notDeleted("fa")}
+          )
+        LIMIT 101
+      `);
+      if (sameVendorUnpaid.length > 100) incomplete = true;
+      for (const row of sameVendorUnpaid.slice(0, 100))
+        splitTargetIds.add(row.id);
+    }
+  }
+
+  for (const targetId of splitTargetIds) {
+    const proposedList = await splitOrderPayments(
+      db,
+      parseEntityId("purchase", targetId),
+    );
+    for (const proposed of proposedList) {
+      await page.attempt("split", "1:" + proposed.id, () =>
+        applySplitOrderPaymentGroup(db, proposed.id, actor),
+      );
+    }
+  }
+  return incomplete;
+}
+
+async function convergeTargetedTwinTransactions(
+  db: Database,
+  transactionIds: readonly string[],
+  purchaseIds: readonly string[],
+  distinctPairs: Awaited<ReturnType<typeof loadDistinctFinancePairs>>,
+  page: ReturnType<typeof financePage>,
+  actor: ReturnType<typeof systemActor>,
+): Promise<void> {
+  if (!transactionIds.length && !purchaseIds.length) return;
+  const q = repositoryQueries(db);
+  const txGroups = new Map<string, { accountId: string; amount: string }>();
+  const { rows: groupRows } = await q.execute<{
+    account_id: string;
+    amount_minor: string;
+  }>(sql`
+    SELECT DISTINCT ft."accountId"::text AS account_id, ft."amountMinor"::text AS amount_minor
+    FROM "FinancialTransaction" ft
+    WHERE ${notDeleted("ft")}
+      AND (
+        ${transactionIds.length ? sql`ft.id = ANY(${uuidArrayParam(transactionIds)})` : sql`false`}
+        OR ${
+          purchaseIds.length
+            ? sql`EXISTS (
+                SELECT 1 FROM "FinancialTransactionAllocation" fa
+                WHERE fa."transactionId" = ft.id
+                  AND fa."purchaseId" = ANY(${uuidArrayParam(purchaseIds)})
+                  AND ${notDeleted("fa")}
+              )`
+            : sql`false`
+        }
+      )
+  `);
+  for (const row of groupRows) {
+    txGroups.set(`${row.account_id}:${row.amount_minor}`, {
+      accountId: row.account_id,
+      amount: row.amount_minor,
+    });
+  }
+
+  for (const group of txGroups.values()) {
+    const twinPage = await loadTwinTransactionCandidates(db, {
+      accountId: group.accountId,
+      amount: group.amount,
+      position: "exact",
+    });
+    const twinActions = findTwinTransactionConvergenceActions({
+      candidates: twinPage.candidates,
+      distinctPairs,
+    });
+    for (const action of twinActions) {
+      if (action.kind !== "auto_merge") continue;
+      await page.attempt(
+        "twin",
+        `2:${group.accountId}:${group.amount}:${action.keeperId}:${action.loserId}`,
+        () =>
+          applyTwinTransactionAutoMerge(
+            db,
+            group,
+            action.keeperId,
+            action.loserId,
+            actor,
+          ),
+      );
+    }
+  }
+}
+
+async function convergeTargetedDuplicatePurchases(
+  db: Database,
+  purchaseWindowIds: ReadonlySet<string>,
+  distinctPairs: Awaited<ReturnType<typeof loadDistinctFinancePairs>>,
+  page: ReturnType<typeof financePage>,
+  actor: ReturnType<typeof systemActor>,
+): Promise<void> {
+  if (!purchaseWindowIds.size) return;
+  const q = repositoryQueries(db);
+  const vendorRole = sqlEnumConstant(expenseEconomicRoleSchema, "vendor");
+  const { rows: pWindows } = await q.execute<{
+    date: string | null;
+    total_minor: string | null;
+  }>(sql`
+    SELECT
+      p.date::text AS date,
+      coalesce(
+        p."statedTotalMinor",
+        (
+          SELECT sum(e."costMinor")
+          FROM "Expense" e
+          WHERE e."purchaseId" = p.id
+            AND ${notDeleted("e")}
+            AND e."economicRole" = ${vendorRole}
+        )
+      )::text AS total_minor
+    FROM "Purchase" p
+    WHERE p.id = ANY(${uuidArrayParam([...purchaseWindowIds])})
+      AND ${notDeleted("p")}
+      AND p.date IS NOT NULL
+  `);
+  const seenWindows = new Set<string>();
+  const purchaseMerges: PurchaseAutoMerge[] = [];
+  const seenMergeKeys = new Set<string>();
+  for (const win of pWindows) {
+    if (!win.date || !win.total_minor) continue;
+    const total = BigInt(win.total_minor);
+    if (total <= 0n) continue;
+    const from = shiftPlainDate(win.date, -PURCHASE_WINDOW_DAYS);
+    const to = shiftPlainDate(win.date, PURCHASE_WINDOW_DAYS);
+    const windowKey = `${total}:${from}:${to}`;
+    if (seenWindows.has(windowKey)) continue;
+    seenWindows.add(windowKey);
+    const candidates = await loadDuplicatePurchaseCandidates(db, {
+      total,
+      from,
+      to,
+    });
+    for (const action of findDuplicatePurchaseCandidates({
+      purchases: candidates,
+      distinctPairs,
+    })) {
+      if (action.kind !== "auto_merge") continue;
+      const key = `duplicate:purchase:${identityPairKey("purchase", action.settled.id, action.unallocated.id)}`;
+      if (!seenMergeKeys.has(key)) {
+        seenMergeKeys.add(key);
+        purchaseMerges.push(action);
+      }
+    }
+  }
+  const previouslyBlocked = await existingNeedsYouDedupeKeys(
+    db,
+    purchaseMerges.map(
+      (action) =>
+        `duplicate:purchase:${identityPairKey("purchase", action.settled.id, action.unallocated.id)}`,
+    ),
+  );
+  for (const action of purchaseMerges) {
+    const dedupeKey = `duplicate:purchase:${identityPairKey("purchase", action.settled.id, action.unallocated.id)}`;
+    if (previouslyBlocked.has(dedupeKey)) continue;
+    await page.attempt("purchase", PURCHASE_STAGE + dedupeKey, () =>
+      autoMergeDuplicatePurchasePair(db, action, actor),
+    );
+  }
+}
+
+async function drainTargetedCreditPages(
+  runPage: (after: string | undefined) => Promise<{
+    booked: number;
+    next: string | null;
+  }>,
+  stopAtMs: number | null,
+): Promise<{ booked: number; incomplete: boolean }> {
+  let booked = 0;
+  let after: string | undefined;
+  for (let i = 0; i < 10; i += 1) {
+    if (stopAtMs !== null && Date.now() >= stopAtMs) {
+      return { booked, incomplete: true };
+    }
+    const pageResult = await runPage(after);
+    booked += pageResult.booked;
+    if (!pageResult.next) return { booked, incomplete: false };
+    after = pageResult.next;
+  }
+  return { booked, incomplete: Boolean(after) };
+}
+
+async function convergeTargetedCredits(
+  db: Database,
+  purchaseWindowIds: ReadonlySet<string>,
+  transactionIds: readonly string[],
+  claim: Pick<DirectPageClaim, "deadline"> | undefined,
+  stopAtMs: number | null,
+): Promise<{ booked: number; incomplete: boolean }> {
+  if (!purchaseWindowIds.size && !transactionIds.length) {
+    return { booked: 0, incomplete: false };
+  }
+  const q = repositoryQueries(db);
+  const purchaseDates: string[] = [];
+  if (purchaseWindowIds.size) {
+    const { rows: dateRows } = await q.execute<{
+      purchase_date: string | null;
+      tx_date: string | null;
+    }>(sql`
+      SELECT DISTINCT
+        p.date::text AS purchase_date,
+        coalesce(ft."postedDate", ft."transactionDate")::text AS tx_date
+      FROM "Purchase" p
+      LEFT JOIN "FinancialTransactionAllocation" fa
+        ON fa."purchaseId" = p.id AND ${notDeleted("fa")}
+      LEFT JOIN "FinancialTransaction" ft
+        ON ft.id = fa."transactionId" AND ${notDeleted("ft")}
+      WHERE p.id = ANY(${uuidArrayParam([...purchaseWindowIds])})
+    `);
+    for (const row of dateRows) {
+      if (row.purchase_date) purchaseDates.push(row.purchase_date);
+      if (row.tx_date) purchaseDates.push(row.tx_date);
+    }
+    purchaseDates.sort();
+  }
+  const p2pDateWindow = purchaseDates.length
+    ? {
+        from: shiftPlainDate(
+          purchaseDates[0]!,
+          -P2P_REIMBURSEMENT_MATCH_WINDOW.daysAfter,
+        ),
+        to: shiftPlainDate(
+          purchaseDates.at(-1)!,
+          P2P_REIMBURSEMENT_MATCH_WINDOW.daysBefore,
+        ),
+      }
+    : undefined;
+  const refundDateWindow = purchaseDates.length
+    ? {
+        from: shiftPlainDate(purchaseDates[0]!, -REFUND_MATCH_WINDOW.daysAfter),
+        to: shiftPlainDate(
+          purchaseDates.at(-1)!,
+          REFUND_MATCH_WINDOW.daysBefore,
+        ),
+      }
+    : undefined;
+
+  let booked = 0;
+  let incomplete = false;
+  const creditRunners = [
+    { window: p2pDateWindow, run: convergeP2pReimbursementsPage },
+    { window: refundDateWindow, run: convergeRefundsPage },
+  ];
+  for (const { window, run } of creditRunners) {
+    if (!transactionIds.length && !window) continue;
+    const result = await drainTargetedCreditPages(
+      (after) => run(db, { claim, after, transactionIds, dateWindow: window }),
+      stopAtMs,
+    );
+    booked += result.booked;
+    if (result.incomplete) incomplete = true;
+  }
+  return { booked, incomplete };
+}
+
+/**
+ * Targeted equivalent of `convergeFinanceDuplicatesPage`,
+ * `convergeP2pReimbursementsPage`, and `convergeRefundsPage` for changed
+ * Purchases, FinancialTransactions, or Vendors.
+ */
+export async function convergeTargetedFinance(
+  db: Database,
+  hints: TargetedFinanceHints,
+  claim?: Pick<DirectPageClaim, "deadline">,
+): Promise<{
+  merged: number;
+  booked: number;
+  questionsOpened: number;
+  incomplete: boolean;
+}> {
+  const purchaseIds = [...new Set(hints.purchaseIds ?? [])];
+  const transactionIds = [...new Set(hints.transactionIds ?? [])];
+  const vendorIds = [...new Set(hints.vendorIds ?? [])];
+  if (!purchaseIds.length && !transactionIds.length && !vendorIds.length) {
+    return { merged: 0, booked: 0, questionsOpened: 0, incomplete: false };
+  }
+
+  const stopAtMs = claim
+    ? claim.deadline.getTime() - CONVERGE_PAGE_HEADROOM_MS
+    : null;
+  const actor = systemActor();
+  const q = repositoryQueries(db);
+
+  // Always dismiss stale finance questions when finance records change or delete.
+  await dismissStaleDuplicatePurchaseQuestions(db);
+  await dismissStaleGroupedDuplicateSettlementReviews(db);
+
+  const page = financePage(DEFAULT_MAX_FINANCE_MERGES, stopAtMs);
+  let incomplete = await convergeTargetedSplitOrderPayments(
+    db,
+    purchaseIds,
+    vendorIds,
+    page,
+    actor,
+  );
+
+  const distinctPairs = await loadDistinctFinancePairs(db);
+  await convergeTargetedTwinTransactions(
+    db,
+    transactionIds,
+    purchaseIds,
+    distinctPairs,
+    page,
+    actor,
+  );
+
+  const purchaseWindowIds = new Set<string>(purchaseIds);
+  if (transactionIds.length) {
+    const { rows: allocRows } = await q.execute<{ purchase_id: string }>(sql`
+      SELECT DISTINCT fa."purchaseId"::text AS purchase_id
+      FROM "FinancialTransactionAllocation" fa
+      WHERE fa."transactionId" = ANY(${uuidArrayParam(transactionIds)})
+        AND ${notDeleted("fa")}
+    `);
+    for (const row of allocRows) purchaseWindowIds.add(row.purchase_id);
+  }
+  await convergeTargetedDuplicatePurchases(
+    db,
+    purchaseWindowIds,
+    distinctPairs,
+    page,
+    actor,
+  );
+
+  // 3b. Grouped duplicate-settlement review cards for changed Purchases.
+  let questionsOpened = 0;
+  for (const orderId of purchaseWindowIds) {
+    if (stopAtMs !== null && Date.now() >= stopAtMs) {
+      incomplete = true;
+      break;
+    }
+    const opened = await openGroupedDuplicateSettlementReview(
+      db,
+      parseEntityId("purchase", orderId),
+    );
+    if (opened.kind === "review_opened" && opened.opened) questionsOpened += 1;
+  }
+
+  const credits = await convergeTargetedCredits(
+    db,
+    purchaseWindowIds,
+    transactionIds,
+    claim,
+    stopAtMs,
+  );
+  if (credits.incomplete) incomplete = true;
+
+  const pageResult = page.result();
+  if (pageResult.remaining > 0) incomplete = true;
+
+  return {
+    merged: pageResult.applied,
+    booked: credits.booked,
+    questionsOpened,
+    incomplete,
+  };
 }

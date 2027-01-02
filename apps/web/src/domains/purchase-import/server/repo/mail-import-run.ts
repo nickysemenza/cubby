@@ -22,6 +22,7 @@ import {
   parseEntityId,
   runEntityId,
   type RunId,
+  type ShopOrderId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
 import {
@@ -45,6 +46,7 @@ import {
   ENDED_RUN_STATUSES,
   runStatusEnded,
 } from "@cubby/schemas/run-work-progress";
+import { shipmentTrackingComparisonKey } from "@cubby/schemas/shipment-fields";
 import { feedbackAuthority } from "@cubby/schemas/suggestion";
 import { QUIET_HOURS_END } from "@cubby/schemas/values/client-constants";
 import { sha256Hex, sha256Uuid } from "@cubby/schemas/values/sha256";
@@ -137,6 +139,7 @@ import {
 } from "~/domains/run/server/repo/ensure-run";
 import { scheduleCoordinatorExecution } from "~/domains/run/server/repo/run-control";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
+import { shipmentTrackingComparisonKeySql } from "~/domains/shipment/server/repo/shipment-identity-sql";
 import { mapConcurrently } from "~/lib/concurrency-limiter";
 import {
   admissionClockOffset,
@@ -4644,13 +4647,31 @@ export async function importPendingEmails(
     prioritySenders?: PrioritySenderCursor | null;
     /** Run the front of the queue alone, without the recheck sweep. */
     newestOnly?: boolean;
+    /** Restrict the unsettled recheck pass to these exact Email IDs (targeted mode). */
+    targetEmailIds?: readonly EmailId[];
+    /** Skip deploy-only capability upgrades when running a targeted change check. */
+    skipCapabilityRecheck?: boolean;
     claim?: PassDeadline;
   } = {},
 ) {
-  const pendingStart = options.pending ?? pendingAdmissionCursor.parse({});
-  const priorityStart = prioritySenderCursor.parse(
-    options.prioritySenders ?? {},
-  );
+  const targeted = options.targetEmailIds !== undefined;
+  const pendingStart = targeted
+    ? pendingAdmissionCursor.parse({ done: true })
+    : (options.pending ?? pendingAdmissionCursor.parse({}));
+  const priorityStart = targeted
+    ? prioritySenderCursor.parse({ done: true })
+    : prioritySenderCursor.parse(options.prioritySenders ?? {});
+  if (targeted && options.targetEmailIds!.length === 0) {
+    return {
+      errors: [],
+      after: null,
+      resume: null,
+      pending: pendingStart,
+      prioritySenders: priorityStart,
+      sweepDone: true,
+      capacityReached: false,
+    };
+  }
   if (!(await hasMailImportRunCapacity(db))) {
     return {
       errors: [],
@@ -4745,6 +4766,9 @@ export async function importPendingEmails(
               ]),
               isNull(emailTable.runId),
             ),
+            options.targetEmailIds
+              ? inArray(emailTable.id, [...options.targetEmailIds])
+              : undefined,
             options.after
               ? gt(emailTable.id, emailId.parse(options.after))
               : undefined,
@@ -4810,8 +4834,16 @@ export async function importPendingEmails(
   const finished = new Set(checkpoint.finished);
   const timedOut = new Set(checkpoint.timedOut);
   const pageIds = sql`${emailTable.id} = ANY(${uuidArrayParam(page.map(({ id }) => id))})`;
-  const admit = (input: MailImportAdmission) =>
-    admitRecheck(db, input, options.claim);
+  let unsettledAdmitted = 0;
+  const admit = async (input: MailImportAdmission) => {
+    const runs = await admitRecheck(db, input, options.claim);
+    for (const entry of runs) {
+      if (!entry.created) continue;
+      const parsed = mailResearchRunInput.safeParse(entry.row.input);
+      unsettledAdmitted += parsed.success ? parsed.data.sources.length : 1;
+    }
+    return runs;
+  };
   const admitBatch = batchAdmission({ finished, timedOut, errors });
   let steps: RetainedPageStep[] = [];
   /** A checkpoint stage ends with its last step, so a resume repeats it whole. */
@@ -5379,6 +5411,7 @@ export async function importPendingEmails(
         steps = mailboxSteps(target, actorId).filter(
           ({ stage }) =>
             stage >= checkpoint.stage &&
+            (!options.skipCapabilityRecheck || stage !== 3) &&
             // The sender recheck has nothing to read without an identity.
             (stage !== 4 || recheckIdentities.length > 0),
         );
@@ -5391,6 +5424,16 @@ export async function importPendingEmails(
       completeStep();
       if (!steps.length && !mailboxes?.length) break;
     }
+    return {
+      errors,
+      after,
+      resume: null,
+      pending,
+      prioritySenders,
+      sweepDone: after === null,
+      capacityReached: false,
+      unsettledAdmitted,
+    };
   } catch (error) {
     if (
       !(error instanceof PassPageBudgetError) &&
@@ -5409,15 +5452,383 @@ export async function importPendingEmails(
       prioritySenders,
       sweepDone: false,
       capacityReached: error instanceof MailImportCapacityReachedError,
+      unsettledAdmitted,
     };
   }
+}
+
+type TargetedUnsettledEmailHints = {
+  emailIds?: readonly EmailId[];
+  senders?: readonly string[];
+  orderKeys?: readonly string[];
+  trackingNumbers?: readonly string[];
+  vendorIds?: readonly VendorId[];
+  purchaseIds?: readonly string[];
+  shopOrderIds?: readonly ShopOrderId[];
+  transactionIds?: readonly string[];
+};
+
+type ExpandedTargetedEmailHints = {
+  directEmailIds: EmailId[];
+  uniqueSenders: Set<string>;
+  uniqueOrderKeys: string[];
+  trackingKeys: string[];
+  uniqueVendorIds: VendorId[];
+  uniquePurchaseIds: string[];
+  transactionIds: string[];
+};
+
+async function expandTargetedUnsettledEmailHints(
+  db: Database,
+  hints: TargetedUnsettledEmailHints,
+): Promise<ExpandedTargetedEmailHints | null> {
+  const directEmailIds = [...new Set(hints.emailIds ?? [])];
+  const senders = [
+    ...new Set(
+      (hints.senders ?? [])
+        .map((value) => senderAddress(value))
+        .filter((value): value is string => Boolean(value)),
+    ),
+  ];
+  const orderKeys = [
+    ...new Set(
+      (hints.orderKeys ?? [])
+        .map((value) => normalizeOrderKey(value))
+        .filter((value) => value.length > 0),
+    ),
+  ];
+  const trackingKeys = [
+    ...new Set(
+      (hints.trackingNumbers ?? [])
+        .map((value) => shipmentTrackingComparisonKey(value))
+        .filter((value) => value.length > 0),
+    ),
+  ];
+  const vendorIds = [...new Set(hints.vendorIds ?? [])];
+  const purchaseIds = [...new Set(hints.purchaseIds ?? [])];
+  const shopOrderIds = [...new Set(hints.shopOrderIds ?? [])];
+  const transactionIds = [...new Set(hints.transactionIds ?? [])];
+
+  if (
+    !directEmailIds.length &&
+    !senders.length &&
+    !orderKeys.length &&
+    !trackingKeys.length &&
+    !vendorIds.length &&
+    !purchaseIds.length &&
+    !shopOrderIds.length &&
+    !transactionIds.length
+  ) {
+    return null;
+  }
+
+  if (shopOrderIds.length) {
+    const { rows: soRows } = await getDb(db).execute<{
+      display_name: string | null;
+      shop_order_id: string | null;
+      shopify_order_id: string | null;
+      vendor_id: string | null;
+      linked_purchase_id: string | null;
+      raw_order_number: string | null;
+    }>(sql`
+      SELECT
+        so."displayName" AS display_name,
+        so."shopOrderId" AS shop_order_id,
+        so."shopifyOrderId" AS shopify_order_id,
+        so."vendorId"::text AS vendor_id,
+        so."linkedPurchaseId"::text AS linked_purchase_id,
+        coalesce(
+          so."rawPayload"->>'order_number',
+          so."rawPayload"->>'orderNumber',
+          so."rawPayload"->>'name'
+        ) AS raw_order_number
+      FROM "ShopOrder" so
+      WHERE so.id = ANY(${uuidArrayParam(shopOrderIds)})
+    `);
+    for (const row of soRows) {
+      for (const candidate of [
+        row.display_name,
+        row.shop_order_id,
+        row.shopify_order_id,
+        row.raw_order_number,
+      ]) {
+        const key = candidate?.trim() ? normalizeOrderKey(candidate) : "";
+        if (key) orderKeys.push(key);
+      }
+      if (row.vendor_id) vendorIds.push(parseEntityId("vendor", row.vendor_id));
+      if (row.linked_purchase_id) purchaseIds.push(row.linked_purchase_id);
+    }
+  }
+
+  const uniquePurchaseIds = [...new Set(purchaseIds)];
+  if (uniquePurchaseIds.length) {
+    const { rows: pRows } = await getDb(db).execute<{
+      order_id: string | null;
+      vendor_id: string | null;
+    }>(sql`
+      SELECT p."orderId" AS order_id, p."vendorId"::text AS vendor_id
+      FROM "Purchase" p
+      WHERE p.id = ANY(${uuidArrayParam(uniquePurchaseIds)})
+    `);
+    for (const row of pRows) {
+      const key = row.order_id?.trim() ? normalizeOrderKey(row.order_id) : "";
+      if (key) orderKeys.push(key);
+      if (row.vendor_id) vendorIds.push(parseEntityId("vendor", row.vendor_id));
+    }
+  }
+
+  const uniqueOrderKeys = [...new Set(orderKeys)];
+  const uniqueVendorIds = [...new Set(vendorIds)];
+  const uniqueSenders = new Set(senders);
+  if (uniqueVendorIds.length) {
+    const { rows: vRows } = await getDb(db).execute<{
+      senders: string[] | null;
+    }>(sql`
+      SELECT v."orderEmailSenders" AS senders
+      FROM "Vendor" v
+      WHERE v.id = ANY(${uuidArrayParam(uniqueVendorIds)})
+    `);
+    for (const row of vRows) {
+      for (const s of row.senders ?? []) {
+        const norm = senderAddress(s);
+        if (norm) uniqueSenders.add(norm);
+      }
+    }
+  }
+
   return {
+    directEmailIds,
+    uniqueSenders,
+    uniqueOrderKeys,
+    trackingKeys,
+    uniqueVendorIds,
+    uniquePurchaseIds,
+    transactionIds,
+  };
+}
+
+function buildTargetedUnsettledEmailPredicates(
+  expanded: ExpandedTargetedEmailHints,
+): SQL[] {
+  const {
+    directEmailIds,
+    uniqueSenders,
+    uniqueOrderKeys,
+    trackingKeys,
+    uniqueVendorIds,
+    uniquePurchaseIds,
+    transactionIds,
+  } = expanded;
+  const predicates: SQL[] = [];
+  if (directEmailIds.length) {
+    predicates.push(sql`e.id = ANY(${uuidArrayParam(directEmailIds)})`);
+  }
+  if (uniqueSenders.size) {
+    // Uses `Email_sender_address_idx`.
+    predicates.push(
+      sql`${senderAddressSql(sql`e.sender`)} = ANY(${textArrayParam([...uniqueSenders])})`,
+    );
+  }
+  if (uniqueOrderKeys.length) {
+    predicates.push(
+      sql`(jsonb_typeof(e."orderKeys") = 'array' AND e."orderKeys" ?| ${textArrayParam(uniqueOrderKeys)})`,
+    );
+  }
+  if (trackingKeys.length) {
+    predicates.push(sql`EXISTS (
+      SELECT 1
+      FROM "EmailTrackingRef" etr
+      WHERE etr."emailId" = e.id
+        AND ${shipmentTrackingComparisonKeySql(sql`etr."normalizedNumber"`)} = ANY(${textArrayParam(trackingKeys)})
+    )`);
+  }
+
+  // Match every `waitingOn` evidence kind from the Email's newest completed
+  // `target_outcome` (`mailOutcome.judgment.waitingOn`), mirroring
+  // `newestWaitOutcome` so keyless waits never silently miss.
+  const waitPredicates: SQL[] = [];
+  if (uniqueVendorIds.length) {
+    waitPredicates.push(
+      sql`o.result #>> '{mailOutcome,judgment,waitingOn,vendorId}' = ANY(${textArrayParam(uniqueVendorIds)})`,
+    );
+  }
+  if (uniqueOrderKeys.length) {
+    waitPredicates.push(
+      sql`(o.result #>> '{mailOutcome,judgment,waitingOn,kind}' = ${"order"}
+        AND ${normalizedOrderIdSql(sql`coalesce(o.result #>> '{mailOutcome,judgment,waitingOn,orderId}', '')`)} = ANY(${textArrayParam(uniqueOrderKeys)}))`,
+    );
+  }
+  if (uniquePurchaseIds.length) {
+    waitPredicates.push(
+      sql`(o.result #>> '{mailOutcome,judgment,waitingOn,kind}' = ${"purchase"}
+        AND o.result #>> '{mailOutcome,judgment,waitingOn,purchaseId}' = ANY(${textArrayParam(uniquePurchaseIds)}))`,
+    );
+  }
+  if (directEmailIds.length) {
+    waitPredicates.push(
+      sql`(o.result #>> '{mailOutcome,judgment,waitingOn,kind}' = ${"email"}
+        AND o.result #>> '{mailOutcome,judgment,waitingOn,emailId}' = ANY(${textArrayParam(directEmailIds)}))`,
+    );
+  }
+  if (transactionIds.length) {
+    waitPredicates.push(sql`(
+      o.result #>> '{mailOutcome,judgment,waitingOn,kind}' = ${"payment"}
+      AND o.result #>> '{mailOutcome,judgment,waitingOn,amountMinor}' IS NOT NULL
+      AND o.result #>> '{mailOutcome,judgment,waitingOn,on}' IS NOT NULL
+      AND EXISTS (
+        SELECT 1
+        FROM "FinancialTransaction" t
+        WHERE t.id = ANY(${uuidArrayParam(transactionIds)})
+          AND ${notDeleted("t")}
+          AND t."amountMinor" = (o.result #>> '{mailOutcome,judgment,waitingOn,amountMinor}')::bigint
+          AND coalesce(t."postedDate", t."transactionDate")
+            BETWEEN (o.result #>> '{mailOutcome,judgment,waitingOn,on}')::date - 14
+            AND (o.result #>> '{mailOutcome,judgment,waitingOn,on}')::date + 14
+          AND (
+            o.result #>> '{mailOutcome,judgment,waitingOn,accountId}' IS NULL
+            OR t."accountId"::text = o.result #>> '{mailOutcome,judgment,waitingOn,accountId}'
+          )
+      )
+    )`);
+  }
+  if (waitPredicates.length) {
+    predicates.push(sql`EXISTS (
+      SELECT 1
+      FROM "RunOperation" o
+      WHERE o.kind = 'target_outcome'
+        AND o.state = ${sqlEnumConstant(runStatus, runStatus.enum.completed)}
+        AND o."hasMailOutcome" = true
+        AND o."targetEntityId" = e.id
+        AND o.result #>> '{mailOutcome,checksum}' = e.checksum
+        AND o.result #>> '{mailOutcome,judgment,kind}' = ${"unresolved"}
+        AND jsonb_typeof(o.result #> '{mailOutcome,judgment,waitingOn}') = 'object'
+        AND NOT EXISTS (
+          SELECT 1
+          FROM "RunOperation" newer
+          WHERE newer.kind = 'target_outcome'
+            AND newer.state = ${sqlEnumConstant(runStatus, runStatus.enum.completed)}
+            AND newer."targetEntityKind" = ${sqlEnumConstant(entitySchema, entitySchema.enum.email)}
+            AND newer."targetEntityId" = e.id
+            AND (newer."completedAt", newer.id) > (o."completedAt", o.id)
+        )
+        AND (${sql.join(waitPredicates, sql` OR `)})
+    )`);
+  }
+  return predicates;
+}
+
+/**
+ * Targeted equivalent of the `unsettled_emails` sweep: resolves only live,
+ * non-completed related Emails matching changed senders, order keys, tracking
+ * numbers, vendors, purchases, shop orders, transactions, or direct Email IDs
+ * (using indexed lookups and the authoritative `target_outcome` `waitingOn`
+ * structure) and runs the exact same per-page admission stages (0, 1, 2a, 2b,
+ * 4) as `importPendingEmails`.
+ */
+export async function recheckTargetedUnsettledEmails(
+  db: Database,
+  hints: TargetedUnsettledEmailHints,
+  claim?: PassDeadline,
+): Promise<{
+  emailsChecked: number;
+  errors: readonly unknown[];
+  capacityReached: boolean;
+  incomplete: boolean;
+}> {
+  const expanded = await expandTargetedUnsettledEmailHints(db, hints);
+  if (!expanded) {
+    return {
+      emailsChecked: 0,
+      errors: [],
+      capacityReached: false,
+      incomplete: false,
+    };
+  }
+  const predicates = buildTargetedUnsettledEmailPredicates(expanded);
+  if (!predicates.length) {
+    return {
+      emailsChecked: 0,
+      errors: [],
+      capacityReached: false,
+      incomplete: false,
+    };
+  }
+
+  const MAX_TARGETED_EMAILS = 250;
+  const { rows: matchedRows } = await getDb(db).execute<{ id: string }>(sql`
+    SELECT DISTINCT e.id::text AS id
+    FROM "Email" e
+    WHERE ${notDeleted("e")}
+      AND e."orderMailId" IS NOT NULL
+      AND e.classification = ${"related"}
+      AND (e.status <> ALL(${textArrayParam(["completed", "excluded", "deleted"])}) OR e."runId" IS NULL)
+      AND (${sql.join(predicates, sql` OR `)})
+    ORDER BY id
+    LIMIT ${MAX_TARGETED_EMAILS + 1}
+  `);
+  const hitRowCap = matchedRows.length > MAX_TARGETED_EMAILS;
+  const matchedIds = matchedRows
+    .slice(0, MAX_TARGETED_EMAILS)
+    .map((row) => parseEntityId("email", row.id));
+  if (!matchedIds.length) {
+    return {
+      emailsChecked: 0,
+      errors: [],
+      capacityReached: false,
+      incomplete: false,
+    };
+  }
+
+  const errors: unknown[] = [];
+  let capacityReached = false;
+  let incomplete = hitRowCap;
+  const deadlineMs = claim
+    ? claim.deadline instanceof Date
+      ? claim.deadline.getTime()
+      : claim.deadline
+    : null;
+  // Keep each targeted batch strictly below `MAIL_IMPORT_SOURCE_CAP` so
+  // `importPendingEmails` never mistakes a full batch for an unfinished page.
+  const TARGETED_MAIL_BATCH_SIZE = Math.max(1, MAIL_IMPORT_SOURCE_CAP - 1);
+  for (
+    let offset = 0;
+    offset < matchedIds.length;
+    offset += TARGETED_MAIL_BATCH_SIZE
+  ) {
+    if (deadlineMs !== null && Date.now() >= deadlineMs) {
+      incomplete = true;
+      break;
+    }
+    const batch = matchedIds.slice(offset, offset + TARGETED_MAIL_BATCH_SIZE);
+    const result = await importPendingEmails(db, {
+      targetEmailIds: batch,
+      skipCapabilityRecheck: true,
+      learnSenders: true,
+      after: null,
+      claim,
+    });
+    errors.push(...result.errors);
+    if (result.errors.length > 0) {
+      incomplete = true;
+    }
+    if (result.capacityReached) {
+      capacityReached = true;
+      incomplete = true;
+      break;
+    }
+    if (
+      !result.sweepDone ||
+      !result.pending.done ||
+      !result.prioritySenders.done
+    ) {
+      incomplete = true;
+      break;
+    }
+  }
+  return {
+    emailsChecked: matchedIds.length,
     errors,
-    after,
-    resume: null,
-    pending,
-    prioritySenders,
-    sweepDone: after === null,
-    capacityReached: false,
+    capacityReached,
+    incomplete,
   };
 }

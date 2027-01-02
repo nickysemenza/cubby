@@ -1,8 +1,5 @@
+import { productFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/product";
 import { buildActorContext } from "@cubby/schemas/context";
-import {
-  productOut as productTopLevelOut,
-  productDetailOut as productWithFoodOut,
-} from "@cubby/schemas/entities/product";
 import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
 import { mealFoodEntryOut, mealRecipeOut } from "@cubby/schemas/meal";
 import {
@@ -51,6 +48,9 @@ import {
   registerMcpTools,
 } from "./tools/tool-registration";
 import { createMcpClientValidator } from "./validation";
+
+const productTopLevelOut = productFieldEnvelopeSchemas.output;
+const productWithFoodOut = productFieldEnvelopeSchemas.detail;
 
 type ExecuteEntity = McpEntityExecutor;
 

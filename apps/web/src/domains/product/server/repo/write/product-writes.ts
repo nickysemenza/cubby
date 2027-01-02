@@ -1,9 +1,9 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import {
-  type ProductCreateInput,
-  type ProductUpdateInput,
-} from "@cubby/schemas/entities/product";
 import type { ImageRawOut as RawImageOutput } from "@cubby/schemas/entity-contracts/image";
+import type {
+  ProductCreateInput,
+  ProductUpdateInput,
+} from "@cubby/schemas/entity-contracts/product";
 import {
   ingredientShortcode,
   productShortcode,

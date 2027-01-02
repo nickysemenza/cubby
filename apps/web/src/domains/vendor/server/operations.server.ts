@@ -1,4 +1,4 @@
-import { vendorOut } from "@cubby/schemas/entities/vendor";
+import { vendorFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/vendor";
 import type { fetchVendorLogoInput } from "@cubby/schemas/vendor";
 import { mergeVendorsOut } from "@cubby/schemas/vendor";
 
@@ -16,6 +16,8 @@ import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { executeEntityAs } from "~/server/entity-kernel/execute";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
+
+const vendorOut = vendorFieldEnvelopeSchemas.output;
 
 /** The logo writer registers its change inside the attachment transaction. */
 async function fetchVendorLogoWorkflow(
@@ -41,7 +43,10 @@ export const vendorHandlers = implementOperationDomain(vendorContract, {
   setSender: async (context, input) => {
     const receipt = await withTransactionDatabase(context.db, async (db) => {
       const saved = await setSenderAttribution(db, input, context.actorContext);
-      await wakeSenderRecheck(db);
+      await wakeSenderRecheck(db, {
+        senders: [input.sender],
+        vendorIds: saved.affectedVendorIds,
+      });
       return saved;
     });
     return {

@@ -1,19 +1,13 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 
-import { RecipeInsightsPage } from "#web/route-page/recipe/ui/recipe-insights";
-import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
-import { pageTitle } from "~/lib/page-title";
-
+// Legacy `/recipes/insights` links open the Insights view inside Recipes.
 export const Route = createFileRoute("/_authenticated/recipes/insights")({
-  // Starts both recipe reads; each panel streams as its read lands.
-  loader: ({ context }) => {
-    void context.queryClient.prefetchQuery(
-      recipe.getIngredientCooccurrence.queryOptions({ minEdgeWeight: 2 }),
-    );
-    void context.queryClient.prefetchQuery(
-      recipe.getIngredientUsage.queryOptions({}),
-    );
+  beforeLoad: () => {
+    // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
+    throw redirect({
+      to: "/recipes",
+      search: { view: "insights" },
+      replace: true,
+    });
   },
-  component: RecipeInsightsPage,
-  head: () => ({ meta: [{ title: pageTitle("Recipe insights") }] }),
 });

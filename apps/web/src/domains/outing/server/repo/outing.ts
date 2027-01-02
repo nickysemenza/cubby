@@ -2,7 +2,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import type {
   OutingCreateInput,
   OutingUpdateInput,
-} from "@cubby/schemas/entities/outing";
+} from "@cubby/schemas/entity-contracts/outing";
 import { outingRawOut as rawOutingOut } from "@cubby/schemas/entity-contracts/outing";
 import {
   type ArtistId,

@@ -1,4 +1,4 @@
-import { type RecipeCreateInput } from "@cubby/schemas/entities/recipe";
+import type { RecipeCreateInput } from "@cubby/schemas/entity-contracts/recipe";
 import { buildNutrition } from "@cubby/schemas/nutrition";
 import { asc, eq } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";

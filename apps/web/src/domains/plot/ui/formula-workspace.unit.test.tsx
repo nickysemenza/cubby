@@ -6,7 +6,6 @@ import {
   type PlotMetricDescriptor,
   type PlotQueryOutput,
   type PlotSeriesOut,
-  type PlotSeriesRequest,
 } from "@cubby/schemas/plot";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -16,8 +15,6 @@ import * as echart from "~/ui/data-ink/echarts";
 import { filterAuthorizedPlotStarters } from "./formula-starters-panel";
 import {
   FormulaWorkspace,
-  buildFormulaSeriesDescriptors,
-  createUniqueFormulaId,
   resolveFormulaDependencySeries,
 } from "./formula-workspace";
 
@@ -49,11 +46,6 @@ const REFUND_RATE_FORMULA: PlotFormulaRequest = {
     root: 3,
   },
 };
-
-const BASE_SERIES_REQUESTS: PlotSeriesRequest[] = [
-  { seriesKey: "credits", metric: "expense.spending_credits" },
-  { seriesKey: "gross", metric: "expense.spending_gross" },
-];
 
 function makeFinanceQueryOutput(
   formulas: readonly PlotFormulaRequest[],
@@ -185,32 +177,6 @@ describe("FormulaWorkspace helpers", () => {
     expect(nonHealthStarters.some((s) => s.domain === "shipments")).toBe(true);
   });
 
-  it("flags unauthorized series in buildFormulaSeriesDescriptors", () => {
-    const { descriptors, deniedRequestIds } = buildFormulaSeriesDescriptors(
-      [
-        { seriesKey: "gross", metric: "expense.spending_gross" },
-        { seriesKey: "sleep", metric: "health.sleep_duration" },
-      ],
-      FINANCE_ONLY_METRICS,
-    );
-    expect(deniedRequestIds.has("sleep")).toBe(true);
-    expect(deniedRequestIds.has("gross")).toBe(false);
-    expect(descriptors.find((d) => d.requestId === "sleep")?.authorized).toBe(
-      false,
-    );
-    expect(descriptors.find((d) => d.requestId === "gross")?.authorized).toBe(
-      true,
-    );
-  });
-
-  it("creates unique formula IDs without colliding with series keys or existing formulas", () => {
-    const used = new Set(["gross", "refund-rate", "refund-rate-copy"]);
-    expect(createUniqueFormulaId("gross", used)).toBe("gross-2");
-    expect(createUniqueFormulaId("refund-rate-copy", used)).toBe(
-      "refund-rate-copy-2",
-    );
-  });
-
   it("resolves formula dependencies by seriesId and falls back cleanly to requestId/breakdownKey", () => {
     const output = makeFinanceQueryOutput([REFUND_RATE_FORMULA]);
     const deps = output.formulas![0]!.formula.dependencies;
@@ -235,12 +201,9 @@ describe("FormulaWorkspace", () => {
     render(
       <FormulaWorkspace
         metrics={FINANCE_ONLY_METRICS}
-        series={BASE_SERIES_REQUESTS}
         formulas={[REFUND_RATE_FORMULA]}
         data={data}
-        granularity="month"
         onStarter={vi.fn()}
-        onChange={vi.fn()}
         onInspect={onInspect}
       />,
     );
@@ -251,6 +214,18 @@ describe("FormulaWorkspace", () => {
     expect(within(card).getByText("16%")).toBeTruthy();
     expect(within(card).getByText("Ratio of sums")).toBeTruthy();
     expect(within(card).getByTestId("mock-sparkline")).toBeTruthy();
+
+    // Zero formula editor controls are rendered.
+    expect(screen.queryByRole("button", { name: /New formula/i })).toBeNull();
+    expect(
+      within(card).queryByRole("button", { name: /Edit Refund rate/i }),
+    ).toBeNull();
+    expect(
+      within(card).queryByRole("button", { name: /Copy Refund rate/i }),
+    ).toBeNull();
+    expect(
+      within(card).queryByRole("button", { name: /Remove Refund rate/i }),
+    ).toBeNull();
 
     // Whole-window drills into both Numerator and Denominator.
     fireEvent.click(
@@ -302,12 +277,9 @@ describe("FormulaWorkspace", () => {
     const { rerender } = render(
       <FormulaWorkspace
         metrics={FINANCE_ONLY_METRICS}
-        series={BASE_SERIES_REQUESTS}
         formulas={[REFUND_RATE_FORMULA]}
         data={partialData}
-        granularity="month"
         onStarter={vi.fn()}
-        onChange={vi.fn()}
         onInspect={vi.fn()}
       />,
     );
@@ -324,12 +296,9 @@ describe("FormulaWorkspace", () => {
     rerender(
       <FormulaWorkspace
         metrics={FINANCE_ONLY_METRICS}
-        series={BASE_SERIES_REQUESTS}
         formulas={[REFUND_RATE_FORMULA]}
         data={deniedData}
-        granularity="month"
         onStarter={vi.fn()}
-        onChange={vi.fn()}
         onInspect={vi.fn()}
       />,
     );
@@ -340,48 +309,20 @@ describe("FormulaWorkspace", () => {
     ).toBeTruthy();
   });
 
-  it("supports starter selection, edit a copy, and formula edit/copy/remove callbacks", () => {
+  it("supports authorized starter selection without any formula editing or copy controls", () => {
     vi.spyOn(echart, "EChart").mockImplementation(() => <span />);
     const onStarter = vi.fn<(starter: PlotFormulaStarter) => void>();
-    const onChange = vi.fn<(formulas: PlotFormulaRequest[]) => void>();
     const data = makeFinanceQueryOutput([REFUND_RATE_FORMULA]);
 
     render(
       <FormulaWorkspace
         metrics={FINANCE_ONLY_METRICS}
-        series={BASE_SERIES_REQUESTS}
         formulas={[REFUND_RATE_FORMULA]}
         data={data}
-        granularity="month"
         onStarter={onStarter}
-        onChange={onChange}
         onInspect={vi.fn()}
       />,
     );
-
-    // Copy active formula -> onChange receives original + unique clone.
-    fireEvent.click(screen.getByRole("button", { name: "Copy Refund rate" }));
-    expect(onChange).toHaveBeenCalledTimes(1);
-    const afterCopy = onChange.mock.calls[0]![0];
-    expect(afterCopy).toHaveLength(2);
-    expect(afterCopy[1]!.id).toBe("refund-rate-copy");
-    expect(afterCopy[1]!.label).toBe("Refund rate (copy)");
-
-    // Edit active formula -> updates label and calls onChange replacing in place.
-    fireEvent.click(screen.getByRole("button", { name: "Edit Refund rate" }));
-    const nameInput = screen.getByLabelText("Formula name");
-    fireEvent.change(nameInput, { target: { value: "Return rate" } });
-    fireEvent.click(screen.getByRole("button", { name: "Apply formula" }));
-    expect(onChange).toHaveBeenCalledTimes(2);
-    const afterEdit = onChange.mock.calls[1]![0];
-    expect(afterEdit).toHaveLength(1);
-    expect(afterEdit[0]!.id).toBe("refund-rate");
-    expect(afterEdit[0]!.label).toBe("Return rate");
-
-    // Remove active formula -> calls onChange with empty list.
-    fireEvent.click(screen.getByRole("button", { name: "Remove Refund rate" }));
-    expect(onChange).toHaveBeenCalledTimes(3);
-    expect(onChange.mock.calls[2]![0]).toEqual([]);
 
     // Open Starters drawer: only finance starters appear (no Health/Coaching tabs).
     fireEvent.click(screen.getByRole("button", { name: /Starters \(/ }));
@@ -398,6 +339,13 @@ describe("FormulaWorkspace", () => {
       within(starterLibrary).getByRole("tab", { name: /Money/ }),
     ).toBeTruthy();
 
+    // No "Edit a copy" or custom formula editor actions appear anywhere.
+    expect(
+      within(starterLibrary).queryByRole("button", { name: /Edit a copy/i }),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: /New formula/i })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Formula editor" })).toBeNull();
+
     // Select a starter -> calls onStarter.
     const refundStarterBtn = within(starterLibrary).getByRole("button", {
       name: /Refund rate/,
@@ -405,29 +353,5 @@ describe("FormulaWorkspace", () => {
     fireEvent.click(refundStarterBtn);
     expect(onStarter).toHaveBeenCalledTimes(1);
     expect(onStarter.mock.calls[0]![0].domain).toBe("finance");
-
-    // Re-open Starters and click "Edit a copy" on a formula starter -> loads starter & opens editor with copy.
-    fireEvent.click(screen.getByRole("button", { name: /Starters \(/ }));
-    const libraryAgain = screen.getByRole("region", {
-      name: "Starter library",
-    });
-    const refundItem = within(libraryAgain)
-      .getByRole("button", { name: /Refund rate/ })
-      .closest("li")!;
-    fireEvent.click(
-      within(refundItem).getByRole("button", { name: "Edit a copy" }),
-    );
-    expect(onStarter).toHaveBeenCalledTimes(2);
-    const editor = screen.getByRole("region", { name: "Formula editor" });
-    expect(
-      within(editor).getByLabelText<HTMLInputElement>("Formula name").value,
-    ).toContain("(copy)");
-    const configure = within(editor).getByRole("button", {
-      name: /Configure .*sums/,
-    });
-    configure.focus();
-    expect(configure).toHaveFocus();
-    fireEvent.click(configure);
-    expect(configure).toHaveAttribute("aria-pressed", "true");
   });
 });

@@ -6,6 +6,8 @@ import type { ParseableSchema } from "./parseable-schema";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 import { type Entity } from "./entity";
+import placeEntity from "./entity-definitions/37-place.entity";
+import { parseEntityDeclarationMetadata } from "./entity-definitions/definition";
 import { entityFieldModels } from "./entity-fields";
 import {
   allEntities,
@@ -14,6 +16,7 @@ import {
   entityManifest,
   shortcodeEntities,
 } from "./entity-manifest";
+import { dataQualityLabel } from "./field-envelope-presentation";
 import { entitySummary } from "./generated/entity-summary.gen";
 
 const sorted = (xs: readonly string[]) => [...xs].sort();
@@ -75,8 +78,10 @@ describe("entity manifest", () => {
   // inline in an `if` branch) keeps every `expect` call unconditional from
   // the linter's point of view.
   async function expectInventoryTitleSchemaRejectsNull(titleField: string) {
-    const { inventoryDetailOut: inventoryWithLocationAndProductOut } =
-      await import("@cubby/schemas/entities/inventory");
+    const { inventoryFieldEnvelopeSchemas } =
+      await import("./generated/entity-field-envelopes.inventory.gen");
+    const inventoryWithLocationAndProductOut =
+      inventoryFieldEnvelopeSchemas.detail;
     // SAFETY: `titleField` is dynamic per entity (looped from
     // `entitySummary` across every entity), so it can't be a literal key of
     // this one entity's own shape type; index a `Record`-typed view instead.
@@ -145,5 +150,37 @@ describe("entity manifest", () => {
       ).toBeDefined();
       expect(titleSchema!.safeParse(null).success).toBe(false);
     }
+  });
+
+  it("rejects inline field filters that override columnId or pass non-plain objects", () => {
+    const valid = parseEntityDeclarationMetadata(placeEntity, "place-valid");
+    expect(valid.filters.descriptors.length).toBeGreaterThan(0);
+
+    const mutateFirstFilter = (filter: unknown) => ({
+      ...placeEntity,
+      model: {
+        ...placeEntity.model,
+        fields: placeEntity.model.fields.map((field) =>
+          field.key === "name" ? { ...field, filter } : field,
+        ),
+      },
+    });
+    expect(() =>
+      parseEntityDeclarationMetadata(
+        mutateFirstFilter({ columnId: "other" }),
+        "override-column-id",
+      ),
+    ).toThrow(/columnId/u);
+    expect(() =>
+      parseEntityDeclarationMetadata(
+        mutateFirstFilter(new Date()),
+        "non-plain-filter",
+      ),
+    ).toThrow(/filter/u);
+  });
+
+  it("uses own-property lookup in dataQualityLabel", () => {
+    expect(dataQualityLabel("complete")).toBe("Done");
+    expect(dataQualityLabel("toString")).toBe("Unsupported quality: toString");
   });
 });
