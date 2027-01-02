@@ -279,7 +279,8 @@ class LocalCacheStore implements CacheStore {
 
   publish(key: string, token: string, value: string) {
     const row = this.rows.get(key);
-    if (row?.token !== token) return false;
+    if (!row) return false;
+    if (row.token !== token) return row.value === value;
     this.rows.set(key, { value, token: null, leaseUntil: 0 });
     return true;
   }
@@ -512,8 +513,8 @@ export async function withAiResponseCache<T>(args: {
         );
         let claimExpired = false;
         yield* call(async () => {
-          const written = await store.publish(key, token, prepared.storedValue);
-          if (written) return true;
+          if (await store.publish(key, token, prepared.storedValue))
+            return "published" as const;
           return confirmPublishedOrExpired(store, key, prepared.storedValue);
         }).pipe(
           Effect.retry(
@@ -521,15 +522,20 @@ export async function withAiResponseCache<T>(args: {
               Schedule.addDelay(({ attempt }) => Effect.succeed(250 * attempt)),
             ),
           ),
-          Effect.tap((written) => {
-            if (written) return Effect.void;
+          Effect.tap((outcome) => {
+            if (outcome === "published") return Effect.void;
             claimExpired = true;
+            // Never delete the R2 blob when the key is busy ("unknown"):
+            // a forced claim keeps the prior committed pointer live until
+            // its replacement publishes, so deleting on busy could destroy
+            // a live answer.
+            if (outcome !== "expired") return Effect.void;
             return Effect.promise(() =>
               deleteUncommittedBlob(prepared.uploaded),
             );
           }),
           Effect.filterOrFail(
-            (written) => written,
+            (outcome) => outcome === "published",
             () =>
               new Thrown(
                 new Error(
@@ -683,17 +689,24 @@ class Deferral implements Rejection {
 /**
  * Confirm whether `storedValue` already committed before deleting an uploaded
  * R2 blob: an ambiguous RPC error after a committed DO publish makes a retried
- * `publish` return `false` because `claim_token` was already cleared.
+ * `publish` return `false` because `claim_token` was already cleared. Returns
+ * `"unknown"` when another caller holds an active lease (`busy`), because a
+ * forced claim keeps the prior committed pointer live until its replacement
+ * publishes and we must never delete a potentially live blob.
  */
 async function confirmPublishedOrExpired(
   store: CacheStore,
   key: string,
   storedValue: string,
-): Promise<boolean> {
+): Promise<"published" | "expired" | "unknown"> {
   const state = await store.readOrClaim(key, false);
-  if (state.kind === "hit") return state.value === storedValue;
-  if (state.kind === "claimed") await releaseClaim(store, key, state.token);
-  return false;
+  if (state.kind === "hit")
+    return state.value === storedValue ? "published" : "expired";
+  if (state.kind === "claimed") {
+    await releaseClaim(store, key, state.token);
+    return "expired";
+  }
+  return "unknown";
 }
 
 /**
@@ -783,11 +796,13 @@ async function publishUnwritten<T>(
       entry.storedValue = prepared.storedValue;
       entry.uploaded = prepared.uploaded;
     }
-    const written =
-      (await store.publish(key, token, prepared.storedValue)) ||
-      (await confirmPublishedOrExpired(store, key, prepared.storedValue));
-    if (!written) {
-      await deleteUncommittedBlob(prepared.uploaded);
+    const outcome = (await store.publish(key, token, prepared.storedValue))
+      ? ("published" as const)
+      : await confirmPublishedOrExpired(store, key, prepared.storedValue);
+    if (outcome !== "published") {
+      if (outcome === "expired") {
+        await deleteUncommittedBlob(prepared.uploaded);
+      }
       if (entry && unwritten.get(key) === entry) {
         entry.token = null;
         entry.storedValue = undefined;

@@ -259,7 +259,11 @@ export async function reportRunTargetDeviceWork(
       .from(runTable)
       .where(and(eq(runTable.id, runId), notDeleted(runTable)))
       .for("no key update");
-    if (!run || run.retiredAt || runStatusEnded(run.status))
+    if (
+      !run ||
+      run.retiredAt ||
+      (run.status !== "needs_review" && runStatusEnded(run.status))
+    )
       return { recorded: false };
     const targets = await tx
       .select({

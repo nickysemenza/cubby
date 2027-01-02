@@ -1059,7 +1059,9 @@ const analysisCausesQueries = (
       prepared,
     ),
     unattributedVendor: scopeAggregateQuery(
-      input.rowDimension === "vendor" ? and(where, missingVendor) : sql`false`,
+      input.rowDimension === "vendor" || input.columnDimension === "vendor"
+        ? and(where, missingVendor)
+        : sql`false`,
       prepared,
     ),
   };

@@ -275,6 +275,37 @@ describe("run.reportDeviceWork", () => {
     });
   });
 
+  it("still records device work reports while a photo Run is open in needs_review", async () => {
+    const database = getDb(ctx.db);
+    const { runShortcode, imageShortcode } = await seedPhotoRunTarget();
+    await database
+      .update(runTable)
+      .set({ status: "needs_review" })
+      .where(eq(runTable.shortcode, runShortcode));
+
+    const result = await reportRunTargetDeviceWork(ctx.db, {
+      run: runShortcode,
+      image: imageShortcode,
+      state: "failed",
+      error: "review retry failure",
+    });
+    expect(result).toEqual({ recorded: true });
+    const [row] = await database
+      .select({
+        deviceWorkState: photoRunImage.deviceWorkState,
+        deviceWorkError: photoRunImage.deviceWorkError,
+        deviceWorkAttempts: photoRunImage.deviceWorkAttempts,
+      })
+      .from(photoRunImage)
+      .innerJoin(runTable, eq(runTable.id, photoRunImage.runId))
+      .where(eq(runTable.shortcode, runShortcode));
+    expect(row).toEqual({
+      deviceWorkState: "failed",
+      deviceWorkError: "review retry failure",
+      deviceWorkAttempts: 1,
+    });
+  });
+
   it("refuses device work reports for a soft-deleted Run without mutating targets", async () => {
     const database = getDb(ctx.db);
     const { runShortcode, imageShortcode } = await seedPhotoRunTarget();

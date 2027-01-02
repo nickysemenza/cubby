@@ -709,8 +709,12 @@ describe("AI response cache", () => {
 
     it("deletes an uncommitted R2 blob when the claim expires before publish commits", async () => {
       const { bucket, store } = createMemoryR2Bucket();
-      const { namespace, stub } = createMemoryDoNamespace();
-      stub.publish.mockResolvedValueOnce(false);
+      const { namespace, rows, stub } = createMemoryDoNamespace();
+      stub.publish.mockImplementationOnce(async (key: string) => {
+        // Simulate lease expiration before publish committed.
+        rows.delete(key);
+        return false;
+      });
       const nsMock = vi
         .spyOn(cfEnv, "getAiResponseCacheNamespace")
         .mockReturnValue(namespace);
@@ -815,8 +819,9 @@ describe("AI response cache", () => {
         ).rejects.toBeInstanceOf(WorkDeferredError);
         expect(store.size).toBe(1);
 
-        // Simulate another worker holding the lease when the next job page retries.
-        rows.set(key, { value: null, token: "other-worker-lease" });
+        // Simulate the claim expiring with no active forced lease when the next
+        // job page retries (store confirms the value was never committed).
+        rows.set(key, { value: null, token: null });
         await expect(
           withWorkContext(() =>
             withAiResponseCache({
@@ -826,24 +831,57 @@ describe("AI response cache", () => {
               compute,
             }),
           ),
-        ).rejects.toBeInstanceOf(WorkDeferredError);
-        // The pre-uploaded uncommitted R2 blob was deleted.
-        expect(store.size).toBe(0);
+        ).resolves.toEqual({ choice: largeChoice });
+        // The pre-uploaded uncommitted R2 blob was deleted before recomputing,
+        // and the fresh compute uploaded a new blob.
+        expect(store.size).toBe(1);
         const publishCallsAfterExpiry = stub.publish.mock.calls.length;
+        expect(publishCallsAfterExpiry).toBe(5);
+      } finally {
+        nsMock.mockRestore();
+        r2Mock.mockRestore();
+      }
+    });
 
-        // A subsequent call while still busy must not waste another publish RPC
-        // with the expired token.
+    it("keeps a committed R2 blob when a forced claim makes the key busy after an RPC error", async () => {
+      const { bucket, store } = createMemoryR2Bucket();
+      const { namespace, rows, stub } = createMemoryDoNamespace();
+      let committedValue: string | null = null;
+      stub.publish.mockImplementationOnce(
+        async (key: string, token: string, value: string) => {
+          const row = rows.get(key);
+          if (row?.token === token) {
+            committedValue = value;
+            // Commit the pointer, then another caller takes a forced claim that
+            // preserves row.value until its replacement publishes.
+            rows.set(key, { value, token: "forced-claim-token" });
+          }
+          throw new Error("ambiguous rpc error after commit");
+        },
+      );
+      const nsMock = vi
+        .spyOn(cfEnv, "getAiResponseCacheNamespace")
+        .mockReturnValue(namespace);
+      const r2Mock = vi.spyOn(cfEnv, "getMediaBucket").mockReturnValue(bucket);
+      try {
+        const keyInput = input(`r2-busy-after-commit-${crypto.randomUUID()}`);
+        const largeChoice = "B".repeat(R2_OFFLOAD_THRESHOLD_BYTES + 512);
+        const compute = vi.fn(async () => ({ choice: largeChoice }));
+
         await expect(
-          withWorkContext(() =>
-            withAiResponseCache({
-              enabled: true,
-              keyInput,
-              validate,
-              compute,
-            }),
-          ),
+          withAiResponseCache({
+            enabled: true,
+            keyInput,
+            validate,
+            compute,
+          }),
         ).rejects.toBeInstanceOf(WorkDeferredError);
-        expect(stub.publish.mock.calls.length).toBe(publishCallsAfterExpiry);
+
+        // Even though the retry saw busy (unknown), the committed live R2 blob
+        // must NOT have been deleted.
+        expect(committedValue).not.toBeNull();
+        const pointer = parseR2CachePointer(committedValue!)!;
+        expect(store.has(pointer.key)).toBe(true);
       } finally {
         nsMock.mockRestore();
         r2Mock.mockRestore();

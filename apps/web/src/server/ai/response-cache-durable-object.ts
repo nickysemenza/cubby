@@ -107,14 +107,25 @@ export class AiResponseCacheDurableObject
     if (value.startsWith(R2_POINTER) && !isValidR2Pointer(value)) {
       throw new Error("Invalid R2 pointer value for AI response cache.");
     }
-    if (
-      !this.db
-        .select({ key: responses.key })
-        .from(responses)
-        .where(and(eq(responses.key, key), eq(responses.claimToken, token)))
-        .get()
-    )
-      return false;
+    const existing = this.db
+      .select({
+        key: responses.key,
+        value: responses.value,
+        claimToken: responses.claimToken,
+      })
+      .from(responses)
+      .where(eq(responses.key, key))
+      .get();
+    if (!existing) return false;
+    if (existing.claimToken !== token) {
+      // Idempotent publish: if the stored value already matches `value`
+      // (e.g., an earlier attempt committed before an RPC error, even if
+      // another caller later took a forced claim), treat it as published.
+      return (
+        existing.value !== null &&
+        storedValue(this.db, key, existing.value) === value
+      );
+    }
     this.db.delete(responseChunks).where(eq(responseChunks.key, key)).run();
     const chunks = chunked(value);
     for (const [seq, chunk] of chunks.entries())

@@ -224,7 +224,7 @@ export function CommandMenuHost({
   load = loadCommandMenu,
 }: {
   ref: React.Ref<CommandMenuHandle>;
-  load?: typeof loadCommandMenu;
+  load?: () => Promise<{ default: CommandMenuComponent }>;
 }) {
   const [commandMenuOpen, setCommandMenuOpen] = React.useState(false);
   // Only fetch and mount the command menu chunk once it's first requested.
@@ -267,29 +267,32 @@ export function CommandMenuHost({
     setCommandMenuOpen(true);
   }, [ensureLoaded]);
 
-  // Shell-owned ⌘K (toggles) and `/` (opens when not typing in an input)
+  // Shell-owned ⌘K / Ctrl+K (toggles) and `/` (opens when not typing in an input)
   // hotkeys so shortcuts work before the lazily loaded menu has mounted.
   React.useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
       if (
         e.key === "k" &&
         (e.metaKey || e.ctrlKey) &&
         !e.altKey &&
         !e.shiftKey
       ) {
+        // When the palette is already open, cmdk's default vimBindings calls
+        // preventDefault() on Ctrl+K inside the focused dialog; allow the
+        // shell toggle to close it anyway.
+        if (e.defaultPrevented && !commandMenuOpen) return;
         e.preventDefault();
         if (!commandMenuOpen) markCommandMenuOpen();
         ensureLoaded();
         setCommandMenuOpen((prev) => !prev);
         return;
       }
+      if (e.defaultPrevented) return;
       if (
         e.key === "/" &&
         !e.metaKey &&
         !e.ctrlKey &&
         !e.altKey &&
-        !e.shiftKey &&
         !commandMenuOpen
       ) {
         const target = e.target;

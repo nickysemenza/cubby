@@ -1721,8 +1721,7 @@ export async function bookConnectedOrder(
           hit.exactNameMatch ||
           hit.convergenceTier === "review_queue" ||
           hit.proofTier === "inferred" ||
-          Boolean(hit.matchReason) ||
-          hit.convergenceTier === undefined),
+          Boolean(hit.matchReason)),
     );
     const resolution =
       proven.length === 1

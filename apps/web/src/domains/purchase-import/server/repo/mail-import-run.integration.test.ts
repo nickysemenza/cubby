@@ -5700,7 +5700,7 @@ describe("newest-first pending admission", () => {
       purpose: "mail_import",
       trigger: "scheduled",
       ledgerPartyId: party.id,
-      status: "dispatch_failed",
+      status: "completed",
     });
     await getDb(ctx.db)
       .update(run)
