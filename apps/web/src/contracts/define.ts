@@ -60,16 +60,6 @@ interface OperationContractDefaults {
 }
 
 /**
- * The most a member Pi session may do with this operation without the
- * member (ADR 0031, `server/mcp/member-pi-gate.ts`). `approve` stages the
- * exact call on an approval card; `never` keeps it out of Pi sessions even
- * with a card. Absent, a mutation is `approve` and a query runs as a read.
- * `auto` is not declarable: only a reversible non-money edit with Undo earns
- * it, which the gate decides from the call itself.
- */
-export type PiRiskDeclaration = "approve" | "never";
-
-/**
  * Projects input and output for generated clients. Entity kernel operations
  * use loose wire schemas while their handlers own per-entity validation.
  * A projection can narrow unused input surfaces.
@@ -106,8 +96,6 @@ interface OperationMember<
   readonly destructive?: true;
   readonly openWorld?: true;
   readonly modelBacked?: true;
-  /** Member Pi ceiling; see `PiRiskDeclaration`. */
-  readonly piRisk?: PiRiskDeclaration;
 }
 
 export interface QueryContract<

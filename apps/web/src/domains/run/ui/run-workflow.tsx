@@ -15,13 +15,7 @@ import {
 import { STALE_RUN_GRACE_MINUTES } from "@cubby/schemas/values/client-constants";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { Link } from "@tanstack/react-router";
-import {
-  type Dispatch,
-  type SetStateAction,
-  useId,
-  useRef,
-  useState,
-} from "react";
+import { useRef, useState } from "react";
 
 import { failureCodeTitle } from "~/domains/run/run-failure-label";
 import type { RunDetail } from "~/domains/run/run.contract";
@@ -40,7 +34,6 @@ import { Picker } from "~/ui/forms/picker";
 import { BreakdownIcon } from "~/ui/icons/breakdown.gen";
 import { ErrorIcon } from "~/ui/icons/error.gen";
 import { InfoIcon } from "~/ui/icons/info.gen";
-import { SendIcon } from "~/ui/icons/send.gen";
 import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
 import { Badge } from "~/ui/primitives/badge";
@@ -220,9 +213,6 @@ function LiveAgentWork({
   run,
   data,
   isPhotoRun,
-  isRepair,
-  prompt,
-  onPromptChange,
   traceFilter,
   onTraceFilterChange,
   highlightedEntityIds,
@@ -232,26 +222,13 @@ function LiveAgentWork({
   run: RunDetail;
   data: ReturnType<typeof useRunConsoleData>;
   isPhotoRun: boolean;
-  isRepair: boolean;
   /** Held by the workflow: this panel comes and goes with the agent. */
-  prompt: string;
-  onPromptChange: Dispatch<SetStateAction<string>>;
   traceFilter: TraceFilter;
   onTraceFilterChange: (next: TraceFilter) => void;
   highlightedEntityIds: ReadonlySet<string>;
   onHoverEntityIds: (ids: ReadonlySet<string>) => void;
   messageJump: { id: string } | null;
 }) {
-  const composerId = useId();
-  const promptRef = useRef(prompt);
-  promptRef.current = prompt;
-
-  const canSendPrompt =
-    data.active &&
-    data.hasAgent &&
-    data.agentSnapshot.phase !== "absent" &&
-    !isRepair;
-
   const phaseLabel = !data.active
     ? "History"
     : data.agentSnapshot.phase === "live"
@@ -344,52 +321,6 @@ function LiveAgentWork({
         messageJump={messageJump}
         onHoverEntityIds={onHoverEntityIds}
       />
-
-      {canSendPrompt ? (
-        <form
-          className="mt-1 flex items-center gap-2 border-t border-border pt-2.5"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const submitted = promptRef.current;
-            const trimmed = submitted.trim();
-            if (!trimmed) return;
-            data.promptMutation.mutate(trimmed, {
-              onSuccess: () => {
-                // Keep anything the member typed while the send was in flight.
-                onPromptChange((current) =>
-                  current === submitted ? "" : current,
-                );
-              },
-            });
-          }}
-        >
-          <label className="sr-only" htmlFor={composerId}>
-            Steer live agent
-          </label>
-          <input
-            id={composerId}
-            className="h-9 min-w-0 flex-1 rounded-control border border-input bg-sheet px-3 text-sm text-foreground placeholder:text-muted-foreground"
-            value={prompt}
-            onChange={(event) => onPromptChange(event.target.value)}
-            placeholder="Steer the live agent with a concise instruction…"
-          />
-          <Button
-            type="submit"
-            size="sm"
-            disabled={!prompt.trim() || data.promptMutation.isPending}
-          >
-            <SendIcon className="size-3.5" aria-hidden="true" />
-            Send
-          </Button>
-        </form>
-      ) : null}
-
-      {data.promptMutation.isError ? (
-        <ActionFailureNotice
-          title="Couldn't send the instruction"
-          error={data.promptMutation.error}
-        />
-      ) : null}
     </section>
   );
 }
@@ -845,7 +776,6 @@ function RunWorkflowBody({
   const data = useRunConsoleData(record, {
     loadHistory: isRepair || opening === "live",
   });
-  const [prompt, setPrompt] = useState("");
   const [traceFilter, setTraceFilter] = useState<TraceFilter>("all");
   const [highlightedEntityIds, setHighlightedEntityIds] = useState<
     ReadonlySet<string>
@@ -949,9 +879,6 @@ function RunWorkflowBody({
       run={run}
       data={data}
       isPhotoRun={isPhotoRun}
-      isRepair={isRepair}
-      prompt={prompt}
-      onPromptChange={setPrompt}
       traceFilter={traceFilter}
       onTraceFilterChange={setTraceFilter}
       highlightedEntityIds={highlightedEntityIds}
@@ -1030,7 +957,7 @@ function RunWorkflowBody({
 
   // Order is fixed when the page opens (`opening` controls ordering only):
   // Photo runs: photo review first at full width, followed by live agent work when present.
-  // Live: needs you -> current work & prompt -> outcome & what changed
+  // Live: needs you -> current work -> outcome & what changed
   // Finished: needs you -> outcome & findings -> what changed -> current work (including live agent if resumed/re-dispatched)
   return (
     <div ref={rootRef} data-testid="run-workflow" data-opening={opening}>

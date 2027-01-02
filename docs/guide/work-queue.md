@@ -128,21 +128,17 @@ After authorized intake, read `work.capture_convergence` and check Purchase
 itemization, Product identity and payment allocations independently. An accepted
 observation or a queued job cannot close an outstanding check by itself.
 
-## Member Pi
+## Connected apps and maintenance logs
 
-Open a question in Decide and choose **Ask Pi about these records**. The
-session URL reopens its transcript for the same member. Review the exact
-arguments on a change card before approving. Pi can edit selected text fields
-and log completed maintenance on the selected Project without asking first.
-For example, tell Pi what you did and when. A retry of the same report returns
-the existing Task. If a similar Task might describe the same work, check it
-before recording another. Choose **Undo maintenance log** on the applied card
-to withdraw a mistaken entry.
+Use an app connected through MCP to ask an agent to work on a record. Use a Run
+to watch progress, stop it, or answer an open question.
 
-Extracting from an outside source makes every subsequent change require
-approval. End the session to expire pending cards. Undo refuses to overwrite
-a later edit. The Apple shortcut opens the selected record in Work and leaves
-starting the session to the member.
+A connected app can log completed maintenance on a Project with the actual
+completion date. Retrying the same report returns the existing Task. If a
+similar Task might describe the same work, check the evidence before recording
+another. Open the resulting Task and choose **Undo maintenance log** to
+withdraw a mistaken entry. Cubby holds the Undo if the Task has changed or
+acquired linked records.
 
 ## Shared work, different ways to complete it
 
@@ -360,9 +356,8 @@ decisions preserve completed outcomes.
 
 ## Session authority
 
-Pi and external MCP sessions may finish one verified outcome within the
-current member’s access. Apply the same policy during a conversation and
-when work continues in the background. Use the owning writer. Apply a change quietly only
+Background Pi and connected MCP apps may finish one verified outcome within the
+current grant or member’s access. Use the owning writer. Apply a change quietly only
 when the evidence identifies the target uniquely, no accepted decision
 conflicts, and a tested inverse covers all dependent effects. Read back
 the result independently. Keep original evidence through merges and undo.

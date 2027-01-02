@@ -338,7 +338,7 @@ describe("MemberSessionPanel confirmation", () => {
   });
 });
 
-describe("RunWorkflow draft survival and fixed order", () => {
+describe("RunWorkflow live trace and fixed order", () => {
   const mockRunningAgentStream = () =>
     vi.spyOn(window, "fetch").mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -360,73 +360,7 @@ describe("RunWorkflow draft survival and fixed order", () => {
       );
     });
 
-  it("preserves text typed in the live steering composer during an in-flight send", async () => {
-    let resolvePrompt!: (response: Response) => void;
-    vi.spyOn(window, "fetch").mockImplementation(async (input, init) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (url.endsWith(`/runs/${runId}/agent`) && init?.method === "POST") {
-        return new Promise<Response>((resolve) => {
-          resolvePrompt = resolve;
-        });
-      }
-      if (url.includes(`/runs/${runId}/agent/stream`)) {
-        const body = `data: ${JSON.stringify({
-          runId,
-          status: "running",
-          generating: false,
-          messages: [],
-          settlements: [],
-        })}\n\n`;
-        return new Response(body, {
-          status: 200,
-          headers: { "content-type": "text/event-stream" },
-        });
-      }
-      return new Response(
-        JSON.stringify({
-          runId,
-          status: "idle",
-          generating: false,
-          messages: [],
-          settlements: [],
-        }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      );
-    });
-
-    const record = makeRunRecord({ status: "running", purpose: "mail_import" });
-    const place = sectionPlace({ opening: "live" as const });
-
-    render(<RunWorkflow record={record} place={place} />, {
-      wrapper: harness.wrapper,
-    });
-
-    const input = await screen.findByLabelText("Steer live agent");
-    fireEvent.change(input, { target: { value: "Check order SYN-1001" } });
-    fireEvent.submit(input.closest("form")!);
-
-    await waitFor(() => expect(resolvePrompt).toBeTypeOf("function"));
-
-    // While the send is in flight, user continues typing a follow-up.
-    fireEvent.change(input, {
-      target: { value: "Check order SYN-1001 and check shipping" },
-    });
-
-    // Send finishes: newly typed text MUST survive instead of being wiped!
-    resolvePrompt(
-      new Response(JSON.stringify({ ok: true }), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      }),
-    );
-
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Send" })).not.toBeDisabled();
-    });
-    expect(input).toHaveValue("Check order SYN-1001 and check shipping");
-  });
-
-  it("keeps the mounted workflow and draft on a background run.work error and ignores T when hidden", async () => {
+  it("keeps the mounted workflow and trace on a background run.work error and ignores T when hidden", async () => {
     mockRunningAgentStream();
 
     let failWork = false;
@@ -461,16 +395,12 @@ describe("RunWorkflow draft survival and fixed order", () => {
       { wrapper: harness.wrapper },
     );
 
-    const input = await screen.findByLabelText("Steer live agent");
-    fireEvent.change(input, { target: { value: "Keep this draft" } });
+    const trace = await screen.findByRole("region", { name: "Current work" });
 
-    // Trigger a background run.work refetch error: workflow and draft MUST survive.
     failWork = true;
     await invalidateOperationTags(harness.queryClient, ripple.runOnly);
     await screen.findByText("Couldn't refresh run status");
-    expect(screen.getByLabelText("Steer live agent")).toHaveValue(
-      "Keep this draft",
-    );
+    expect(screen.getByRole("region", { name: "Current work" })).toBe(trace);
 
     // When the enclosing section is hidden (e.g. another tab is active), T must do nothing.
     rerender(
@@ -567,7 +497,7 @@ describe("RunWorkflow draft survival and fixed order", () => {
     );
   });
 
-  it("mounts the live steering composer when a dispatch_failed run goes live after Retry dispatch", async () => {
+  it("mounts the read-only live trace when a dispatch_failed Run goes live after Retry dispatch", async () => {
     mockRunningAgentStream();
 
     currentRun = makeRunDetail({
@@ -595,7 +525,7 @@ describe("RunWorkflow draft survival and fixed order", () => {
     );
 
     expect(await screen.findByTestId("run-failure-alert")).toBeTruthy();
-    expect(screen.queryByLabelText("Steer live agent")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Current work" })).toBeNull();
 
     // Retry dispatch transitions the same run to running while `opening` remains "finished".
     currentRun = makeRunDetail({
@@ -616,7 +546,9 @@ describe("RunWorkflow draft survival and fixed order", () => {
       />,
     );
 
-    expect(await screen.findByLabelText("Steer live agent")).toBeTruthy();
+    const trace = await screen.findByRole("region", { name: "Current work" });
+    expect(within(trace).queryByRole("textbox")).toBeNull();
+    expect(within(trace).queryByRole("button", { name: "Send" })).toBeNull();
     expect(screen.getByTestId("run-workflow")).toHaveAttribute(
       "data-opening",
       "finished",
@@ -741,7 +673,7 @@ describe("RunWorkflow draft survival and fixed order", () => {
       photoHeading.compareDocumentPosition(agentLine) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    expect(screen.getByLabelText("Steer live agent")).toBeTruthy();
+    expect(screen.queryByLabelText("Steer live agent")).toBeNull();
   });
 
   it("puts recovery commands directly on the stuck alert without claiming Wake now is in the header", async () => {
@@ -1058,45 +990,6 @@ describe("Repair question authority in the mounted workflow", () => {
     expect(screen.getByText("Answered live")).toBeTruthy();
     agent.reads.at(-1)!(agentSnapshot("Current history", "int-2", "idle"));
     expect(await screen.findByText("Synthetic question int-2")).toBeTruthy();
-  });
-});
-
-describe("Steering draft across run phases", () => {
-  it("keeps an unsent instruction through finished, active, inactive and active again", async () => {
-    const agent = syntheticAgent(runId);
-    agent.answerReadsWith(() =>
-      agentSnapshot("Synthetic history", null, "idle"),
-    );
-    const become = async (status: "completed" | "running") => {
-      currentRun = makeRunDetail({
-        status,
-        endedAt: status === "running" ? null : at(0),
-      });
-      await invalidateOperationTags(harness.queryClient, ripple.runOnly);
-    };
-    currentRun = makeRunDetail({ status: "completed", endedAt: at(0) });
-    render(
-      <RunWorkflow
-        record={makeRunRecord({ status: "completed" })}
-        place={sectionPlace({ opening: "finished" })}
-      />,
-      { wrapper: harness.wrapper },
-    );
-    await screen.findByTestId("run-workflow");
-    expect(screen.queryByLabelText("Steer live agent")).toBeNull();
-
-    await become("running");
-    fireEvent.change(await screen.findByLabelText("Steer live agent"), {
-      target: { value: "Check the synthetic order" },
-    });
-    await become("completed");
-    await waitFor(() =>
-      expect(screen.queryByLabelText("Steer live agent")).toBeNull(),
-    );
-    await become("running");
-    expect(await screen.findByLabelText("Steer live agent")).toHaveValue(
-      "Check the synthetic order",
-    );
   });
 });
 

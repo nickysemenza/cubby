@@ -39,7 +39,7 @@ import {
   edgeScopeWhere,
   INCOMING_EDGES,
 } from "~/server/db/entity-incoming-edges";
-import { withTransactionOn } from "~/server/db/helpers/core";
+import { getDb, withTransactionOn } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   auditLog,
@@ -49,6 +49,7 @@ import {
   project,
   task,
 } from "~/server/db/schema";
+import { createAppError } from "~/server/errors/app-error";
 import { deleteByPolicy } from "~/server/generic/removal/repo/dispositions";
 import { enterRemovalGate } from "~/server/generic/removal/repo/kernel-writes";
 import { sha256CanonicalJson } from "~/server/lib/canonical-json";
@@ -169,13 +170,14 @@ async function lockOccurrence(
   return locked?.id;
 }
 
+const occurrenceMarker = sql`${auditLog.changes}->${occurrenceField}::text->'to'`;
+
 async function readOccurrence(tx: Tx, evidenceKey: string) {
-  const marker = sql`${auditLog.changes}->${occurrenceField}::text->'to'`;
   const rows = await tx
     .select({
       auditId: auditLog.id,
       entityId: auditLog.entityId,
-      marker,
+      marker: occurrenceMarker,
       identity: entityIdentity,
     })
     .from(auditLog)
@@ -184,7 +186,7 @@ async function readOccurrence(tx: Tx, evidenceKey: string) {
       and(
         eq(auditLog.entityKind, "task"),
         eq(auditLog.action, "create"),
-        sql`${marker}->>'evidenceKey' = ${evidenceKey}`,
+        sql`${occurrenceMarker}->>'evidenceKey' = ${evidenceKey}`,
       ),
     )
     .limit(2);
@@ -519,6 +521,51 @@ async function hasDependencies(tx: Tx, id: TaskId) {
   return result?.dependent !== false;
 }
 
+/** Resolve the original creation receipt without exposing its evidence key. */
+export async function findMaintenanceReceipt(
+  db: Database,
+  taskId: TaskShortcode,
+  { liveOnly }: { liveOnly: boolean },
+) {
+  const rows = await getDb(db)
+    .select({ marker: occurrenceMarker })
+    .from(entityIdentity)
+    .innerJoin(auditLog, eq(auditLog.entityId, entityIdentity.id))
+    .where(
+      and(
+        eq(entityIdentity.shortcode, taskId),
+        eq(entityIdentity.kind, "task"),
+        liveOnly ? notDeleted(entityIdentity) : undefined,
+        eq(auditLog.entityKind, "task"),
+        eq(auditLog.action, "create"),
+      ),
+    )
+    .limit(2);
+  return rows.length === 1
+    ? (storedOccurrence.safeParse(rows[0]?.marker).data ?? null)
+    : null;
+}
+
+/** The signed-in member confirmed Undo on the logged Task. */
+export async function undoMaintenanceOccurrence(
+  db: Database,
+  taskId: TaskShortcode,
+  actor: ActorContext,
+) {
+  const receipt = await findMaintenanceReceipt(db, taskId, { liveOnly: false });
+  if (!receipt)
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "This Task has no maintenance log to undo.",
+    );
+  return correctByEvidenceKey(
+    db,
+    { projectId: receipt.facts.projectId, taskId },
+    receipt.evidenceKey,
+    actor,
+  );
+}
+
 /** Caller must independently authorize this exact correction. */
 export async function correctMaintenanceOccurrence(
   db: OperationDb,
@@ -526,20 +573,33 @@ export async function correctMaintenanceOccurrence(
   actor: ActorContext,
 ): Promise<MaintenanceOccurrenceOut> {
   const input = correctMaintenanceOccurrenceInput.parse(rawInput);
-  const identity = correctionIdentity(input);
-  const evidenceKey = evidenceKeyOf(input.evidenceRef);
+  return correctByEvidenceKey(
+    db,
+    correctionIdentity(input),
+    evidenceKeyOf(input.evidenceRef),
+    actor,
+  );
+}
+
+function correctByEvidenceKey(
+  db: OperationDb,
+  identity: ReturnType<typeof correctionIdentity>,
+  evidenceKey: string,
+  actor: ActorContext,
+): Promise<MaintenanceOccurrenceOut> {
+  const { projectId, taskId } = identity;
   return withTransactionOn(db, async (tx) => {
     // Generic removals take the gate before any payload row lock.
     await enterRemovalGate(tx);
-    if (!(await lockOccurrence(tx, input.projectId, evidenceKey)))
-      return held(input.projectId, "project_missing");
+    if (!(await lockOccurrence(tx, projectId, evidenceKey)))
+      return held(projectId, "project_missing");
     const prior = await readOccurrence(tx, evidenceKey);
     if (
       prior.status !== "claimed" ||
-      prior.taskId !== input.taskId ||
-      prior.receipt.facts.projectId !== input.projectId
+      prior.taskId !== taskId ||
+      prior.receipt.facts.projectId !== projectId
     )
-      return held(input.projectId, "correction_unavailable");
+      return held(projectId, "correction_unavailable");
     if (await isCorrected(tx, prior))
       return { status: "corrected", ...identity };
 
@@ -548,16 +608,16 @@ export async function correctMaintenanceOccurrence(
       .from(task)
       .where(and(eq(task.id, prior.entityId), notDeleted(task)))
       .for("update");
-    if (!row) return held(input.projectId, "task_changed", [input.taskId]);
+    if (!row) return held(projectId, "task_changed", [taskId]);
     // Link and media writers take identity locks independently of the payload.
     const [owner] = await tx
       .select({ id: entityIdentity.id })
       .from(entityIdentity)
       .where(and(eq(entityIdentity.id, row.id), notDeleted(entityIdentity)))
       .for("update");
-    if (!owner) return held(input.projectId, "task_changed", [input.taskId]);
+    if (!owner) return held(projectId, "task_changed", [taskId]);
     if (await hasDependencies(tx, row.id))
-      return held(input.projectId, "task_has_dependencies", [input.taskId]);
+      return held(projectId, "task_has_dependencies", [taskId]);
     const audits = await tx
       .select({ id: auditLog.id })
       .from(auditLog)
@@ -571,7 +631,7 @@ export async function correctMaintenanceOccurrence(
       (await sha256CanonicalJson(z.json().parse(row.snapshot))) !==
         prior.receipt.creationSnapshot
     )
-      return held(input.projectId, "task_changed", [input.taskId]);
+      return held(projectId, "task_changed", [taskId]);
 
     const removed = await deleteByPolicy(tx, {
       entity: "task",

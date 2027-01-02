@@ -12,12 +12,11 @@ import type {
 import {
   normalizeAgentJsonValue,
   proxyPurchaseAgentRequest,
-  purchaseAgentRequestIsWritable,
   createPurchaseAgentRequest,
   redactAgentEventLine,
 } from "./agent-proxy";
 
-describe("purchase-agent proxy mutation fence", () => {
+describe("purchase-agent observation proxy", () => {
   it("propagates caller cancellation while stripping credentials from the internal request", () => {
     const abort = new AbortController();
     const internal = createPurchaseAgentRequest(
@@ -52,35 +51,49 @@ describe("purchase-agent proxy mutation fence", () => {
       );
       expect(new URL(request.url).pathname).toBe(pathname);
     }
-    expect(
-      new URL(
-        createPurchaseAgentRequest(
-          new Request("https://example.invalid/agent", { method: "POST" }),
-          "",
-        ).url,
-      ).pathname,
-    ).toBe("/");
   });
 
-  it("keeps terminal proxy writes view-only while allowing reads", () => {
-    expect(
-      purchaseAgentRequestIsWritable({
-        method: "POST",
-        status: "running",
-      }),
-    ).toBe(true);
-    expect(
-      purchaseAgentRequestIsWritable({
-        method: "POST",
-        status: "failed",
-      }),
-    ).toBe(false);
-    expect(
-      purchaseAgentRequestIsWritable({
-        method: "GET",
-        status: "completed",
-      }),
-    ).toBe(true);
+  it("rejects legacy instruction POSTs without contacting the Run coordinator", async () => {
+    const actorUserId = "synthetic-user";
+    const ledgerPartyId = "synthetic-party";
+    const scope = vi
+      .spyOn(runControl, "findRunScopeByShortcode")
+      .mockResolvedValue(
+        fromPartial({
+          actorUserId,
+          ledgerPartyId,
+          public: { purpose: "purchase_repair", status: "running" },
+        }),
+      );
+    const getByName = vi.fn();
+    try {
+      await withCfEnv(
+        fromPartial<Env>({ PURCHASE_IMPORT_RUN: fromPartial({ getByName }) }),
+        async () => {
+          const response = await proxyPurchaseAgentRequest({
+            request: new Request("https://example.invalid/agent", {
+              method: "POST",
+              body: JSON.stringify({
+                kind: "user",
+                body: "Synthetic instruction",
+              }),
+            }),
+            publicId: testShortcode("run", "retired-prompt"),
+            context: fromPartial<AuthenticatedRequestContext>({
+              auth: { userId: actorUserId },
+            }),
+            party: fromPartial<CurrentParty>({ id: ledgerPartyId }),
+          });
+          expect(response.status).toBe(410);
+          expect(await response.json()).toEqual({
+            error: "Sending instructions to Runs has been retired.",
+          });
+          expect(getByName).not.toHaveBeenCalled();
+        },
+      );
+    } finally {
+      scope.mockRestore();
+    }
   });
 
   it("returns a readable gateway error for a malformed upstream snapshot", async () => {

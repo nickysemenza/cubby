@@ -289,7 +289,7 @@ function purchaseAgentEnvironment(
 }
 
 const RETIREMENT_FENCE = "cubby_retirement_fence";
-/** Prompts wait in the coordinator's durable storage until its Pass holds a slot. */
+/** Instructions admitted before the old composer was retired. */
 const PROMPT_PREFIX = "cubby_pending_prompt:";
 /** Typed Pi task signals wait durably until the coordinator holds a live Pass claim. */
 const SIGNAL_PREFIX = "cubby_pending_signal:";
@@ -358,7 +358,7 @@ class PurchaseImportRunAgentHost
   private activeIdleSettlement: Promise<void> | undefined;
   /** Tail of the serialized buffered-input admission queue. */
   private inputAdmissionQueue: Promise<void> = Promise.resolve();
-  /** Count of prompt/signal/abort admissions currently executing. */
+  /** Count of signal/abort admissions currently executing. */
   private pendingInputAdmissions = 0;
 
   private loadAgentServices(): Promise<AgentServicesModule> {
@@ -757,10 +757,12 @@ class PurchaseImportRunAgentHost
           return Response.json({ aborted: true });
         });
       }
-      if (
-        request.method !== "POST" ||
-        (pathname !== "/" && pathname !== "/signal")
-      )
+      if (request.method === "POST" && pathname === "/")
+        return Response.json(
+          { error: "Sending instructions to Runs has been retired." },
+          { status: 410 },
+        );
+      if (request.method !== "POST" || pathname !== "/signal")
         return new Response("Not found", { status: 404 });
       const hasState =
         this.ctx.storage.sql
@@ -776,103 +778,65 @@ class PurchaseImportRunAgentHost
           { error: "The agent has not started for this run" },
           { status: 409 },
         );
-      if (pathname === "/signal") {
-        const body = (await request.json().catch(() => null)) as {
-          signalKind?: string;
-          taskId?: string;
-          key?: string;
-          value?: unknown;
-        } | null;
-        const numericTaskId = Number(body?.taskId);
+      const body = (await request.json().catch(() => null)) as {
+        signalKind?: string;
+        taskId?: string;
+        key?: string;
+        value?: unknown;
+      } | null;
+      const numericTaskId = Number(body?.taskId);
+      if (
+        !body ||
+        (body.signalKind !== "browser_command" &&
+          body.signalKind !== "member_intervention") ||
+        typeof body.taskId !== "string" ||
+        !Number.isSafeInteger(numericTaskId) ||
+        numericTaskId <= 0 ||
+        typeof body.key !== "string" ||
+        !body.key ||
+        !body.value ||
+        typeof body.value !== "object"
+      )
+        return Response.json(
+          { error: "Invalid signal payload" },
+          { status: 400 },
+        );
+      if (body.signalKind === "member_intervention") {
+        const { readStoredBrowserInvestigationDoc } =
+          await import("../service/agent-transcript");
+        const doc = readStoredBrowserInvestigationDoc(this.ctx.storage.sql);
         if (
-          !body ||
-          (body.signalKind !== "browser_command" &&
-            body.signalKind !== "member_intervention") ||
-          typeof body.taskId !== "string" ||
-          !Number.isSafeInteger(numericTaskId) ||
-          numericTaskId <= 0 ||
-          typeof body.key !== "string" ||
-          !body.key ||
-          !body.value ||
-          typeof body.value !== "object"
-        )
+          !doc?.pendingIntervention ||
+          doc.pendingIntervention.interventionId !== body.key ||
+          doc.pendingIntervention.taskId !== body.taskId
+        ) {
           return Response.json(
-            { error: "Invalid signal payload" },
+            {
+              error: "No matching pending intervention is waiting on this Run.",
+            },
+            { status: 409 },
+          );
+        }
+        const valueObj = body.value as Record<string, unknown>;
+        if (
+          valueObj.url !== undefined &&
+          (doc.pendingIntervention.kind !== "missing_url" ||
+            valueObj.action !== "continue")
+        ) {
+          return Response.json(
+            {
+              error:
+                "A replacement URL may only be supplied when continuing a missing_url intervention.",
+            },
             { status: 400 },
           );
-        if (body.signalKind === "member_intervention") {
-          const { readStoredBrowserInvestigationDoc } =
-            await import("../service/agent-transcript");
-          const doc = readStoredBrowserInvestigationDoc(this.ctx.storage.sql);
-          if (
-            !doc?.pendingIntervention ||
-            doc.pendingIntervention.interventionId !== body.key ||
-            doc.pendingIntervention.taskId !== body.taskId
-          ) {
-            return Response.json(
-              {
-                error:
-                  "No matching pending intervention is waiting on this Run.",
-              },
-              { status: 409 },
-            );
-          }
-          const valueObj = body.value as Record<string, unknown>;
-          if (
-            valueObj.url !== undefined &&
-            (doc.pendingIntervention.kind !== "missing_url" ||
-              valueObj.action !== "continue")
-          ) {
-            return Response.json(
-              {
-                error:
-                  "A replacement URL may only be supplied when continuing a missing_url intervention.",
-              },
-              { status: 400 },
-            );
-          }
         }
-        const signalKey = `${SIGNAL_PREFIX}${repairSignalKey(body.signalKind, body.key, body.taskId)}`;
-        return this.admitBufferedInput(async () => {
-          const { wakeWaitingDispatch } = await this.loadAgentServices();
-          const previousSignal = await this.ctx.storage.get<string>(signalKey);
-          await this.ctx.storage.put(signalKey, JSON.stringify(body));
-          let wakeOutcome: Awaited<ReturnType<typeof wakeWaitingDispatch>>;
-          try {
-            wakeOutcome = await wakeWaitingDispatch(
-              this.env,
-              this.ctx,
-              this.runId(),
-              { memberRequested: true },
-            );
-          } catch (error) {
-            if (previousSignal === undefined)
-              await this.ctx.storage.delete(signalKey);
-            else await this.ctx.storage.put(signalKey, previousSignal);
-            throw error;
-          }
-          if (wakeOutcome === "terminal") {
-            await this.ctx.storage.delete(signalKey);
-            return Response.json(
-              { error: "Terminal import runs are view-only" },
-              { status: 409 },
-            );
-          }
-          return Response.json({ queued: true }, { status: 202 });
-        });
       }
-      const { agentPromptSchema } =
-        await import("@cubby/schemas/agent-conversation");
-      const parsed = agentPromptSchema.safeParse(
-        await request.json().catch(() => null),
-      );
-      if (!parsed.success)
-        return Response.json({ error: parsed.error.message }, { status: 400 });
-      const operationId = `prompt:${crypto.randomUUID()}`;
-      const promptKey = `${PROMPT_PREFIX}${operationId}`;
+      const signalKey = `${SIGNAL_PREFIX}${repairSignalKey(body.signalKind, body.key, body.taskId)}`;
       return this.admitBufferedInput(async () => {
         const { wakeWaitingDispatch } = await this.loadAgentServices();
-        await this.ctx.storage.put(promptKey, parsed.data.body);
+        const previousSignal = await this.ctx.storage.get<string>(signalKey);
+        await this.ctx.storage.put(signalKey, JSON.stringify(body));
         let wakeOutcome: Awaited<ReturnType<typeof wakeWaitingDispatch>>;
         try {
           wakeOutcome = await wakeWaitingDispatch(
@@ -882,17 +846,19 @@ class PurchaseImportRunAgentHost
             { memberRequested: true },
           );
         } catch (error) {
-          await this.ctx.storage.delete(promptKey);
+          if (previousSignal === undefined)
+            await this.ctx.storage.delete(signalKey);
+          else await this.ctx.storage.put(signalKey, previousSignal);
           throw error;
         }
         if (wakeOutcome === "terminal") {
-          await this.ctx.storage.delete(promptKey);
+          await this.ctx.storage.delete(signalKey);
           return Response.json(
             { error: "Terminal import runs are view-only" },
             { status: 409 },
           );
         }
-        return Response.json({ operationId }, { status: 202 });
+        return Response.json({ queued: true }, { status: 202 });
       });
     }, retired());
   }
@@ -1164,6 +1130,7 @@ class PurchaseImportRunAgentHost
             );
             await this.ctx.storage.delete(ABORT_PENDING);
           }
+          // Drain instructions that were already acknowledged by the old endpoint.
           const prompts = await this.ctx.storage.list<string>({
             prefix: PROMPT_PREFIX,
           });

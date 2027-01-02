@@ -1946,7 +1946,7 @@ export class PurchaseImportRunAgent
     return Response.json({ result });
   }
 
-  /** A member's instruction joins the running work after its current round. */
+  /** Join an instruction already admitted by the retired coordinator endpoint. */
   private async prompt(request: Request): Promise<Response> {
     const identity = this.identity();
     if (!identity)

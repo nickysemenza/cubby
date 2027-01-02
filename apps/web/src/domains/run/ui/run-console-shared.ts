@@ -1,6 +1,5 @@
 import {
   agentConversationSchema,
-  agentPromptSchema,
   type AgentConversation,
   type AgentConversationMessage,
 } from "@cubby/schemas/agent-conversation";
@@ -8,7 +7,7 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { agentImportRunPurpose } from "@cubby/schemas/import-run-agent";
 import { isStepRunPurpose, runInputsErased } from "@cubby/schemas/run-fields";
 import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import type { RunDetail } from "~/domains/run/run.contract";
@@ -425,25 +424,6 @@ export function useRunConsoleData(
     else void history.refetch();
   };
 
-  const promptMutation = useMutation({
-    mutationFn: async (value: string) => {
-      const response = await fetch(agentUrl(record.id), {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(
-          agentPromptSchema.parse({ kind: "user", body: value }),
-        ),
-      });
-      if (!response.ok)
-        throw new Error(`Agent prompt responded ${response.status}`);
-      return response.json();
-    },
-    onSuccess: () => {
-      refreshConversation();
-    },
-  });
-
   const workProgressEnvelope = (detail.data ?? record).fields?.workProgress;
   const workPhase = workProgressEnvelope
     ? (fieldValueOf(workProgressEnvelope)?.current ?? null)
@@ -474,6 +454,5 @@ export function useRunConsoleData(
     annunciator,
     waterfallMarkers,
     refreshConversation,
-    promptMutation,
   };
 }

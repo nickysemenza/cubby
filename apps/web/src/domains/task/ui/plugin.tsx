@@ -1,4 +1,4 @@
-import { listSlotsFrom } from "~/domains/plugin-helpers";
+import { headerAction, listSlotsFrom, named } from "~/domains/plugin-helpers";
 import { VerbMenuItem } from "~/entity/actions/action-verb-ui";
 import {
   defineEntityAction,
@@ -62,6 +62,9 @@ function useCompleteTaskAction(): EntityActionHandles {
 }
 
 export const plugin = defineEntityWebPlugin("task")({
+  headerAction: headerAction<"task">(() =>
+    named(import("./maintenance-undo-action"), "MaintenanceUndoAction"),
+  ),
   listSlots: {
     calendar: taskList("calendar"),
     agenda: taskList("agenda"),

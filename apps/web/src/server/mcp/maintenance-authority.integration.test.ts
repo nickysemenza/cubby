@@ -1,3 +1,4 @@
+import { buildActorContext } from "@cubby/schemas/context";
 import {
   type RecordMaintenanceOccurrenceInput,
   maintenanceOccurrenceOut,
@@ -26,12 +27,15 @@ import {
   createAuthenticator,
   isChallenge,
   MCP_AUTH,
+  systemPrincipal,
 } from "~/server/http/authenticate";
 import {
   createRequestContext,
   requireActor,
 } from "~/server/http/request-context";
 import { issuePurchaseAgentDelegation } from "~/server/lib/agent-delegation-token";
+import { createOperationDispatch } from "~/server/operation-runtime/operation-dispatch.server";
+import { createTestRequestContext } from "~/server/testing/request-context";
 
 import {
   createMcpTokenVerifier,
@@ -131,8 +135,8 @@ describe("connected maintenance authority over MCP", () => {
     };
     return {
       accepted,
-      call: (token: string, args: ToolArguments) =>
-        send(token, args, { serve }),
+      call: (token: string, args: ToolArguments, name?: string) =>
+        send(token, args, { serve, name }),
     };
   }
 
@@ -303,6 +307,95 @@ describe("connected maintenance authority over MCP", () => {
       name: "Renamed synthetic control",
     });
     expect(await occurrence(call(clientB, record(facts)))).toEqual(corrected);
+  });
+
+  it("opens a connected Member session and undoes its maintenance log from the Task record", async () => {
+    const { control, facts } = await world();
+    const { call } = connected();
+    const session = await result(
+      await call(
+        clientA,
+        {
+          action: "member_session_start",
+          input: { records: [facts.projectId] },
+        },
+        "run",
+      ),
+    );
+    expect(session.isError).not.toBe(true);
+    expect(session.structuredContent).toMatchObject({
+      records: [facts.projectId],
+      run: expect.any(String),
+    });
+    const created = await occurrence(call(clientA, record(facts)));
+    if (created.status !== "created") throw new Error(JSON.stringify(created));
+    const requestContext = requireActor(
+      createTestRequestContext(ctx.db, {
+        auth: { userId: ctx.actor.userId },
+      }),
+    );
+    const browser = (agentId?: string) =>
+      createOperationDispatch({
+        authenticate: async () =>
+          systemPrincipal(
+            {
+              ...requestContext,
+              actorContext: buildActorContext(ctx.actor.userId, "web", {
+                agentId,
+              }),
+            },
+            { channel: "browser", credential: "cookie" },
+          ),
+      }).handleOperationRequest;
+    const post = (
+      http: ReturnType<typeof browser>,
+      operation: string,
+      taskId = created.taskId,
+    ) =>
+      http(
+        new Request(`https://cubby.example.test/api/operations/${operation}`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-cubby-surface": "browser",
+            "idempotency-key": crypto.randomUUID(),
+          },
+          body: JSON.stringify({ operation, input: { taskId } }),
+        }),
+      );
+
+    const http = browser();
+    const availability = "task.maintenanceUndoAvailable";
+    const undo = "task.undoMaintenanceOccurrence";
+    for (const op of ["start", "read", "send", "decide", "undo", "end"]) {
+      expect((await post(http, `memberPi.${op}`)).status).toBe(404);
+    }
+    expect(
+      await (await post(http, availability, control.id)).json(),
+    ).toMatchObject({ ok: true, data: false });
+    expect(await (await post(http, availability)).json()).toMatchObject({
+      ok: true,
+      data: true,
+    });
+    const otherActor = browser("pi:synthetic");
+    expect(await (await post(otherActor, availability)).json()).toMatchObject({
+      ok: true,
+      data: false,
+    });
+    expect((await post(otherActor, undo)).ok).toBe(false);
+    expect(await readTask(ctx.db, created.taskId)).not.toBeNull();
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(await (await post(http, undo)).json()).toMatchObject({
+        ok: true,
+        data: { status: "corrected", taskId: created.taskId },
+      });
+    }
+    expect(await readTask(ctx.db, created.taskId)).toBeNull();
+    expect(await (await post(http, availability)).json()).toMatchObject({
+      ok: true,
+      data: false,
+    });
   });
 
   it("refuses a mismatched client identity and a verified login without household access", async () => {

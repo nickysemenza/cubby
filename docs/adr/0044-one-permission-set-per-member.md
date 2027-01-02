@@ -14,11 +14,8 @@ Three kinds of caller are not the member, even though they carry a member's
 user id:
 
 - a delegated Run, which holds only its Run's grant
-- a Cubby agent (`pi:` or the in-app `member-pi:`), which has its own limits
+- a Cubby background agent (`pi:`), which has its own limits
 - the system, for scheduled and background work
-
-The in-app agent asks before a change that needs approval. An approved change
-then runs as the member.
 
 Do not refuse a member by `channel`, `oauthClientId`, `sessionId` or the mere
 presence of an `agentId`. Those record how a change was made, and history keeps
