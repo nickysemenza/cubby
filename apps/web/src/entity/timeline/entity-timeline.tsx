@@ -259,16 +259,11 @@ function TimelineDateControls({
   );
 }
 
-/**
- * The list page's second band: mode seg, From / To chips, order seg and the
- * cohort line, in one 40px row under the 44px workbench band. It draws before
- * the first read resolves so the window can be set while loading.
- */
 function TimelineModePicker({
   value,
   onChange,
 }: {
-  value: EntityTimelineControls["mode"];
+  value: NonNullable<EntityTimelineControls["mode"]>;
   onChange: (patch: EntityTimelineControls) => void;
 }) {
   return (
@@ -290,7 +285,7 @@ function TimelineOrderPicker({
   value,
   onChange,
 }: {
-  value: EntityTimelineControls["order"];
+  value: NonNullable<EntityTimelineControls["order"]>;
   onChange: (patch: EntityTimelineControls) => void;
 }) {
   return (
@@ -308,6 +303,11 @@ function TimelineOrderPicker({
   );
 }
 
+/**
+ * The list page's second band: mode seg, From / To chips, order seg and the
+ * cohort line, in one 40px row under the 44px workbench band. It draws before
+ * the first read resolves so the window can be set while loading.
+ */
 function ControlsBand({
   state,
   hasRows,

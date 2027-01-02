@@ -1929,8 +1929,7 @@ describe("vendor repository — mergeVendors", () => {
 
   async function captureMerge(input: Parameters<typeof mergeVendors>[1]) {
     const queue = captureBackgroundQueue();
-    const fills = () =>
-      queue.messages.filter((m) => m.version === 4 && m.kind === "field_fill");
+    const fills = () => queue.messages.filter((m) => m.kind === "field_fill");
     try {
       await expect(
         withTransactionDatabase(ctx.db, async (tx) => {

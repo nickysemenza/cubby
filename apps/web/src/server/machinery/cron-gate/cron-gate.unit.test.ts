@@ -619,7 +619,7 @@ describe("CronGateDurableObjectImpl", () => {
     expect((await gate.status(now + 200_000)).activeSlots).toEqual({});
   });
 
-  const spyWriteStatements = (raw: SqlStorage) => {
+  const spyWriteStatements = (raw: ReturnType<typeof createTestSqlStorage>) => {
     const statements: string[] = [];
     const origExec = raw.exec.bind(raw);
     raw.exec = ((query: string, ...bindings: unknown[]) => {

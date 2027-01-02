@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
 
+import type { SearchProviderProps } from "../picker/with-search-hook";
 import { EditableEntityCell } from "./editable-entity-cell";
 import {
   clickDropdownItem,

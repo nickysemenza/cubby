@@ -1305,7 +1305,7 @@ const wakeCloudImageJobs = (delaySeconds = 0) =>
 
 async function runDerivedSnapshotSweep(
   db: Database,
-  cursor: string | null,
+  cursor: PageJson | null,
   manual: boolean,
 ): Promise<void> {
   const computes = await loadDerivedComputes();

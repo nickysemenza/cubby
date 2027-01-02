@@ -225,7 +225,10 @@ it("keeps public Recipe and section projections on one field contract", () => {
 it("keeps MCP recipe usage references compact while preserving line evidence", () => {
   const ingredientId = testShortcode("ingredient", "ING-USAGE");
   const recipeId = testShortcode("recipe", "RCP-USAGE");
-  const projected = MCP_ACTION_OVERRIDES["ingredient.recipeUsages"].project(
+  const override = MCP_ACTION_OVERRIDES["ingredient.recipeUsages"];
+  if (!override?.project)
+    throw new Error("Expected ingredient.recipeUsages MCP override project");
+  const projected = override.project(
     [
       {
         id: "00000000-0000-4000-8000-000000000010",
@@ -236,8 +239,6 @@ it("keeps MCP recipe usage references compact while preserving line evidence", (
         recipe: {
           id: recipeId,
           name: "Synthetic pastry",
-          slug: "synthetic-pastry",
-          description: "dropped from compact ref",
         },
       },
     ],

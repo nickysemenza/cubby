@@ -226,14 +226,14 @@ export async function readWithNightSnapshot<T>(
     const writes: Promise<void>[] = [];
     if (db)
       writes.push(
-        writePostgresSnapshot(snapshotDb, key, version, data, computedDate),
+        writePostgresSnapshot(db, key, SNAPSHOT_VERSION, data, computedDate),
       );
     if (port) {
       writes.push(
         port
           .writeObservabilitySnapshot(
             key,
-            version,
+            SNAPSHOT_VERSION,
             JSON.stringify(data),
             computedAt,
           )
@@ -252,7 +252,7 @@ export async function readWithNightSnapshot<T>(
       preferSnapshot &&
       !nightMode &&
       cached?.stale &&
-      (snapshotDb || port) &&
+      (db || port) &&
       !isRefreshing(key) &&
       now.getTime() >= backoffUntil
     ) {
@@ -318,7 +318,7 @@ export async function readWithNightSnapshot<T>(
   if (options?.readOnly) return { data, meta };
   failedUntil.delete(key);
   // The response does not wait on the snapshot write.
-  if (snapshotDb || port)
+  if (db || port)
     await afterResponse(async () => {
       try {
         await persistSnapshot(data, computedDate);

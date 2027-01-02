@@ -4,6 +4,7 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it } from "vite-plus/test";
 import { z, type JSONType } from "zod";
 
+import type { CacheTag } from "~/contracts/cache-policy";
 import { entityReportContract } from "~/contracts/entity-report.contract";
 
 import {
@@ -178,8 +179,8 @@ describe("operation cache tags", () => {
   it("refreshes slot reports when any record they are computed from changes", () => {
     // Purchase default-project and allocation edits, product price edits, and
     // ledger party edits all move report figures without touching a project.
-    const reportTags = (entityReportContract.ops.get.cache?.tags ??
-      []) as readonly (readonly string[])[];
+    const reportTags: readonly CacheTag[] =
+      entityReportContract.ops.get.cache?.tags ?? [];
     for (const entity of [
       "project",
       "task",
