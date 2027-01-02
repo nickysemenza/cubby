@@ -11,20 +11,13 @@ import { CalendarFeedInspectorCard } from "~/domains/system/ui/developer-diagnos
 import { FreshnessStrip, wakeTime } from "~/domains/system/ui/freshness-strip";
 import { CoverageCalendar } from "~/domains/system/ui/sources/coverage-calendar";
 import { GoogleCalendarSyncPanel } from "~/domains/system/ui/sources/google-calendar-sync";
-import {
-  AttachmentSearch,
-  BankBalanceSheet,
-} from "~/domains/system/ui/sources/intake-ledgers";
+import { AttachmentSearch } from "~/domains/system/ui/sources/intake-ledgers";
 import { MessageIntakePanel } from "~/domains/system/ui/sources/message-intake";
 import { ParcelSyncPanel } from "~/domains/system/ui/sources/parcel-sync";
 import {
   canClearProviderBlock,
   GATE_STATUS_LABEL,
 } from "~/domains/system/ui/sources/provider-gate-model";
-import {
-  OrderRecoveryInbox,
-  PurchaseConvergence,
-} from "~/domains/system/ui/sources/reconciliation";
 import { ShopSyncTimeline } from "~/domains/system/ui/sources/shop-sync";
 import { SourceTelemetry } from "~/domains/system/ui/sources/source-telemetry";
 import { maintenance } from "~/integrations/tanstack-query/generated/domains/maintenance.gen";
@@ -454,43 +447,6 @@ export function ProvidersDetailView({
           ))}
         </Row>
       </Section>
-    </Stack>
-  );
-}
-
-/** Reconciliation drill-down: 3-way purchase convergence, order recovery inbox, and bank balance sheet. */
-export function ReconciliationDetailView() {
-  const { read, refresh } = useSourcesSnapshot();
-  const overview = read.data;
-  const data = overview?.data ?? null;
-
-  return (
-    <Stack gap="lg">
-      {read.isError ? (
-        <QueryError query={read} title="reconciliation" />
-      ) : !overview ? (
-        <Stack gap="xs" aria-busy="true" aria-label="Loading reconciliation">
-          <Skeleton className="h-6 w-2/3" />
-          <Skeleton className="h-24 w-full" />
-        </Stack>
-      ) : (
-        <>
-          <FreshnessStrip
-            meta={overview.meta}
-            refreshing={refresh.isPending}
-            onRefresh={() => refresh.mutate()}
-          />
-          {!data ? (
-            <ColdSnapshot meta={overview.meta} />
-          ) : (
-            <>
-              <PurchaseConvergence convergence={data.purchaseConvergence} />
-              <OrderRecoveryInbox items={data.orderRecoveryInbox} />
-              <BankBalanceSheet bank={data.bankBalanceSheet} />
-            </>
-          )}
-        </>
-      )}
     </Stack>
   );
 }

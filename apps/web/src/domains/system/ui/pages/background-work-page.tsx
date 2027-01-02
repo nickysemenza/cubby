@@ -13,10 +13,7 @@ import {
   type RetailerLane,
   resolveBackgroundView,
 } from "~/domains/system/ui/background/background-search";
-import {
-  ProvidersDetailView,
-  ReconciliationDetailView,
-} from "~/domains/system/ui/background/providers-detail-view";
+import { ProvidersDetailView } from "~/domains/system/ui/background/providers-detail-view";
 import { ScheduledJobsSection } from "~/domains/system/ui/scheduled-jobs";
 import { Page } from "~/entity/page/page";
 import { Picker } from "~/ui/forms/picker";
@@ -27,7 +24,6 @@ const route = getRouteApi("/_authenticated/system/background");
 
 const BACKGROUND_VIEWS = [
   { value: "mail", label: "Mail coverage" },
-  { value: "reconciliation", label: "Reconciliation" },
   { value: "providers", label: "Sources" },
   { value: "retailers", label: "Retailers" },
   { value: "jobs", label: "Scheduled jobs" },
@@ -54,9 +50,7 @@ export function BackgroundWorkRoutePage() {
   const memberScope = useMemberScope();
   const showMemberToggle =
     memberScope.showToggle &&
-    (activeView === "mail" ||
-      activeView === "reconciliation" ||
-      activeView === "providers");
+    (activeView === "mail" || activeView === "providers");
 
   const setView = (next: BackgroundView) => {
     void navigate({
@@ -145,11 +139,6 @@ export function BackgroundWorkRoutePage() {
               })
             }
           />
-        ) : activeView === "reconciliation" ? (
-          <>
-            <ReconciliationDetailView />
-            <OrderExportImport />
-          </>
         ) : activeView === "providers" ? (
           <ProvidersDetailView
             provider={search.provider ?? "shop"}

@@ -976,7 +976,7 @@ const SPECIMEN_SPECS = {
     ],
     [
       "intake-ledgers",
-      "Bank imports and attachment search",
+      "Attachment search",
       {
         sourceFiles: ["domains/system/ui/sources/intake-ledgers.tsx"],
       },

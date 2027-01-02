@@ -497,32 +497,8 @@ async function shoot(name: string) {
 }
 
 const tableNamed = (name: string) => screen.findByRole("table", { name });
-const headers = (table: HTMLElement) =>
-  within(table)
-    .getAllByRole("columnheader")
-    .map((cell) => cell.textContent);
 
 describe("Sources member views", () => {
-  it("lists one member's Purchases and leads on Mine, tagging the shared ones", async () => {
-    await page.viewport(1440, 900);
-    await open({ view: "reconciliation" });
-    const table = await tableNamed("Recent Purchase evidence");
-    expect(headers(table).join()).not.toContain("Whose");
-    const own = fullData().purchaseConvergence.recent.filter(
-      ({ ledgerPartyIds }) => !ledgerPartyIds?.includes(SAM),
-    );
-    expect(document.body.textContent).toContain(`${own.length} records`);
-    expect(within(table).getAllByText("Household").length).toBeGreaterThan(0);
-
-    await open({ view: "reconciliation" }, { members: "both" });
-    const both = await tableNamed("Recent Purchase evidence");
-    expect(headers(both).join()).toContain("Whose");
-    expect(within(both).getAllByText("Sam").length).toBeGreaterThan(0);
-    expect(document.body.textContent).toContain(
-      `${fullData().purchaseConvergence.recent.length} records`,
-    );
-  }, 30_000);
-
   it("opens History on the source in the link and draws a panel per owner", async () => {
     await page.viewport(1440, 900);
     // Calendar has Alex's own series and one nobody owns; Sam has none.
@@ -599,15 +575,12 @@ describe("Sources member views", () => {
     ["dark", "mine"],
     ["dark", "both"],
   ] as const)(
-    "fits both views on a desktop and a phone in %s for %s",
+    "fits provider views on a desktop and a phone in %s for %s",
     async (theme, members) => {
-      for (const search of [
-        { view: "reconciliation" },
-        ...SOURCES.map((provider) => ({
-          view: "providers",
-          provider,
-        })),
-      ]) {
+      for (const search of SOURCES.map((provider) => ({
+        view: "providers",
+        provider,
+      }))) {
         await page.viewport(1440, 900);
         await open(search, { members, theme });
         const name = Object.values(search).join("-");

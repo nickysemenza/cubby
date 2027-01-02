@@ -1,6 +1,5 @@
 import type { QualityOverview } from "@cubby/schemas/observability";
-import type { QualityRubric } from "@cubby/schemas/quality-rubric";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import {
   afterEach,
   beforeEach,
@@ -14,6 +13,7 @@ import { overrideOperationDispatch } from "~/integrations/tanstack-query/operati
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
 import { QualityPage } from "./quality-page";
+import { isRetiredQualityView, qualitySearchView } from "./quality-search";
 
 const META: QualityOverview["meta"] = {
   computedAt: "2026-12-04T18:00:00.000Z",
@@ -139,7 +139,6 @@ const DATA: NonNullable<QualityOverview["data"]> = {
 let harness: ReturnType<typeof createBrowserTestHarness>;
 let restoreDispatch: () => void;
 let answer: QualityOverview;
-let rubric: QualityRubric;
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -166,19 +165,17 @@ beforeEach(() => {
         }
       : operation === "observability.qualityOverview"
         ? { ok: true, data: answer }
-        : operation === "observability.qualityRubric"
-          ? { ok: true, data: rubric }
-          : operation === "observability.projectionFreshness"
-            ? {
-                ok: true,
-                data: {
-                  observedAt: "2026-12-04T18:00:00.000Z",
-                  skippedQuietHours: false,
-                  quietHoursUntil: null,
-                  recompute: null,
-                },
-              }
-            : Promise.reject(new Error(`unexpected ${operation}`)),
+        : operation === "observability.projectionFreshness"
+          ? {
+              ok: true,
+              data: {
+                observedAt: "2026-12-04T18:00:00.000Z",
+                skippedQuietHours: false,
+                quietHoursUntil: null,
+                recompute: null,
+              },
+            }
+          : Promise.reject(new Error(`unexpected ${operation}`)),
   );
 });
 
@@ -188,32 +185,23 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const renderView = (view: "scorecard" | "external-ids" | "lineage") =>
+const renderView = (view: "external-ids" | "lineage") =>
   render(<QualityPage view={view} onViewChange={vi.fn()} />, {
     wrapper: harness.wrapper,
   });
 
 describe("/system/quality console", () => {
-  it("renders the scorecard, burn-down and leverage ranking", async () => {
-    answer = { meta: META, data: DATA };
-    renderView("scorecard");
-
-    expect(await screen.findByText("Entity scorecard")).toBeVisible();
-    const scorecardTable = screen.getByRole("table", {
-      name: "Entity scorecard",
-    });
-    const product = within(scorecardTable)
-      .getByText("Product")
-      .closest("tr") as HTMLElement;
-    expect(within(product).getByText("88%")).toBeVisible();
-    expect(product).toHaveTextContent("12 not applicable");
-    expect(product).toHaveTextContent("3 unassessed");
-    expect(screen.getByText("Fix once, show impact")).toBeVisible();
-    expect(screen.getByText("Unblocks 14 recipe lines")).toBeVisible();
-    expect(screen.getByRole("button", { name: /Refresh/ })).toBeEnabled();
+  it("flags retired scorecard and rubric views for redirect to Work Checklists", () => {
+    expect(isRetiredQualityView(qualitySearchView.parse("scorecard"))).toBe(
+      true,
+    );
+    expect(isRetiredQualityView(qualitySearchView.parse("rubric"))).toBe(true);
+    for (const kept of ["integrity", "external-ids", "lineage"] as const) {
+      expect(isRetiredQualityView(qualitySearchView.parse(kept))).toBe(false);
+    }
   });
 
-  it("keeps the previous scorecard visible while refreshing once", async () => {
+  it("keeps the previous snapshot visible while refreshing once", async () => {
     const pending = Promise.withResolvers<QualityOverview>();
     let calls = 0;
     const restore = overrideOperationDispatch(async () => ({
@@ -224,11 +212,11 @@ describe("/system/quality console", () => {
           : await pending.promise,
     }));
     try {
-      renderView("scorecard");
+      renderView("external-ids");
       expect(
         await screen.findByText(/Showing an older snapshot/),
       ).toBeVisible();
-      expect(screen.getByText("Entity scorecard")).toBeVisible();
+      expect(screen.getByText("External ID coverage")).toBeVisible();
       expect(screen.getByRole("button", { name: /Refreshing/ })).toBeDisabled();
       pending.resolve({ data: DATA, meta: META });
       expect(await screen.findByText("Fresh read")).toBeVisible();
@@ -236,118 +224,6 @@ describe("/system/quality console", () => {
     } finally {
       restore();
     }
-  });
-
-  it("keeps diagnostic-only gaps visible even when all scored checks pass", async () => {
-    const recipe = DATA.entityScorecard[1]!;
-    answer = {
-      meta: META,
-      data: {
-        ...DATA,
-        entityScorecard: [
-          {
-            ...recipe,
-            completeRecords: 29,
-            blockers: { ...recipe.blockers, diagnosticGaps: 3 },
-          },
-        ],
-      },
-    };
-    renderView("scorecard");
-    fireEvent.click(
-      await screen.findByRole("button", { name: "With open checks" }),
-    );
-    const row = screen
-      .getByRole("link", { name: "Recipe" })
-      .closest("tr") as HTMLElement;
-    expect(within(row).getByText("100%")).toBeVisible();
-    expect(within(row).getByText("3")).toBeVisible();
-  });
-
-  it("prints each rule and one record's result against it", async () => {
-    answer = {
-      meta: META,
-      data: {
-        ...DATA,
-        entityScorecard: [
-          {
-            ...DATA.entityScorecard[0]!,
-            checkCounts: { product_brand: { open: 3, applicable: 12 } },
-          },
-        ],
-      },
-    };
-    rubric = {
-      rules: [
-        {
-          key: "product_brand",
-          when: [
-            { kind: "fact", text: "not service", holds: true },
-            { kind: "join", text: "and", holds: null },
-            { kind: "join", text: "(", holds: null },
-            { kind: "fact", text: "has inventory", holds: false },
-            { kind: "join", text: "or", holds: null },
-            { kind: "fact", text: "durable", holds: true },
-            { kind: "join", text: ")", holds: null },
-          ],
-          pass: [{ kind: "fact", text: "brand recorded", holds: false }],
-        },
-        {
-          key: "product_image",
-          when: [{ kind: "fact", text: "has inventory", holds: false }],
-          pass: [{ kind: "fact", text: "has photo", holds: false }],
-        },
-      ],
-      record: {
-        score: 0,
-        passed: 0,
-        missing: 1,
-        exempt: 0,
-        status: "needs_data",
-        weightedScore: 0,
-        scoreCap: null,
-        expectedWeight: 1,
-        satisfiedWeight: 0,
-        summary: "",
-        checks: [
-          {
-            check: "product_brand",
-            label: "Brand",
-            facet: "identity",
-            kind: "missing",
-            weight: 1,
-            scoreCap: 100,
-            state: "gap",
-            stateLabel: "Missing data",
-            weightLabel: "",
-            description: "",
-            exceptionReasons: [],
-          },
-        ],
-      },
-    };
-    render(
-      <QualityPage
-        view="rubric"
-        entity="product"
-        record="PROD-AAAA"
-        onViewChange={vi.fn()}
-      />,
-      { wrapper: harness.wrapper },
-    );
-    const table = await screen.findByRole("table", {
-      name: "Products quality checks",
-    });
-    const brand = within(table).getByText("Missing data").closest("tr")!;
-    expect(brand).toHaveTextContent(
-      "Appliesnot service and (has inventory or durable)",
-    );
-    expect(brand).toHaveTextContent("Passesbrand recorded");
-    expect(brand).toHaveTextContent("25%");
-    expect(within(table).getByText("Does not apply")).toBeVisible();
-    expect(screen.getByText(/0 of 1 point/)).toHaveTextContent(
-      "1 check does not apply",
-    );
   });
 
   it("renders the external ID matrix, evidence adapters and disagreements", async () => {
@@ -362,6 +238,8 @@ describe("/system/quality console", () => {
     expect(
       screen.getByText("Synthetic issuer changed between claims"),
     ).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Scorecard" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Rubric" })).toBeNull();
   });
 
   it("renders provenance, standing answers and recipe resolution coverage", async () => {
@@ -389,13 +267,13 @@ describe("/system/quality console", () => {
       },
       data: null,
     };
-    renderView("scorecard");
+    renderView("external-ids");
 
     expect(
       await screen.findByText("No quality snapshot was retained for tonight."),
     ).toBeVisible();
     expect(screen.getByText("No snapshot yet")).toBeVisible();
-    expect(screen.queryByText("Entity scorecard")).toBeNull();
+    expect(screen.queryByText("External ID coverage")).toBeNull();
     expect(screen.queryByText(/Refresh to compute a snapshot now/i)).toBeNull();
     const refresh = screen.getByRole("button", { name: /Refresh/ });
     expect(refresh).toBeDisabled();
@@ -429,34 +307,4 @@ describe("/system/quality console", () => {
       restore();
     }
   });
-});
-
-it("marks a perfect observed rate as partial when records are unavailable overnight", async () => {
-  const recipe = DATA.entityScorecard[1]!;
-  answer = {
-    meta: {
-      ...META,
-      nightMode: true,
-      quietHoursActive: true,
-      fromCache: true,
-      stale: true,
-    },
-    data: {
-      ...DATA,
-      entityScorecard: [
-        { ...recipe, totalRecords: 31, unavailableRecords: 1, unassessed: 2 },
-      ],
-    },
-  };
-  renderView("scorecard");
-  const row = (await screen.findByRole("link", { name: "Recipe" })).closest(
-    "tr",
-  ) as HTMLElement;
-  expect(
-    within(row).getByText(/60 passed, 0 open, 0 exempt, 2 unassessed/),
-  ).toBeInTheDocument();
-  expect(within(row).getByText("100%").closest("td")).toHaveTextContent(
-    "Partial",
-  );
-  expect(screen.getByText("This snapshot may be out of date.")).toBeVisible();
 });

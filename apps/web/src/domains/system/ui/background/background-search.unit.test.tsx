@@ -9,30 +9,33 @@ import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
 import {
   backgroundSearchSchema,
-  redirectSearchFromPipelines,
-  redirectSearchFromSources,
+  redirectFromPipelines,
+  redirectFromSources,
+  redirectTargetForBackground,
   resolveBackgroundView,
 } from "./background-search";
 import { ProvidersDetailView } from "./providers-detail-view";
 
 describe("background-search routing and legacy redirects", () => {
-  it("returns null for bare or retired views so /system/background redirects to /work", () => {
+  it("returns null for bare or retired views so /system/background redirects to their replacements", () => {
     expect(resolveBackgroundView(backgroundSearchSchema.parse({}))).toBeNull();
-    for (const retired of ["overview", "queue", "map"]) {
+    for (const retired of ["overview", "queue", "map", "reconciliation"]) {
       expect(
         resolveBackgroundView(backgroundSearchSchema.parse({ view: retired })),
       ).toBeNull();
     }
+    expect(
+      redirectTargetForBackground(backgroundSearchSchema.parse({})),
+    ).toEqual({ to: "/work" });
+    expect(
+      redirectTargetForBackground(
+        backgroundSearchSchema.parse({ view: "reconciliation" }),
+      ),
+    ).toEqual({ to: "/purchases" });
   });
 
   it("keeps active tool views and deep-link inference", () => {
-    for (const kept of [
-      "mail",
-      "reconciliation",
-      "providers",
-      "retailers",
-      "jobs",
-    ] as const) {
+    for (const kept of ["mail", "providers", "retailers", "jobs"] as const) {
       expect(
         resolveBackgroundView(backgroundSearchSchema.parse({ view: kept })),
       ).toBe(kept);
@@ -50,59 +53,72 @@ describe("background-search routing and legacy redirects", () => {
     ).toEqual({ view: "retailers", retailerLane: undefined });
   });
 
-  it("redirects /system/pipelines without a kept view to /work and preserves kept views", () => {
-    expect(redirectSearchFromPipelines({})).toBeNull();
-    expect(redirectSearchFromPipelines({ view: "overview" })).toBeNull();
-    expect(redirectSearchFromPipelines({ view: "queue" })).toBeNull();
-    expect(redirectSearchFromPipelines({ view: "map" })).toBeNull();
-    expect(redirectSearchFromPipelines({ view: "jobs" })).toEqual({
-      view: "jobs",
+  it("redirects /system/pipelines to kept views or replacement routes", () => {
+    expect(redirectFromPipelines({})).toEqual({ to: "/work" });
+    expect(redirectFromPipelines({ view: "overview" })).toEqual({
+      to: "/work",
+    });
+    expect(redirectFromPipelines({ view: "queue" })).toEqual({ to: "/work" });
+    expect(redirectFromPipelines({ view: "map" })).toEqual({ to: "/work" });
+    expect(redirectFromPipelines({ view: "reconciliation" })).toEqual({
+      to: "/purchases",
+    });
+    expect(redirectFromPipelines({ view: "jobs" })).toEqual({
+      to: "/system/background",
+      search: { view: "jobs" },
     });
   });
 
-  it("preserves meaningful deep-links from /system/sources and redirects overview to /work", () => {
+  it("preserves meaningful deep-links from /system/sources and redirects retired views to replacements", () => {
     expect(
-      redirectSearchFromSources({
+      redirectFromSources({
         vendor: "VND-4K7M",
         mailView: "unknown_senders",
       }),
     ).toEqual({
-      view: "mail",
-      vendor: "VND-4K7M",
-      mailView: "unknown_senders",
+      to: "/system/background",
+      search: {
+        view: "mail",
+        vendor: "VND-4K7M",
+        mailView: "unknown_senders",
+      },
     });
     expect(
-      redirectSearchFromSources({
+      redirectFromSources({
         view: "mail",
         account: "VAC-4K7M",
         mailbox: "mb-1",
       }),
     ).toEqual({
-      view: "mail",
-      account: "VAC-4K7M",
-      mailbox: "mb-1",
+      to: "/system/background",
+      search: {
+        view: "mail",
+        account: "VAC-4K7M",
+        mailbox: "mb-1",
+      },
     });
-    expect(redirectSearchFromSources({ source: "gmail" })).toEqual({
-      view: "mail",
+    expect(redirectFromSources({ source: "gmail" })).toEqual({
+      to: "/system/background",
+      search: { view: "mail" },
     });
-    expect(redirectSearchFromSources({ source: "shop" })).toEqual({
-      view: "providers",
-      provider: "shop",
+    expect(redirectFromSources({ source: "shop" })).toEqual({
+      to: "/system/background",
+      search: { view: "providers", provider: "shop" },
     });
     expect(
-      redirectSearchFromSources({ view: "history", historySource: "parcel" }),
+      redirectFromSources({ view: "history", historySource: "parcel" }),
     ).toEqual({
-      view: "providers",
-      provider: "parcel",
+      to: "/system/background",
+      search: { view: "providers", provider: "parcel" },
     });
-    expect(redirectSearchFromSources({ view: "reconciliation" })).toEqual({
-      view: "reconciliation",
+    expect(redirectFromSources({ view: "reconciliation" })).toEqual({
+      to: "/purchases",
     });
-    expect(redirectSearchFromSources({ source: "bank" })).toEqual({
-      view: "reconciliation",
+    expect(redirectFromSources({ source: "bank" })).toEqual({
+      to: "/finance/triage",
     });
-    expect(redirectSearchFromSources({ view: "overview" })).toBeNull();
-    expect(redirectSearchFromSources({})).toBeNull();
+    expect(redirectFromSources({ view: "overview" })).toEqual({ to: "/work" });
+    expect(redirectFromSources({})).toEqual({ to: "/work" });
   });
 });
 
