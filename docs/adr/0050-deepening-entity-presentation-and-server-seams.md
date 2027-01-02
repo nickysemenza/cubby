@@ -119,6 +119,6 @@ An empirical audit of Cubby's cross-tier seams found four recurring leaks:
 
 ## Consequences
 
-- Every improvement ships incrementally in standalone PRs with zero big-bang cutover.
+- Every improvement ships incrementally in standalone PRs with no big-bang rewrite.
 - Net reduction of ~15,000–25,000 LOC across Swift, Web, schemas, and config, plus major
   duplication & locality wins inside `server-repo`.
