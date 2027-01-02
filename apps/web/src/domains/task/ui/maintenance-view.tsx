@@ -1,7 +1,7 @@
 import type { TaskFilters } from "@cubby/schemas/project";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useId, useState } from "react";
 
 import { ExpenseLedgerSummary } from "~/domains/expense/ui/list-columns";
 import { resolveMaintenanceScope } from "~/domains/task/maintenance-scope";
@@ -18,7 +18,9 @@ import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
+import { EmptyState } from "~/ui/primitives/empty-state";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { Label } from "~/ui/primitives/label";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
@@ -29,6 +31,19 @@ const taskColumnVisibility = {
   dataQuality: false,
   "related:task.blockedBy": false,
 };
+
+/** Disambiguate duplicate same-day completions without array-index keys. */
+function keyedCompletedDates(dates: readonly string[]) {
+  const seen = new Map<string, number>();
+  return dates.map((date) => {
+    const occurrence = (seen.get(date) ?? 0) + 1;
+    seen.set(date, occurrence);
+    return {
+      date,
+      key: occurrence === 1 ? date : `${date}#${occurrence}`,
+    };
+  });
+}
 
 /** Spending's year never narrows the cross-year completion evidence. */
 export function MaintenanceView({
@@ -120,7 +135,12 @@ export function MaintenanceView({
         {history.isPending ? (
           <LoadingLine align="center" />
         ) : history.isError ? (
-          <InlineLoadFailure error={history.error} />
+          <InlineLoadFailure
+            title="maintenance history"
+            error={history.error}
+            onRetry={() => void history.refetch()}
+            isRetrying={history.isFetching}
+          />
         ) : (
           <>
             {datedGroups.length > 0 ? (
@@ -191,9 +211,11 @@ export function MaintenanceView({
                                       "recorded interval",
                                     )}
                               </span>
-                              {group.completedDates.map((date) => (
-                                <DateDisplay key={date} start={date} />
-                              ))}
+                              {keyedCompletedDates(group.completedDates).map(
+                                ({ date, key }) => (
+                                  <DateDisplay key={key} start={date} />
+                                ),
+                              )}
                               {group.undatedCompletions > 0 && (
                                 <span>
                                   {countLabel(
@@ -268,7 +290,16 @@ export function MaintenanceView({
           />
         }
       >
-        {projectIds.length > 0 && (
+        {history.isPending ? (
+          <LoadingLine label="Loading maintenance projects…" />
+        ) : history.isError ? (
+          <InlineLoadFailure
+            title="maintenance projects"
+            error={history.error}
+            onRetry={() => void history.refetch()}
+            isRetrying={history.isFetching}
+          />
+        ) : projectIds.length > 0 ? (
           <>
             <ExpenseLedgerSummary filters={expenseFilters} wrap />
             <EmbeddedEntityList
@@ -287,6 +318,11 @@ export function MaintenanceView({
               ]}
             />
           </>
+        ) : (
+          <EmptyState size="inline">
+            No maintenance projects yet. Link upkeep tasks to a project to track
+            spending here.
+          </EmptyState>
         )}
       </Section>
       <Section
@@ -295,14 +331,23 @@ export function MaintenanceView({
         count={projectIds.length}
         disclosure={{}}
       >
-        {projectIds.length > 0 ? (
+        {history.isPending ? (
+          <LoadingLine label="Loading maintenance projects…" />
+        ) : history.isError ? (
+          <InlineLoadFailure
+            title="maintenance projects"
+            error={history.error}
+            onRetry={() => void history.refetch()}
+            isRetrying={history.isFetching}
+          />
+        ) : projectIds.length > 0 ? (
           <EmbeddedEntityList
             entity="project"
             pageSize={10}
             filters={{ ids: projectIds }}
           />
         ) : (
-          <Description>No maintenance projects loaded.</Description>
+          <EmptyState size="inline">No maintenance projects yet.</EmptyState>
         )}
       </Section>
       <RequestedEntityDialog request={logRequest} setRequest={setLogRequest} />
@@ -323,6 +368,7 @@ function SpendingYearField({
   year: number;
   onCommit: (year: number) => void;
 }) {
+  const inputId = useId();
   const [draft, setDraft] = useState(String(year));
   const commit = () => {
     const value = Number(draft);
@@ -331,9 +377,9 @@ function SpendingYearField({
   };
   return (
     <Row gap="sm" align="center">
-      <label htmlFor="maintenance-year">Spending year</label>
+      <Label htmlFor={inputId}>Spending year</Label>
       <NumberInput
-        id="maintenance-year"
+        id={inputId}
         min={MIN_YEAR}
         max={MAX_YEAR}
         step={1}

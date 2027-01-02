@@ -6,7 +6,7 @@ import { countLabel } from "@cubby/schemas/values/pluralize";
 import { Link } from "@tanstack/react-router";
 
 import { AttentionInputStatus } from "~/domains/project/ui/attention-input-status";
-import { formatCurrency } from "~/lib/number-format";
+import { formatCount, formatCurrency } from "~/lib/number-format";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import type { Icon } from "~/ui/icon";
 import { BlockedIcon } from "~/ui/icons/blocked.gen";
@@ -54,33 +54,33 @@ const ATTENTION_GROUPS = [
   attentionGroup({
     type: "overdue_task",
     icon: ScheduledIcon,
-    iconClassName: "size-3.5 text-destructive",
+    iconClassName: "size-3.5 text-urgency",
     title: (group) => countLabel(group.length, "overdue task"),
   }),
   attentionGroup({
     type: "blocked_work",
     icon: BlockedIcon,
-    iconClassName: "size-3.5 text-warning",
+    iconClassName: "size-3.5 text-warning-ink",
     title: (group) =>
       `${countLabel(group.length, "project")} blocked with no next action`,
   }),
   attentionGroup({
     type: "stalled_project",
     icon: WarningIcon,
-    iconClassName: "size-3.5 text-warning",
+    iconClassName: "size-3.5 text-warning-ink",
     title: (group) =>
       `${countLabel(group.length, "stalled project")} (no activity in ${group[0].facts.thresholdDays} days)`,
   }),
   attentionGroup({
     type: "past_due_planned_expense",
     icon: PendingIcon,
-    iconClassName: "size-3.5 text-warning",
+    iconClassName: "size-3.5 text-warning-ink",
     title: (group) => `${countLabel(group.length, "planned expense")} past due`,
   }),
   attentionGroup({
     type: "missing_budget",
     icon: MoneyIcon,
-    iconClassName: "size-3.5 text-warning",
+    iconClassName: "size-3.5 text-warning-ink",
     title: (group) =>
       `${countLabel(group.length, "project")} missing a cost estimate`,
   }),
@@ -144,54 +144,56 @@ export function NeedsAttention({
   }
 
   return (
-    <Panel tone="warning" render={<Stack />}>
-      <Row
-        align="center"
-        gap="sm"
-        className="text-sm font-medium text-warning-ink"
-      >
-        <WarningIcon className="size-4" />
-        Needs Attention ({items.length})
-      </Row>
-
-      <AttentionInputStatus count={incompleteCount} />
-      {ATTENTION_GROUPS.map((entry) => {
-        const { type, icon: Icon, iconClassName } = entry;
-        const group = byType.get(type);
-        if (!group) return null;
-        return (
-          <AttentionGroup
-            key={type}
-            icon={<Icon className={iconClassName} />}
-            title={groupTitle(entry as AttentionGroupConfig, group)}
-          >
-            {group.map((item) => (
-              <Row key={item.key} align="center" gap="sm" className="text-xs">
-                <Link
-                  to={item.href}
-                  className="min-w-0 truncate hover:underline"
-                  title={item.description}
-                >
-                  <span className="font-medium">{item.name}</span>
-                  <span className="ml-2 text-muted-foreground">
-                    {attentionEvidence(item)}
-                  </span>
-                </Link>
-                {item.date && (
-                  <span className="shrink-0 text-muted-foreground">
-                    <DateDisplay start={item.date} end={null} />
-                  </span>
-                )}
-                {item.amount != null && (
-                  <span className="shrink-0 text-muted-foreground">
-                    {formatCurrency(item.amount)}
-                  </span>
-                )}
-              </Row>
-            ))}
-          </AttentionGroup>
-        );
-      })}
+    <Panel
+      tone="warning"
+      headingAs="h2"
+      title={
+        <span className="inline-flex items-center gap-2 text-warning-ink">
+          <WarningIcon aria-hidden className="size-4 shrink-0" />
+          Needs attention ({formatCount(items.length)})
+        </span>
+      }
+    >
+      <Stack gap="sm">
+        <AttentionInputStatus count={incompleteCount} />
+        {ATTENTION_GROUPS.map((entry) => {
+          const { type, icon: Icon, iconClassName } = entry;
+          const group = byType.get(type);
+          if (!group) return null;
+          return (
+            <AttentionGroup
+              key={type}
+              icon={<Icon className={iconClassName} />}
+              title={groupTitle(entry as AttentionGroupConfig, group)}
+            >
+              {group.map((item) => (
+                <Row key={item.key} align="start" gap="sm" className="text-xs">
+                  <Link
+                    to={item.href}
+                    className="min-w-0 flex-1 break-words hover:underline"
+                    title={item.description}
+                  >
+                    <span className="font-medium">{item.name}</span>
+                    <span className="ml-2 text-muted-foreground">
+                      {attentionEvidence(item)}
+                    </span>
+                  </Link>
+                  {item.date && (
+                    <span className="shrink-0 text-muted-foreground">
+                      <DateDisplay start={item.date} end={null} />
+                    </span>
+                  )}
+                  {item.amount != null && (
+                    <span className="shrink-0 text-muted-foreground">
+                      {formatCurrency(item.amount)}
+                    </span>
+                  )}
+                </Row>
+              ))}
+            </AttentionGroup>
+          );
+        })}
+      </Stack>
     </Panel>
   );
 }

@@ -11,6 +11,7 @@ import { useMemo } from "react";
 import { RecordEmoji } from "~/entity/components/record-emoji";
 import { entities, entityDetailParams } from "~/entity/entities";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
+import { formatCount } from "~/lib/number-format";
 import { getStatusChartColor } from "~/ui/data-ink/status-tone";
 import {
   StaticTable,
@@ -19,6 +20,8 @@ import {
 import { Visualization } from "~/ui/data-ink/visualization";
 import { TaskIcon } from "~/ui/icons/task.gen";
 import { NoneValue } from "~/ui/primitives/none-value";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
+import { Stack } from "~/ui/surfaces/stack";
 
 /** `breakdown` -> per-status count lookup, in column order. */
 function counts(row: ProjectTaskStatusBreakdown, status: TaskStatus): number {
@@ -52,11 +55,11 @@ export function TaskStatusBoard({
   breakdown: ProjectTaskStatusBreakdown[];
   projects: ProjectOut[];
 }) {
-  const { rows, statuses } = useMemo(() => {
+  const { rows, totalRows, statuses } = useMemo(() => {
     const projectMap = new Map(projects.map((p) => [p.id, p]));
     const statusSet = new Set<TaskStatus>();
 
-    const rows = breakdown
+    const allRows = breakdown
       .map((row) => {
         const proj = projectMap.get(row.projectId);
         const total = row.notStarted + row.later + row.inProgress + row.blocked;
@@ -81,12 +84,12 @@ export function TaskStatusBoard({
         if (a.date) return -1;
         if (b.date) return 1;
         return 0;
-      })
-      .slice(0, 15);
+      });
+    const rows = allRows.slice(0, 15);
 
     const statuses = taskStatusValues.filter((s) => statusSet.has(s));
 
-    return { rows, statuses };
+    return { rows, totalRows: allRows.length, statuses };
   }, [breakdown, projects]);
 
   if (rows.length === 0) {
@@ -128,13 +131,15 @@ export function TaskStatusBoard({
             </span>
           </Link>
         ) : (
-          <span
-            title={row.name}
-            className="inline-flex max-w-full items-center gap-1"
-          >
-            <RecordEmoji entity="project" emoji={row.emoji} size={12} />
-            <span className="truncate">{row.name}</span>
-          </span>
+          <LazyTooltip content={row.name}>
+            <button
+              type="button"
+              className="inline-flex max-w-full cursor-default items-center gap-1 rounded-chip text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <RecordEmoji entity="project" emoji={row.emoji} size={12} />
+              <span className="truncate">{row.name}</span>
+            </button>
+          </LazyTooltip>
         ),
     },
     ...statuses.map((status): StaticTableColumn<(typeof rows)[number]> => ({
@@ -156,7 +161,7 @@ export function TaskStatusBoard({
               boxShadow: `inset 0 0 0 1px color-mix(in oklab, ${color} 40%, transparent)`,
             }}
           >
-            {count}
+            {formatCount(count)}
           </span>
         ) : (
           <NoneValue />
@@ -166,13 +171,30 @@ export function TaskStatusBoard({
   ];
 
   return (
-    <StaticTable
-      rows={rows}
-      columns={columns}
-      rowKey={(row) => row.projectId}
-      className="text-xs"
-      aria-label="Project task status board"
-    />
+    <Stack gap="xs">
+      <StaticTable
+        rows={rows}
+        columns={columns}
+        rowKey={(row) => row.projectId}
+        className="text-xs"
+        aria-label="Project task status board"
+      />
+      {totalRows > rows.length ? (
+        <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+          <span className="tabular-nums">
+            Showing {formatCount(rows.length)} of {formatCount(totalRows)}{" "}
+            projects with open tasks.
+          </span>
+          <Link
+            to="/projects"
+            search={{ view: "table" }}
+            className="text-link hover:underline"
+          >
+            View all projects
+          </Link>
+        </p>
+      ) : null}
+    </Stack>
   );
 }
 

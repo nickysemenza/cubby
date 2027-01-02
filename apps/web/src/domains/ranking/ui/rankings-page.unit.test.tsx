@@ -441,8 +441,10 @@ describe("Rankings page", () => {
       screen.queryByRole("toolbar", { name: "Judge this matchup" }),
     ).toBeNull();
     expect(within(table).getByLabelText("Up 2")).toHaveTextContent("+2");
-    expect(within(table).getByLabelText("No change")).toHaveTextContent("—");
-    expect(within(table).getByLabelText("No earlier session")).toBeVisible();
+    expect(
+      within(table).getByText("No change").parentElement,
+    ).toHaveTextContent("—");
+    expect(within(table).getByText("No earlier session")).toBeInTheDocument();
     expect(within(table).getByText("4.2★")).toBeVisible();
     expect(within(table).getByText("10.0★")).toBeVisible();
     expect(within(table).getByText("raw 4.4")).toBeVisible();

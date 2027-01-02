@@ -10,6 +10,7 @@ import {
   useEntityDisplayImages,
 } from "~/entity/entity-media/entity-display-images";
 import { plantingGuides } from "~/lib/garden-guides";
+import { ExternalLinkText } from "~/ui/primitives/external-link";
 
 export function usePlantingScheduleLabel(
   rows: readonly ScheduleRow[],
@@ -48,15 +49,14 @@ export function usePlantingScheduleLabel(
         );
         if (source)
           return (
-            <a
+            <ExternalLinkText
               href={source.url}
-              target="_blank"
-              rel="noreferrer"
+              truncate
               title={source.name}
-              className="min-w-0 truncate text-primary hover:underline focus-visible:underline"
+              className="text-link hover:text-link hover:underline focus-visible:underline"
             >
               {row.name}
-            </a>
+            </ExternalLinkText>
           );
       }
       if (row.id.startsWith("planting:")) {

@@ -671,7 +671,7 @@ export function ExploreInspector({
           <span>How calculated</span>
           <ChevronDownIcon
             className={cn(
-              "size-3 transition-transform",
+              "size-3 transition-transform duration-(--brand-motion-fast) ease-cozy motion-reduce:transition-none",
               showHowCalculated ? "rotate-180" : "",
             )}
             aria-hidden="true"
@@ -947,11 +947,12 @@ function SummaryGrid({
   }
 
   return (
-    <div className="grid grid-cols-1 gap-1.5 @md:grid-cols-2 @3xl:grid-cols-3">
+    <div className="divide-y divide-hairline">
       {series.slice(0, 12).map((s) => {
         const style = resolvePlotSeriesStyle(s, tokens);
         const selected = selectedRows.has(s);
         const delta = formatPlotDelta(s.total, s.compareTotal, s.unit);
+        const label = seriesDisplayLabel(s);
         return (
           <button
             key={s.id}
@@ -959,10 +960,8 @@ function SummaryGrid({
             aria-pressed={selected}
             onClick={() => onSelectRow(s)}
             className={cn(
-              "flex items-center justify-between gap-2 rounded-control border px-2.5 py-1.5 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
-              selected
-                ? "border-foreground-strong/30 bg-well"
-                : "border-hairline bg-canvas/40 hover:bg-well/70",
+              "flex w-full items-center justify-between gap-2 px-2 py-1.5 text-left transition-colors focus-visible:rounded-control focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+              selected ? "rounded-control bg-well" : "hover:bg-fill-1",
             )}
           >
             <div className="flex min-w-0 items-center gap-1.5">
@@ -972,8 +971,11 @@ function SummaryGrid({
                 aria-hidden="true"
               />
               <div className="min-w-0">
-                <div className="truncate text-xs font-medium text-foreground-strong">
-                  {seriesDisplayLabel(s)}
+                <div
+                  title={label}
+                  className="truncate text-xs font-medium text-foreground-strong"
+                >
+                  {label}
                 </div>
                 <div className="text-2xs text-muted-foreground">
                   {EXPLORE_AGGREGATION_LABELS[s.aggregation]}
@@ -1101,6 +1103,10 @@ function RowsLedger({
             const delta = formatPlotDelta(s.total, s.compareTotal, s.unit);
             const samples = s.meta?.sampleCount ?? s.count;
             const isOpen = openSeriesId === s.id;
+            const rowLabel =
+              s.path && s.path.length > 0
+                ? s.path.map((step) => step.label).join(" › ")
+                : seriesDisplayLabel(s);
 
             return (
               // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Escape bubbles from the toggle and the records it opened.
@@ -1126,10 +1132,11 @@ function RowsLedger({
                       style={{ backgroundColor: style.color }}
                       aria-hidden="true"
                     />
-                    <span className="truncate font-medium text-foreground-strong">
-                      {s.path && s.path.length > 0
-                        ? s.path.map((step) => step.label).join(" › ")
-                        : seriesDisplayLabel(s)}
+                    <span
+                      title={rowLabel}
+                      className="truncate font-medium text-foreground-strong"
+                    >
+                      {rowLabel}
                     </span>
                   </button>
                   <span className="text-right font-mono text-foreground-strong tabular-nums">
@@ -1159,7 +1166,7 @@ function RowsLedger({
                         Inspect
                         <ChevronDownIcon
                           className={cn(
-                            "size-3 transition-transform",
+                            "size-3 transition-transform duration-(--brand-motion-fast) ease-cozy motion-reduce:transition-none",
                             isOpen ? "rotate-180" : "",
                           )}
                           aria-hidden="true"

@@ -9,6 +9,7 @@ import {
 } from "~/integrations/tanstack-query/cache-tags";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import type { BulkProgressEvent } from "~/lib/bulk-progress";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 import { ProgressMeter, countedProgress } from "~/ui/primitives/progress-meter";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -93,9 +94,12 @@ export function BackfillButton<TResult>(
         />
       )}
       {running && props.foreground && (
-        <span className="text-2xs text-warning-ink">
-          Keep this page open — this runs here, not in the background.
-        </span>
+        <output className="inline-flex items-center gap-1 text-2xs text-warning-ink">
+          <WarningIcon aria-hidden className="size-3 shrink-0" />
+          <span>
+            Keep this page open — this runs here, not in the background.
+          </span>
+        </output>
       )}
     </Stack>
   );

@@ -10,6 +10,7 @@ import { type ReactNode, useRef, useState } from "react";
 import {
   type UploadedImage,
   useImageUpload,
+  validateImageUploadFile,
 } from "~/domains/image/ui/use-image-upload";
 import { PhotoViewer } from "~/entity/entity-media/photo-viewer";
 import { Image } from "~/ui/domain/image";
@@ -17,6 +18,7 @@ import { MediaCover } from "~/ui/domain/media-cover";
 import { FileDropField } from "~/ui/forms/file-drop-field";
 import { ImageIcon } from "~/ui/icons/image.gen";
 import { Button } from "~/ui/primitives/button";
+import { ActionFailureNotice } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -112,6 +114,16 @@ export interface ExperiencePhoto {
  * upload before saving; a retry finishes a stored upload instead of sending
  * the bytes again.
  */
+interface ExperiencePhotoController {
+  value: ExperiencePhoto | null;
+  isUploading: boolean;
+  failed: boolean;
+  failureMessage?: string | null;
+  upload: (file: File) => void;
+  retry: () => void;
+  clear: () => void;
+}
+
 export function useExperiencePhoto(
   initial: ExperiencePhoto | null,
   {
@@ -122,12 +134,13 @@ export function useExperiencePhoto(
     /** The photo on screen was removed or is being replaced. */
     onDiscarded?: () => void;
   } = {},
-) {
+): ExperiencePhotoController {
   const { uploadFile, isUploading } = useImageUpload();
   const [value, setValue] = useState<ExperiencePhoto | null>(initial);
   const [failed, setFailed] = useState<{
     file: File;
     checkpoint?: UploadedImage;
+    message: string;
   } | null>(null);
   // Only the photo chosen last may land; a slow earlier upload is dropped.
   const latest = useRef<File | null>(null);
@@ -136,6 +149,7 @@ export function useExperiencePhoto(
     latest.current = file;
     setFailed(null);
     onDiscarded?.();
+    const validation = checkpoint ? null : validateImageUploadFile(file);
     const result = await uploadFile(file, checkpoint);
     if (latest.current !== file) return;
     if (result.state === "complete") {
@@ -146,13 +160,21 @@ export function useExperiencePhoto(
       setValue(photo);
       onUploaded?.(photo);
     } else if (result.state === "failed")
-      setFailed({ file, checkpoint: result.uploadedImage });
+      setFailed({
+        file,
+        checkpoint: result.uploadedImage,
+        message:
+          validation && !validation.ok
+            ? validation.message
+            : `Upload failed for ${file.name}. Retry or choose another photo.`,
+      });
   };
 
   return {
     value,
     isUploading,
     failed: failed !== null && !isUploading,
+    failureMessage: failed !== null && !isUploading ? failed.message : null,
     upload: (file: File) => void upload(file),
     retry: () => {
       if (failed) void upload(failed.file, failed.checkpoint);
@@ -171,7 +193,9 @@ export function ExperiencePhotoField({
   description,
   disabled = false,
 }: {
-  photo: ReturnType<typeof useExperiencePhoto>;
+  photo: Omit<ReturnType<typeof useExperiencePhoto>, "failureMessage"> & {
+    failureMessage?: string | null;
+  };
   description?: string;
   disabled?: boolean;
 }) {
@@ -195,18 +219,15 @@ export function ExperiencePhotoField({
         />
         {isUploading ? <LoadingLine label="Uploading photo…" /> : null}
         {photo.failed ? (
-          <Row align="center" gap="sm" className="text-xs text-destructive">
-            <span role="alert">The photo didn’t upload.</span>
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              disabled={disabled || isUploading}
-              onClick={photo.retry}
-            >
-              Retry
-            </Button>
-          </Row>
+          <ActionFailureNotice
+            title="Couldn't upload photo"
+            messages={
+              photo.failureMessage
+                ? [photo.failureMessage]
+                : ["The photo didn't upload. Retry or choose another photo."]
+            }
+            onRetry={disabled || isUploading ? undefined : photo.retry}
+          />
         ) : null}
         {value && !isUploading ? (
           <Button

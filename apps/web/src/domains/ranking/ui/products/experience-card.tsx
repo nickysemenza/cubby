@@ -20,6 +20,7 @@ import { RepairIcon } from "~/ui/icons/repair.gen";
 import { UndoIcon } from "~/ui/icons/undo.gen";
 import { Button } from "~/ui/primitives/button";
 import { DropdownMenuItem } from "~/ui/primitives/dropdown-menu";
+import { showErrorToast } from "~/ui/primitives/error-details";
 import { LazyMoreMenu } from "~/ui/surfaces/more-menu-trigger";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -94,7 +95,7 @@ function ShareExperience({ experience }: { experience: ProductExperienceOut }) {
       type="button"
       variant="ghost"
       size="sm"
-      disabled={share.isPending}
+      disabled={share.isPending || undo.isPending}
       onClick={() =>
         share.mutate(
           {
@@ -106,11 +107,22 @@ function ShareExperience({ experience }: { experience: ProductExperienceOut }) {
               toast.success(`${party.name} can add their own note`, {
                 action: {
                   label: "Undo",
-                  onClick: () =>
-                    undo.mutate({
-                      experienceId: experience.id,
-                      removeParticipantIds: [party.id],
-                    }),
+                  onClick: () => {
+                    if (undo.isPending) return;
+                    undo.mutate(
+                      {
+                        experienceId: experience.id,
+                        removeParticipantIds: [party.id],
+                      },
+                      {
+                        onError: (error) =>
+                          showErrorToast(
+                            error,
+                            `Couldn't undo sharing with ${party.name}`,
+                          ),
+                      },
+                    );
+                  },
                 },
               });
             },

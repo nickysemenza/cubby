@@ -733,7 +733,7 @@ function SeriesPickerMenu({
         }
       >
         <span className="text-muted-foreground">{label}:</span>
-        <ChartSwatch color={style?.color ?? "var(--muted-foreground)"} />
+        <ChartSwatch color={style?.color ?? "var(--chart-neutral)"} />
         <span className="max-w-[160px] truncate text-foreground-strong">
           {seriesDisplayLabel(selected)}
         </span>
@@ -743,9 +743,7 @@ function SeriesPickerMenu({
           const itemStyle = styles.get(s.id);
           return (
             <DropdownMenuItem key={s.id} onClick={() => onSelect(s.id)}>
-              <ChartSwatch
-                color={itemStyle?.color ?? "var(--muted-foreground)"}
-              />
+              <ChartSwatch color={itemStyle?.color ?? "var(--chart-neutral)"} />
               <span>{seriesDisplayLabel(s)}</span>
               <span className="ml-auto font-mono text-2xs text-muted-foreground">
                 {plotUnitLabel(s.unit)}

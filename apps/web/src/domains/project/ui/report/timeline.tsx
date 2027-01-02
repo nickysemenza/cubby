@@ -11,6 +11,7 @@ import type { ReactNode } from "react";
 import { formatDateSpan } from "~/lib/date-span";
 import { formatCompactCurrency } from "~/lib/number-format";
 import { Image } from "~/ui/domain/image";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
 
 import { axisPosition, bucketSums, type ReportBucket } from "./report-figures";
 import {
@@ -50,8 +51,7 @@ export function ReportTimeline({
   const spend = bucketSums(buckets, report.months, report.monthly);
   const peak = Math.max(1, ...spend);
   const trough = Math.min(0, ...spend);
-  // The labels keep a quarter of the height; a net refund hangs below zero.
-  const share = (value: number) => (Math.abs(value) / (peak - trough)) * 75;
+  const negativeExtent = Math.abs(trough);
   const columns = {
     gridTemplateColumns: `repeat(${buckets.length}, minmax(0, 1fr))`,
   };
@@ -81,45 +81,71 @@ export function ReportTimeline({
           <span className="self-end pb-1 text-sm font-medium">Spend</span>
           <ul
             aria-label="Spend by period"
-            className="relative m-0 grid h-28 list-none items-end p-0"
-            style={{ ...columns, paddingBottom: `${share(trough) * 0.07}rem` }}
+            className="relative m-0 grid h-28 list-none p-0"
+            style={columns}
           >
             {buckets.map((bucket, index) => {
               const value = spend[index] ?? 0;
+              const positivePct = value > 0 ? (value / peak) * 100 : 0;
+              const negativePct =
+                value < 0 && negativeExtent > 0
+                  ? (Math.abs(value) / negativeExtent) * 100
+                  : 0;
+              const summaryText = `${bucket.label}: ${money(value)}`;
               return (
-                <li
-                  key={bucket.key}
-                  title={`${bucket.label}: ${money(value)}`}
-                  className="relative flex h-full min-w-0 flex-col items-center justify-end gap-1 border-b border-foreground"
-                >
-                  <span
-                    className={cn(
-                      "font-mono text-2xs tabular-nums",
-                      value < 0 && "text-positive",
-                      buckets.length > 9 && "@max-2xl:sr-only",
-                    )}
-                  >
-                    <span className="sr-only">{bucket.label} </span>
-                    {value === 0 ? "" : formatCompactCurrency(value)}
-                  </span>
-                  <span
-                    aria-hidden
-                    className="w-3/5 rounded-t-[3px] [print-color-adjust:exact]"
-                    style={{
-                      height: value > 0 ? `${share(value) * 0.07}rem` : 0,
-                      backgroundColor: PAID_COLOR,
-                    }}
-                  />
-                  {value < 0 ? (
-                    <span
-                      aria-hidden
-                      className="absolute top-full w-3/5 rounded-b-[3px] [print-color-adjust:exact]"
-                      style={{
-                        height: `max(2px, ${share(value) * 0.07}rem)`,
-                        backgroundColor: "var(--positive)",
-                      }}
-                    />
-                  ) : null}
+                <li key={bucket.key} className="flex h-full min-w-0 flex-col">
+                  <LazyTooltip content={summaryText}>
+                    <button
+                      type="button"
+                      aria-label={summaryText}
+                      className="flex h-full w-full min-w-0 cursor-default flex-col items-center rounded-chip outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <span
+                        aria-hidden
+                        className={cn(
+                          "h-4 shrink-0 font-mono text-2xs leading-4 tabular-nums",
+                          value < 0 && "text-positive",
+                          buckets.length > 9 && "@max-2xl:sr-only",
+                        )}
+                      >
+                        {value === 0 ? "" : formatCompactCurrency(value)}
+                      </span>
+                      <div className="flex w-full min-w-0 flex-1 flex-col">
+                        <div
+                          className="flex w-full items-end justify-center border-b border-foreground"
+                          style={{ flexGrow: peak, flexBasis: 0 }}
+                        >
+                          {value > 0 ? (
+                            <span
+                              aria-hidden
+                              className="w-3/5 rounded-t-[3px] [print-color-adjust:exact]"
+                              style={{
+                                height: `max(2px, ${positivePct}%)`,
+                                backgroundColor: PAID_COLOR,
+                              }}
+                            />
+                          ) : null}
+                        </div>
+                        {negativeExtent > 0 ? (
+                          <div
+                            className="flex w-full items-start justify-center"
+                            style={{ flexGrow: negativeExtent, flexBasis: 0 }}
+                          >
+                            {value < 0 ? (
+                              <span
+                                aria-hidden
+                                className="w-3/5 rounded-b-[3px] [print-color-adjust:exact]"
+                                style={{
+                                  height: `max(2px, ${negativePct}%)`,
+                                  backgroundColor: "var(--positive)",
+                                }}
+                              />
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </div>
+                    </button>
+                  </LazyTooltip>
                 </li>
               );
             })}
@@ -171,12 +197,20 @@ function TimelineRowView({
       </span>
     </>
   );
+  const spansTrack = left < 15 && right > 82;
   const label =
     row.net === undefined ? null : (
       <span
-        className="absolute top-1/2 -translate-y-1/2 font-mono text-xs whitespace-nowrap tabular-nums"
+        className={cn(
+          "absolute top-1/2 -translate-y-1/2 font-mono text-xs whitespace-nowrap tabular-nums",
+          spansTrack && "rounded-chip bg-sheet/90 px-1 text-foreground-strong",
+        )}
         style={
-          right > 82 ? { right: `${101 - left}%` } : { left: `${right + 1}%` }
+          spansTrack
+            ? { right: "0.25rem" }
+            : right > 82
+              ? { right: `${101 - left}%` }
+              : { left: `${right + 1}%` }
         }
       >
         {formatCompactCurrency(row.net)}

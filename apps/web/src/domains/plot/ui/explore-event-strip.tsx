@@ -26,6 +26,6 @@ export function ExploreEventStrip({
   return events.data ? (
     <EventBands data={events.data} buckets={data.buckets} />
   ) : (
-    <Skeleton className="h-12" />
+    <Skeleton aria-busy="true" aria-label="Loading outings" className="h-12" />
   );
 }

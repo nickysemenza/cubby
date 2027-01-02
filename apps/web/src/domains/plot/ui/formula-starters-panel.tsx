@@ -207,7 +207,7 @@ export function FormulaStartersPanel({
         {starters.length === 0 ? (
           <div className="rounded-well border border-border bg-well px-3 py-4 text-xs text-foreground-secondary">
             {searchQuery.trim().length > 0
-              ? `No starters match "${searchQuery}". Clear the search or switch to All domains.`
+              ? `No starters match “${searchQuery}”. Clear the search or switch to All domains.`
               : "No authorized starters are available for the current metric catalog."}
           </div>
         ) : (

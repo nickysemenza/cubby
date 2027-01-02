@@ -17,10 +17,14 @@ import { formatDuration } from "~/lib/format-duration";
 import { scheduleLabel } from "~/lib/household-schedule";
 import { formatCount } from "~/lib/number-format";
 import { scheduledJobDescriptor } from "~/lib/schedule-descriptors";
+import { StateBadge } from "~/ui/domain/state-badge";
+import { WarningIcon } from "~/ui/icons/warning.gen";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { ProgressMeter, countedProgress } from "~/ui/primitives/progress-meter";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Panel } from "~/ui/surfaces/panel";
@@ -96,7 +100,7 @@ export function MaintenanceRunCard() {
   if (status.isError) {
     body = <QueryError query={status} title="maintenance status" />;
   } else if (!data) {
-    body = <Description size="xs">Checking…</Description>;
+    body = <LoadingLine label="Checking maintenance status…" />;
   } else {
     body = (
       <Stack gap="md">
@@ -165,7 +169,7 @@ function ActivePass({ run }: { run: MaintenanceRunSummary }) {
         />
       )}
       {run.status === "paused_auth" && step?.pausedReason && (
-        <span className="text-xs text-warning">
+        <span className="text-xs text-warning-ink">
           Paused: {step.pausedReason}
           {step.pausedUntil &&
             `. Resumes after ${formatInstant(step.pausedUntil, "dateShortTime")}`}
@@ -185,13 +189,13 @@ function LastPass({ run }: { run: MaintenanceRunSummary }) {
       tone="muted"
       className="flex flex-wrap items-center justify-between gap-3 px-3 py-2"
     >
-      <span className="flex items-center gap-2 text-sm">
-        <span
-          aria-hidden
-          className={cn(
-            "size-2 shrink-0 rounded-full",
-            failed ? "bg-warning" : "bg-positive",
-          )}
+      <span className="flex flex-wrap items-center gap-2 text-sm">
+        <StateBadge
+          option={{
+            label: failed ? "Failed" : "Completed",
+            stage: failed ? "stuck" : "done",
+          }}
+          phase={failed ? "needs" : "finished"}
         />
         <span>
           Last run{" "}
@@ -200,7 +204,7 @@ function LastPass({ run }: { run: MaintenanceRunSummary }) {
           </span>
           {duration && ` · ${duration}`}
           {failed && (
-            <span className="text-warning">
+            <span className="text-warning-ink">
               {" · "}
               {run.failedSteps > 0
                 ? `${countLabel(run.failedSteps, "step", { formatted: true })} with failures`
@@ -225,8 +229,26 @@ function Backlog({ status }: { status: MaintenanceStatus }) {
               <span className="min-w-12 text-right font-mono tabular-nums">
                 {formatCount(status.backlog[line.key])}
               </span>
-              <span className={cn(line.problem && "text-destructive")}>
-                {pluralize(line.noun, status.backlog[line.key])} {line.detail}
+              <span
+                className={cn(
+                  "inline-flex flex-wrap items-center gap-1.5",
+                  line.problem && "text-destructive",
+                )}
+              >
+                {line.problem && (
+                  <WarningIcon
+                    aria-hidden
+                    className="size-3.5 shrink-0 text-destructive"
+                  />
+                )}
+                <span>
+                  {pluralize(line.noun, status.backlog[line.key])} {line.detail}
+                </span>
+                {line.problem && (
+                  <Badge variant="destructive" size="xs">
+                    {line.key === "originalsMissing" ? "Missing" : "Failed"}
+                  </Badge>
+                )}
               </span>
             </li>
           ))}

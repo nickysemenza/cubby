@@ -56,7 +56,7 @@ import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button, buttonVariants } from "~/ui/primitives/button";
-import { QueryError } from "~/ui/primitives/error-display";
+import { InlineLoadFailure, QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { SortableHead, type SortState } from "~/ui/primitives/sortable-head";
 import {
@@ -604,7 +604,7 @@ function EvidencePaginationBar({
         ) : null}
       </div>
 
-      <p className="text-2xs text-muted-foreground/80">
+      <p className="text-2xs text-muted-foreground">
         ↑/↓ rows{canOpen ? " · Enter open" : ""}
         {pageSummary.hasPrev || pageSummary.hasNext ? " · [/] page" : ""}
       </p>
@@ -711,7 +711,7 @@ function SummaryFigure({
   );
 }
 
-const Dash = () => <span className="text-muted-foreground/60">—</span>;
+const Dash = () => <span className="text-muted-foreground">—</span>;
 
 /** A linked record, else the name the row printed, else a dash. */
 function NamedRef({
@@ -729,9 +729,6 @@ function NamedRef({
     name || <Dash />
   );
 }
-
-const errorText = (error: unknown) =>
-  error instanceof Error ? error.message : "Unknown error";
 
 interface EvidenceColumn<Row, Field extends string = string> {
   /** Set when labels can repeat. */
@@ -782,14 +779,7 @@ function EvidenceTable<Row, Field extends string>({
   empty,
 }: EvidenceTableProps<Row, Field>) {
   if (failure) {
-    return (
-      <p
-        className="text-xs text-destructive"
-        role={records ? undefined : "alert"}
-      >
-        {failure}
-      </p>
-    );
+    return <>{failure}</>;
   }
   if (loading) {
     return records ? (
@@ -915,9 +905,6 @@ function ReadingsEvidence<Row>({
     </ScopedSection>
   );
 }
-
-const HEALTH_READINGS_FAILURE =
-  "Could not load synced health readings. Verify health access for this member.";
 
 const noHealthReadings = (plan: PlanOf<"health_readings">) =>
   plan.metric === "health.lean_body_mass"
@@ -1102,7 +1089,20 @@ function SleepReadingsEvidence({
     <ReadingsEvidence
       title="Health readings"
       evidence={evidence}
-      failure={firstError && HEALTH_READINGS_FAILURE}
+      failure={
+        firstError ? (
+          <InlineLoadFailure
+            title="synced health readings"
+            error={firstError}
+            isRetrying={pageQueries.some((q) => q.isFetching)}
+            onRetry={() => {
+              for (const q of pageQueries) {
+                if (q.error) void q.refetch();
+              }
+            }}
+          />
+        ) : null
+      }
       loading={isLoading}
       notice={
         hasRepeatedCursor
@@ -1155,7 +1155,11 @@ function StandardHealthReadingsEvidence({
     <ReadingsEvidence
       title="Health readings"
       evidence={evidence}
-      failure={query.error && HEALTH_READINGS_FAILURE}
+      failure={
+        query.error ? (
+          <QueryError query={query} title="synced health readings" />
+        ) : null
+      }
       loading={!query.data}
       empty={noHealthReadings(plan)}
       view={view({
@@ -1240,8 +1244,9 @@ function CoachingDaysEvidence({
       title="Coaching observations"
       evidence={evidence}
       failure={
-        query.error &&
-        "Could not load coaching daily observations. Verify health access for this member."
+        query.error ? (
+          <QueryError query={query} title="coaching daily observations" />
+        ) : null
       }
       loading={!query.data}
       empty={
@@ -1526,8 +1531,9 @@ function ExpenseRowsEvidence({
 
         <EvidenceTable
           failure={
-            query.error &&
-            `Could not load contributing expenses: ${errorText(query.error)}`
+            query.error ? (
+              <QueryError query={query} title="contributing expenses" />
+            ) : null
           }
           loading={!data}
           empty="No expense contributions match this slice."
@@ -1848,8 +1854,9 @@ function ShipmentRowsEvidence({
 
         <EvidenceTable
           failure={
-            query.error &&
-            `Could not load contributing shipments: ${errorText(query.error)}`
+            query.error ? (
+              <QueryError query={query} title="contributing shipments" />
+            ) : null
           }
           loading={!data}
           empty="No shipments match the active timing filter in this window."
@@ -2000,9 +2007,9 @@ function PlotDrillEvidence({
 
       <SidePanelSection title="Matching records">
         {metadata.error ? (
-          <p className="px-4 pb-3 text-xs text-destructive">
-            Could not load list details: {errorText(metadata.error)}
-          </p>
+          <div className="px-4 pb-3">
+            <QueryError query={metadata} title="list details" />
+          </div>
         ) : !metadata.data ? (
           <Skeleton className="mx-4 mb-3 h-[160px]" />
         ) : links?.error ? (
@@ -2117,9 +2124,9 @@ function DrillRecordTable({
 
   if (query.error) {
     return (
-      <p className="px-4 pb-3 text-xs text-destructive">
-        Could not load matching records: {errorText(query.error)}
-      </p>
+      <div className="px-4 pb-3">
+        <QueryError query={query} title="matching records" />
+      </div>
     );
   }
   if (!query.data) {

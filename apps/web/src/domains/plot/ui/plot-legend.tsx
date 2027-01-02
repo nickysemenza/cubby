@@ -279,7 +279,7 @@ export function PlotLegend({
         breakdownMode === "amount" &&
         showCompareTotal ? (
           <span className="inline-flex items-center gap-1.5">
-            <ChartSwatch color="var(--muted-foreground)" mark="dashed-line" />
+            <ChartSwatch color="var(--chart-neutral)" mark="dashed-line" />
             <span>
               {compareMode === "prior_year"
                 ? "Prior year total"
@@ -292,7 +292,7 @@ export function PlotLegend({
         showOverlayCompare &&
         compareMode !== "none" ? (
           <span className="inline-flex items-center gap-1.5">
-            <ChartSwatch color="var(--muted-foreground)" mark="dashed-line" />
+            <ChartSwatch color="var(--chart-neutral)" mark="dashed-line" />
             <span>
               {compareMode === "prior_year" ? "Prior year" : "Prior period"}
             </span>

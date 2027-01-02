@@ -102,6 +102,10 @@ export function GraphPageView({
       ? entities[target].pluralLabel
       : "Connected records");
   const hosted = nativeWorkspace === "connections";
+  const headingClass = cn(
+    "text-base font-semibold max-md:sr-only",
+    hosted && "sr-only",
+  );
   const navigateToRoot = (nextSource: Entity, nextId: string) =>
     void navigate({ search: { source: nextSource, id: nextId } });
   const pick = (value: { entity: Entity; id: string }) =>
@@ -111,9 +115,7 @@ export function GraphPageView({
     <Page variant="bare" layout="viewport">
       <div className="flex h-full min-h-0 flex-col bg-background">
         <header className="flex h-9 shrink-0 items-center gap-3 border-b border-border px-3">
-          <h1 className={cn("text-base font-semibold", hosted && "sr-only")}>
-            Graph
-          </h1>
+          <h1 className={headingClass}>Graph</h1>
           {root ? (
             <span className="hidden items-center gap-1.5 text-xs text-muted-foreground sm:inline-flex">
               <span aria-hidden>/</span>

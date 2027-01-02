@@ -468,7 +468,10 @@ export function FestivalRecapView({
           >
             {(fav) => (
               <>
-                <span className="truncate font-medium text-foreground">
+                <span
+                  title={fav.label}
+                  className="truncate font-medium text-foreground"
+                >
                   {fav.label}
                 </span>
                 <span className="font-mono text-foreground-strong tabular-nums">
@@ -1123,7 +1126,10 @@ export function PlacesView({
           >
             {(c) => (
               <>
-                <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                <span
+                  title={c.locality}
+                  className="min-w-0 flex-1 truncate font-medium text-foreground"
+                >
                   {c.locality}
                 </span>
                 <span className="shrink-0 font-mono whitespace-nowrap text-muted-foreground tabular-nums">

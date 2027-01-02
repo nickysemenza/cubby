@@ -48,25 +48,28 @@ export function AnalyticsRangeControls({
         options={options.map((r) => ({ value: r.id, label: r.label }))}
       />
       {showDates ? (
-        <Row gap="xs" align="center" className="flex-wrap">
-          <div className="w-[176px] sm:w-[152px]">
+        <div className="grid w-full grid-cols-1 items-center gap-1.5 min-[380px]:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:gap-1">
+          <div className="min-w-0 sm:w-[152px]">
             <DatePickerInput
               value={analyticsWindow.dateFrom}
               onChange={(val) => val && analyticsWindow.setFrom(val)}
               placeholder="From"
             />
           </div>
-          <span className="text-xs text-muted-foreground" aria-hidden="true">
+          <span
+            className="hidden text-xs text-muted-foreground min-[380px]:inline"
+            aria-hidden="true"
+          >
             →
           </span>
-          <div className="w-[176px] sm:w-[152px]">
+          <div className="min-w-0 sm:w-[152px]">
             <DatePickerInput
               value={analyticsWindow.dateTo}
               onChange={(val) => val && analyticsWindow.setTo(val)}
               placeholder="To"
             />
           </div>
-        </Row>
+        </div>
       ) : null}
     </Row>
   );

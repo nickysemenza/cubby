@@ -445,7 +445,10 @@ function FormulaResultHeader({
           )}
         </Row>
         {displayFormula && (
-          <div className="mt-0.5 truncate font-mono text-xs text-foreground-secondary">
+          <div
+            title={displayFormula}
+            className="mt-0.5 font-mono text-xs break-words text-foreground-secondary"
+          >
             {displayFormula}
           </div>
         )}

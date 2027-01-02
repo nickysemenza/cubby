@@ -119,6 +119,7 @@ export function RankingConsensus({
                   label="Rank"
                   sort={sort}
                   onSort={onSort}
+                  className="sticky left-0 z-20 border-r border-hairline-soft bg-card"
                 />
                 <TableHead>
                   {itemLabel ?? RANKING_ITEM_LABEL[data.scope]}
@@ -142,7 +143,7 @@ export function RankingConsensus({
             <TableBody>
               {rows.map((entry) => (
                 <TableRow key={entry.target.id}>
-                  <TableCell className="font-medium text-foreground">
+                  <TableCell className="sticky left-0 z-10 border-r border-hairline-soft bg-card font-medium text-foreground">
                     {formatCount(entry.rank)}
                   </TableCell>
                   <TableCell className="max-w-96 whitespace-normal">

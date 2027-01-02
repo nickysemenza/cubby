@@ -220,11 +220,11 @@ export function FoodFavoritesView({
           const item = p.data?.item;
           if (!item) return "";
           const lines = [
-            `<div style="font-weight:600;margin-bottom:4px">#${item.rank} ${escapeTooltipHtml(item.target.label)}</div>`,
-            `<div style="font-size:12px">Strength: ${escapeTooltipHtml(formatTheta(item.theta, item.se))} (${formatCount(item.comparisons)} comparisons)</div>`,
-            `<div style="font-size:12px">Actual meals: ${formatCount(item.totalMealCount)} total · ${formatCount(item.mealCountInWindow)} in window</div>`,
-            `<div style="font-size:12px">Cost / serving: ${escapeTooltipHtml(formatCostCents(item.costPerServingCents))}</div>`,
-            `<div style="font-size:12px">Last eaten: ${item.lastEatenDate ? `${escapeTooltipHtml(formatCalendarDay(item.lastEatenDate, "dateShort"))} (${formatCount(item.daysSinceLastEaten ?? 0)}d ago)` : item.mealHistoryStatus === "unknown_history" ? "Unknown history" : "Never tried"}</div>`,
+            `<div style="font-weight:600;margin-bottom:4px;font-variant-numeric:tabular-nums">#${item.rank} ${escapeTooltipHtml(item.target.label)}</div>`,
+            `<div style="font-size:12px;font-variant-numeric:tabular-nums">Strength: ${escapeTooltipHtml(formatTheta(item.theta, item.se))} (${formatCount(item.comparisons)} comparisons)</div>`,
+            `<div style="font-size:12px;font-variant-numeric:tabular-nums">Actual meals: ${formatCount(item.totalMealCount)} total · ${formatCount(item.mealCountInWindow)} in window</div>`,
+            `<div style="font-size:12px;font-variant-numeric:tabular-nums">Cost / serving: ${escapeTooltipHtml(formatCostCents(item.costPerServingCents))}</div>`,
+            `<div style="font-size:12px;font-variant-numeric:tabular-nums">Last eaten: ${item.lastEatenDate ? `${escapeTooltipHtml(formatCalendarDay(item.lastEatenDate, "dateShort"))} (${formatCount(item.daysSinceLastEaten ?? 0)}d ago)` : item.mealHistoryStatus === "unknown_history" ? "Unknown history" : "Never tried"}</div>`,
           ];
           return lines.join("");
         },

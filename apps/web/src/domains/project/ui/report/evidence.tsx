@@ -12,6 +12,8 @@ import { formatUnits } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Button } from "~/ui/primitives/button";
 import { ExternalLinkText } from "~/ui/primitives/external-link";
+import { NoneValue } from "~/ui/primitives/none-value";
+import { Spinner } from "~/ui/primitives/spinner";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import { money, moneyRange } from "./report-parts";
@@ -22,12 +24,14 @@ export function EvidenceSection({
   expenseCount,
   taskCount,
   actions,
+  pendingUndoKind = null,
   onUndo,
 }: {
   report: ProjectReportOut;
   expenseCount: number;
   taskCount: number;
   actions: ReactNode;
+  pendingUndoKind?: ProjectReportDraftKind | null;
   onUndo: (kind: ProjectReportDraftKind, revision: number) => void;
 }) {
   const { outline, estimate, comparison } = report;
@@ -107,10 +111,18 @@ export function EvidenceSection({
                 variant="ghost"
                 size="sm"
                 className="ml-auto"
+                disabled={pendingUndoKind !== null}
                 aria-label={`Undo ${draft.name.toLocaleLowerCase()} revision ${draft.revision}`}
                 onClick={() => onUndo(draft.kind, draft.revision)}
               >
-                Undo
+                {pendingUndoKind === draft.kind ? (
+                  <>
+                    <Spinner size="sm" />
+                    Undoing…
+                  </>
+                ) : (
+                  "Undo"
+                )}
               </Button>
             </li>
           ))}
@@ -164,7 +176,7 @@ function EstimateLines({ estimate }: { estimate: ProjectReportEstimate }) {
               hidden: estimate.lines.every((line) => line.materials === null),
               cellClassName: "align-top",
               cell: (line) =>
-                line.materials === null ? "–" : money(line.materials),
+                line.materials === null ? <NoneValue /> : money(line.materials),
             },
             col.number("Range", (line) => moneyRange(line), {
               cellClassName: "align-top whitespace-nowrap",

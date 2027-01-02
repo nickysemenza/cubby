@@ -35,7 +35,9 @@ import { formatCalendarDay } from "~/lib/date-format";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { formatPlainDate } from "~/lib/plain-date";
 import { useHouseholdToday } from "~/lib/use-household-today";
+import { CheckIcon } from "~/ui/icons/check.gen";
 import { Button } from "~/ui/primitives/button";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { FloatingInspectorLayout } from "~/ui/surfaces/floating-inspector";
 import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
@@ -274,16 +276,13 @@ export function TasksDateStrip({
             ))}
           </ol>
           {counts.isError && !counts.data ? (
-            <div className="flex shrink-0 items-center border-s border-hairline-soft px-2">
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                className="text-xs text-muted-foreground"
-                onClick={() => void counts.refetch()}
-              >
-                Counts unavailable · Retry
-              </Button>
+            <div className="flex shrink-0 items-center border-s border-hairline-soft px-2 py-1">
+              <InlineLoadFailure
+                title="task counts"
+                error={counts.error}
+                onRetry={() => void counts.refetch()}
+                isRetrying={counts.isFetching}
+              />
             </div>
           ) : null}
         </section>
@@ -350,10 +349,7 @@ function StripDay({
     >
       <span
         aria-hidden
-        className={cn(
-          "text-2xs tracking-wide uppercase",
-          past ? "text-muted-foreground/70" : "text-muted-foreground",
-        )}
+        className="text-2xs tracking-wide text-muted-foreground uppercase"
       >
         {formatCalendarDay(zoned, "weekdayShort")}
       </span>
@@ -377,7 +373,10 @@ function StripDay({
         ) : summary.openTaskCount > 0 ? (
           <span className="text-foreground">{summary.openTaskCount}</span>
         ) : done > 0 ? (
-          <span className="text-muted-foreground">✓</span>
+          <CheckIcon
+            aria-hidden
+            className="size-3 self-center text-muted-foreground"
+          />
         ) : null}
       </span>
     </button>

@@ -73,6 +73,87 @@ interface ExploreWatchlistProps {
   onOpenAllStarters: () => void;
 }
 
+function WatchlistDimensionChips({
+  dims,
+  availableGroups,
+  metricTitle,
+  onUpdate,
+}: {
+  dims: PlotGroupBy[];
+  availableGroups: PlotGroupBy[];
+  metricTitle: string;
+  onUpdate: (next: PlotGroupBy[]) => void;
+}) {
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-1">
+      {dims.map((dim, dimIdx) => (
+        <span
+          key={dim}
+          className="inline-flex min-h-6 items-center gap-0.5 rounded-chip border border-hairline bg-sheet ps-1.5 pe-0.5 text-2xs text-foreground"
+        >
+          <span className="font-mono text-muted-foreground tabular-nums">
+            {dimIdx + 1}.
+          </span>
+          <span>{EXPLORE_GROUP_BY_LABELS[dim]}</span>
+          {dimIdx > 0 ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              mobileSize="touch"
+              onClick={() => {
+                const next = [...dims];
+                const prev = next[dimIdx - 1]!;
+                next[dimIdx - 1] = dim;
+                next[dimIdx] = prev;
+                onUpdate(next);
+              }}
+              aria-label={`Move ${EXPLORE_GROUP_BY_LABELS[dim]} earlier`}
+              className="size-6 text-muted-foreground hover:bg-well hover:text-foreground"
+            >
+              <MoveUpIcon className="size-3" aria-hidden="true" />
+            </Button>
+          ) : null}
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            mobileSize="touch"
+            onClick={() => onUpdate(dims.filter((d) => d !== dim))}
+            aria-label={`Remove ${EXPLORE_GROUP_BY_LABELS[dim]} breakdown`}
+            className="size-6 text-muted-foreground hover:bg-well hover:text-destructive"
+          >
+            <CloseIcon className="size-3" aria-hidden="true" />
+          </Button>
+        </span>
+      ))}
+
+      {dims.length < MAX_DIMENSIONS && availableGroups.length > 0 ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            aria-label={`Break down ${metricTitle}`}
+            className="inline-flex h-5 items-center gap-0.5 rounded-chip px-1.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-well hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          >
+            <AddIcon className="size-2.5" aria-hidden="true" />
+            <span>{dims.length === 0 ? "Break down" : "Dimension"}</span>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start">
+            {availableGroups.map((g) => (
+              <DropdownMenuItem key={g} onClick={() => onUpdate([...dims, g])}>
+                by {EXPLORE_GROUP_BY_LABELS[g]}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : dims.length >= MAX_DIMENSIONS ? (
+        <span className="text-2xs text-muted-foreground">
+          Max {MAX_DIMENSIONS}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 export function ExploreWatchlist({
   panels,
   activePanelId,
@@ -132,7 +213,7 @@ export function ExploreWatchlist({
           </span>
         </Row>
 
-        <Stack gap="xs">
+        <div className="divide-y divide-hairline">
           {activePanel.series.map((req, idx) => {
             const desc = metricById.get(req.metric);
             const MetricIcon = PLOT_METRIC_ICONS[req.metric];
@@ -168,11 +249,12 @@ export function ExploreWatchlist({
                     desc.unit,
                   )
                 : null;
+            const metricTitle = desc?.shortLabel ?? req.metric;
 
             return (
               <div
                 key={req.seriesKey ?? `${req.metric}:${idx}`}
-                className="rounded-control border border-hairline bg-canvas/50 p-2"
+                className="py-2 first:pt-0 last:pb-0"
               >
                 <div className="flex items-start justify-between gap-1.5">
                   <div className="flex min-w-0 items-start gap-1.5">
@@ -187,8 +269,11 @@ export function ExploreWatchlist({
                           className="size-3.5 shrink-0 text-muted-foreground"
                           aria-hidden="true"
                         />
-                        <span className="truncate text-xs font-medium text-foreground-strong">
-                          {desc?.shortLabel ?? req.metric}
+                        <span
+                          title={metricTitle}
+                          className="truncate text-xs font-medium text-foreground-strong"
+                        >
+                          {metricTitle}
                         </span>
                       </div>
                       {desc ? (
@@ -213,14 +298,17 @@ export function ExploreWatchlist({
                       </div>
                     ) : null}
                     {activePanel.series.length > 1 ? (
-                      <button
+                      <Button
                         type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        mobileSize="touch"
                         onClick={() => onRemoveSeries(idx)}
-                        aria-label={`Remove ${desc?.shortLabel ?? req.metric}`}
-                        className="inline-flex size-5 items-center justify-center rounded-chip text-muted-foreground transition-colors hover:bg-well hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                        aria-label={`Remove ${metricTitle}`}
+                        className="size-6 text-muted-foreground hover:bg-well hover:text-destructive"
                       >
                         <CloseIcon className="size-3" aria-hidden="true" />
-                      </button>
+                      </Button>
                     ) : null}
                   </div>
                 </div>
@@ -256,87 +344,17 @@ export function ExploreWatchlist({
                   </div>
                 ) : null}
                 {supportedGroups.length > 0 ? (
-                  <div className="mt-2 flex flex-wrap items-center gap-1">
-                    {dims.map((dim, dimIdx) => (
-                      <span
-                        key={dim}
-                        className="inline-flex h-5 items-center gap-0.5 rounded-chip border border-hairline bg-sheet px-1.5 text-2xs text-foreground"
-                      >
-                        <span className="font-mono text-muted-foreground tabular-nums">
-                          {dimIdx + 1}.
-                        </span>
-                        <span>{EXPLORE_GROUP_BY_LABELS[dim]}</span>
-                        {dimIdx > 0 ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const next = [...dims];
-                              const prev = next[dimIdx - 1]!;
-                              next[dimIdx - 1] = dim;
-                              next[dimIdx] = prev;
-                              onUpdateSeriesDimensions(idx, next);
-                            }}
-                            aria-label={`Move ${EXPLORE_GROUP_BY_LABELS[dim]} earlier`}
-                            className="inline-flex size-3.5 items-center justify-center rounded-chip text-muted-foreground hover:bg-well hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
-                          >
-                            <MoveUpIcon
-                              className="size-2.5"
-                              aria-hidden="true"
-                            />
-                          </button>
-                        ) : null}
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onUpdateSeriesDimensions(
-                              idx,
-                              dims.filter((d) => d !== dim),
-                            )
-                          }
-                          aria-label={`Remove ${EXPLORE_GROUP_BY_LABELS[dim]} breakdown`}
-                          className="inline-flex size-3.5 items-center justify-center rounded-chip text-muted-foreground hover:bg-well hover:text-destructive focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
-                        >
-                          <CloseIcon className="size-2.5" aria-hidden="true" />
-                        </button>
-                      </span>
-                    ))}
-
-                    {dims.length < MAX_DIMENSIONS &&
-                    availableGroups.length > 0 ? (
-                      <DropdownMenu>
-                        <DropdownMenuTrigger
-                          aria-label={`Break down ${desc?.shortLabel ?? req.metric}`}
-                          className="inline-flex h-5 items-center gap-0.5 rounded-chip px-1.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-well hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                        >
-                          <AddIcon className="size-2.5" aria-hidden="true" />
-                          <span>
-                            {dims.length === 0 ? "Break down" : "Dimension"}
-                          </span>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="start">
-                          {availableGroups.map((g) => (
-                            <DropdownMenuItem
-                              key={g}
-                              onClick={() =>
-                                onUpdateSeriesDimensions(idx, [...dims, g])
-                              }
-                            >
-                              by {EXPLORE_GROUP_BY_LABELS[g]}
-                            </DropdownMenuItem>
-                          ))}
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    ) : dims.length >= MAX_DIMENSIONS ? (
-                      <span className="text-2xs text-muted-foreground">
-                        Max {MAX_DIMENSIONS}
-                      </span>
-                    ) : null}
-                  </div>
+                  <WatchlistDimensionChips
+                    dims={dims}
+                    availableGroups={availableGroups}
+                    metricTitle={metricTitle}
+                    onUpdate={(next) => onUpdateSeriesDimensions(idx, next)}
+                  />
                 ) : null}
               </div>
             );
           })}
-        </Stack>
+        </div>
       </section>
 
       {panels.length > 1 ? (
@@ -365,7 +383,10 @@ export function ExploreWatchlist({
                     onClick={() => onSelectPanel(panel.id)}
                     className="min-w-0 flex-1 text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                   >
-                    <div className="truncate text-xs font-medium text-foreground-strong">
+                    <div
+                      title={`${index === 0 ? "Main · " : `Panel ${index + 1} · `}${panelDisplayTitle(panel, presets, metricById)}`}
+                      className="truncate text-xs font-medium text-foreground-strong"
+                    >
                       {index === 0 ? "Main · " : `Panel ${index + 1} · `}
                       {panelDisplayTitle(panel, presets, metricById)}
                     </div>
@@ -425,10 +446,16 @@ export function ExploreWatchlist({
                       isCurrent ? "bg-well" : "hover:bg-well/70",
                     )}
                   >
-                    <div className="truncate text-xs font-medium text-foreground-strong">
+                    <div
+                      title={item.preset.title}
+                      className="truncate text-xs font-medium text-foreground-strong"
+                    >
                       {item.preset.title}
                     </div>
-                    <div className="truncate text-2xs text-muted-foreground">
+                    <div
+                      title={item.unitSummary || item.preset.subtitle}
+                      className="truncate text-2xs text-muted-foreground"
+                    >
                       {item.unitSummary || item.preset.subtitle}
                     </div>
                   </button>
@@ -451,7 +478,12 @@ export function ExploreWatchlist({
           <span className="text-xs font-semibold text-foreground-strong">
             Watchlist
           </span>
-          <span className="truncate text-2xs text-muted-foreground">
+          <span
+            title={activePanel.series
+              .map((s) => metricById.get(s.metric)?.shortLabel ?? s.metric)
+              .join(" · ")}
+            className="truncate text-2xs text-muted-foreground"
+          >
             {activePanel.series
               .map((s) => metricById.get(s.metric)?.shortLabel ?? s.metric)
               .join(" · ")}
@@ -467,7 +499,7 @@ export function ExploreWatchlist({
           <span>{mobileOpen ? "Hide" : "Show"}</span>
           <ChevronDownIcon
             className={cn(
-              "size-3 transition-transform",
+              "size-3 transition-transform duration-(--brand-motion-fast) ease-cozy motion-reduce:transition-none",
               mobileOpen ? "rotate-180" : "",
             )}
             aria-hidden="true"

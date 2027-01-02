@@ -89,7 +89,7 @@ function PhaseCard({
       {lead ? (
         <Image
           src={publicImageUrl(lead)}
-          alt={`${phase.name}: ${lead.filename}`}
+          alt={`${phase.name} photo`}
           displayWidth={800}
           preview={false}
           fit="cover"
@@ -98,11 +98,11 @@ function PhaseCard({
       ) : null}
       {more.length > 0 ? (
         <div className="flex gap-1.5 overflow-x-auto">
-          {more.map((photo) => (
+          {more.map((photo, index) => (
             <Image
               key={photo.id}
               src={publicImageUrl(photo)}
-              alt={`${phase.name}: ${photo.filename}`}
+              alt={`${phase.name} photo ${index + 2}`}
               displayWidth={160}
               fit="cover"
               className="size-16 shrink-0 rounded-well"
@@ -190,6 +190,15 @@ export function PhaseEditor({
   const id = useId();
   const [draft, setDraft] = useState(phase);
   const [quantities, setQuantities] = useState(() => quantityText(phase));
+  const initialQuantities = quantityText(phase);
+  const isDirty =
+    draft.name !== phase.name ||
+    draft.startDate !== phase.startDate ||
+    draft.endDate !== phase.endDate ||
+    draft.workedBy !== phase.workedBy ||
+    draft.description !== phase.description ||
+    draft.trades.join(",") !== phase.trades.join(",") ||
+    quantities !== initialQuantities;
   const set = (change: Partial<ProjectReportPhase>) =>
     setDraft((current) => ({ ...current, ...change }));
   return (
@@ -281,18 +290,25 @@ export function PhaseEditor({
         />
       </FormFieldGroup>
       {canRemove ? (
-        <Button
-          variant="ghost"
-          size="sm"
-          className="self-start text-destructive"
-          onClick={() =>
-            void onRemove().catch(() => {
-              // SILENT: the global MutationCache toasts the refusal.
-            })
-          }
-        >
-          Remove this phase
-        </Button>
+        <div className="flex flex-col gap-1.5 border-t border-hairline-soft pt-3">
+          <Button
+            variant="destructive"
+            size="sm"
+            className="self-start"
+            onClick={() =>
+              void onRemove().catch(() => {
+                // SILENT: the global MutationCache toasts the refusal.
+              })
+            }
+          >
+            Remove this phase
+          </Button>
+          {isDirty ? (
+            <p className="text-xs text-muted-foreground">
+              Removing this phase discards your unsaved edits above.
+            </p>
+          ) : null}
+        </div>
       ) : null}
     </Overlay>
   );

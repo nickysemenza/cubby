@@ -18,8 +18,8 @@ export function ExplorePage({
   const navigate = route.useNavigate();
 
   return (
-    <Page variant="list" title="Explore" layout="full">
-      <div className="mx-auto w-full max-w-[90rem] px-4 pt-4 pb-4 md:pt-0">
+    <Page variant="list" title="Explore" layout="full" bodyGutter="standard">
+      <div className="mx-auto w-full max-w-[90rem] pt-4 pb-4 md:pt-0">
         <ExploreWorkbench
           search={search}
           slots={slots}

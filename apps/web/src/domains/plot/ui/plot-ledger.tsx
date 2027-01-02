@@ -248,7 +248,7 @@ function LedgerPeriodCell({
       data-state={cellSelected ? "selected" : undefined}
       className={cn(
         "text-right font-mono text-xs tabular-nums",
-        val === null && "text-muted-foreground/60",
+        val === null && "text-muted-foreground",
         cellSelected && "ring-1 ring-ring ring-inset",
       )}
     >
@@ -286,7 +286,7 @@ function LedgerChangeCell({ node }: { node: PlotLedgerNode }) {
           {node.series && <SeriesCompareNote series={[node.series]} />}
         </span>
       ) : (
-        <span className="text-muted-foreground/60">—</span>
+        <span className="text-muted-foreground">—</span>
       )}
     </TableCell>
   );
@@ -574,16 +574,19 @@ export function PlotLedger({
             className="h-7 pr-7 pl-8 text-xs"
           />
           {current.search ? (
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="icon-xs"
+              mobileSize="touch"
               onClick={() => {
                 updateState({ columnPage: 0, search: "", page: 0 });
               }}
               aria-label="Clear search"
-              className="absolute top-1/2 right-1.5 inline-flex size-5 -translate-y-1/2 items-center justify-center rounded-xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              className="absolute top-1/2 right-1 size-6 -translate-y-1/2 text-muted-foreground hover:text-foreground"
             >
               <CloseIcon aria-hidden="true" className="size-3" />
-            </button>
+            </Button>
           ) : null}
         </div>
 
@@ -967,13 +970,16 @@ function StandardLedgerTable({
                     style={{ paddingLeft: `${row.depth * 16}px` }}
                   >
                     {row.hasChildren ? (
-                      <button
+                      <Button
                         type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        mobileSize="touch"
                         disabled={expansionDisabled}
                         aria-expanded={row.isExpanded}
                         aria-label={`${row.isExpanded ? "Collapse" : "Expand"} ${node.label}`}
                         onClick={() => onToggleExpand(node.key)}
-                        className="inline-flex size-5 shrink-0 items-center justify-center rounded-xs text-muted-foreground hover:bg-fill-2 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                        className="size-6 shrink-0 text-muted-foreground hover:bg-fill-2 hover:text-foreground"
                       >
                         {row.isExpanded ? (
                           <ChevronDownIcon
@@ -986,11 +992,11 @@ function StandardLedgerTable({
                             className="size-3.5"
                           />
                         )}
-                      </button>
+                      </Button>
                     ) : (
                       <span
                         aria-hidden="true"
-                        className="inline-block size-5 shrink-0"
+                        className="inline-block size-6 shrink-0"
                       />
                     )}
 
@@ -1043,7 +1049,7 @@ function StandardLedgerTable({
                 <TableCell
                   className={cn(
                     "border-l border-hairline text-right font-mono text-xs font-medium text-foreground-strong tabular-nums",
-                    node.total === null && "text-muted-foreground/60",
+                    node.total === null && "text-muted-foreground",
                   )}
                 >
                   {isDrillable ? (
@@ -1241,13 +1247,16 @@ function FlippedLedgerTable({
                 >
                   <span className="inline-flex items-center justify-end gap-1">
                     {row.hasChildren ? (
-                      <button
+                      <Button
                         type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        mobileSize="touch"
                         disabled={expansionDisabled}
                         aria-expanded={row.isExpanded}
                         aria-label={`${row.isExpanded ? "Collapse" : "Expand"} ${expandLabel}`}
                         onClick={() => onToggleExpand(node.key)}
-                        className="inline-flex size-5 shrink-0 items-center justify-center rounded-xs text-muted-foreground hover:bg-fill-2 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                        className="size-6 shrink-0 text-muted-foreground hover:bg-fill-2 hover:text-foreground"
                       >
                         {row.isExpanded ? (
                           <ChevronDownIcon
@@ -1260,7 +1269,7 @@ function FlippedLedgerTable({
                             className="size-3.5"
                           />
                         )}
-                      </button>
+                      </Button>
                     ) : null}
 
                     {style ? (
@@ -1369,7 +1378,7 @@ function FlippedLedgerTable({
                   data-state={colSelected ? "selected" : undefined}
                   className={cn(
                     "text-right font-mono text-xs font-medium text-foreground-strong tabular-nums",
-                    node.total === null && "text-muted-foreground/60",
+                    node.total === null && "text-muted-foreground",
                     colSelected && "ring-1 ring-ring ring-inset",
                   )}
                 >

@@ -7,6 +7,7 @@ import { sumBy } from "es-toolkit";
 import { useState, type ReactNode } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { formatCount } from "~/lib/number-format";
 import {
   StaticTable,
   type StaticTableColumn,
@@ -109,7 +110,7 @@ export function PhaseCosts({
           {
             ...sumSplits(rest),
             key: "rest",
-            label: countLabel(rest.length, "other vendor"),
+            label: countLabel(rest.length, "other vendor", { formatted: true }),
             total: false,
           },
         ]
@@ -147,6 +148,7 @@ export function PhaseCosts({
         aria-label="Paid and hands-off cost by vendor and type"
         rows={rows}
         rowKey={(row) => row.key}
+        stickyFirstColumn
         className="text-xs"
         headClassName="px-1 first:pl-0 last:pr-0 sm:px-1.5"
         cellClassName="px-1 py-1.5 align-top first:pl-0 last:pr-0 sm:px-1.5"
@@ -182,7 +184,7 @@ export function PhaseCosts({
         >
           {expanded
             ? "Show fewer vendors"
-            : `Show all ${vendors.length} vendors`}
+            : `Show all ${formatCount(vendors.length)} vendors`}
         </Button>
       ) : null}
       {handsOff && handsOff.low !== handsOff.high ? (

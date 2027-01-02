@@ -91,7 +91,7 @@ export function ReportCover({
       {photo ? (
         <Image
           src={publicImageUrl(photo)}
-          alt={photo.filename}
+          alt={`Cover photo of ${name}`}
           displayWidth={1200}
           preview={false}
           fit="cover"

@@ -29,17 +29,13 @@ const MaintenanceUndoButton: DetailHeaderAction<"task"> = ({ record }) => {
     }),
   );
   const held = undo.data?.status === "held" ? undo.data.reason : null;
-  const error =
-    undo.error ??
-    (held
-      ? new Error(
-          held === "task_has_dependencies"
-            ? "This Task now has linked records."
-            : held === "task_changed"
-              ? "This Task changed after the log was saved."
-              : "The original maintenance log is no longer available.",
-        )
-      : null);
+  const heldMessage = held
+    ? held === "task_has_dependencies"
+      ? "This Task now has linked records. Remove or unlink those records before undoing this maintenance log."
+      : held === "task_changed"
+        ? "This Task changed after the log was saved. Refresh the page to review the changes before editing or deleting it directly."
+        : "The original maintenance log is no longer available. Refresh the page to check the current state, or delete this Task directly if it is no longer needed."
+    : null;
 
   if (
     record.status !== "done" ||
@@ -59,10 +55,11 @@ const MaintenanceUndoButton: DetailHeaderAction<"task"> = ({ record }) => {
       >
         Undo maintenance log
       </Button>
-      {error ? (
+      {undo.error || heldMessage ? (
         <ActionFailureNotice
           title="Couldn't undo the maintenance log"
-          error={error}
+          error={undo.error}
+          messages={heldMessage ? [heldMessage] : undefined}
         />
       ) : null}
       <ConfirmDialog
