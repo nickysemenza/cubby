@@ -170,6 +170,62 @@ async function mountPage({
     if (operation === "observability.sourcesOverview") {
       return { ok: true, data: SYNTH_SOURCES as unknown as OperationWireValue };
     }
+    if (operation === "browserCompanion.overview") {
+      return {
+        ok: true,
+        data: { grants: [] } as unknown as OperationWireValue,
+      };
+    }
+    if (operation === "work.retailerShortlist") {
+      const req = input as { lane?: string };
+      const lane = req.lane ?? "laptop";
+      const hasSession = lane === "laptop" || lane === "engineering";
+      return {
+        ok: true,
+        data: {
+          totalRetailers: hasSession ? 1 : 0,
+          totalSessions: hasSession ? 1 : 0,
+          totalOpenPurchases: hasSession ? 1 : 0,
+          totalOpenAmount: hasSession ? 42.5 : 0,
+          retailers: hasSession
+            ? [
+                {
+                  vendorId: SYNTH_VENDOR_A,
+                  vendorName: "Example Grocer",
+                  website: "https://example.com",
+                  ordersListUrl: "https://example.com/orders",
+                  orderEvidence: null,
+                  account: { id: SYNTH_ACCOUNT_OWNER, memberName: "Alex" },
+                  openPurchaseCount: 1,
+                  openTotalAmount: 42.5,
+                  oldestPurchaseDate: "2026-11-01",
+                  newestPurchaseDate: "2026-11-01",
+                  purchases: [
+                    {
+                      purchaseId: "PUR-4K7M",
+                      description: "Sample order",
+                      orderNumber: "100-1",
+                      purchaseDate: "2026-11-01",
+                      amount: 42.5,
+                      blocker:
+                        lane === "engineering"
+                          ? "review_extraction"
+                          : "needs_order_history",
+                      evidence:
+                        lane === "engineering"
+                          ? "Capture held for review"
+                          : "Missing itemization",
+                      source: null,
+                      lastAttemptAt: null,
+                      quality: null,
+                    },
+                  ],
+                },
+              ]
+            : [],
+        } as unknown as OperationWireValue,
+      };
+    }
     if (operation === "machinery.backgroundWork") {
       return {
         ok: true,
@@ -515,5 +571,49 @@ describe("Background work browser preview", () => {
       expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
       await shoot(`bg-${width}-light-sources`, { width, baseHeight });
     }
+  }, 60_000);
+
+  it("hosts retailer shortlist, capture review, preview anchor, and bank triage link in System", async () => {
+    const width = 1440;
+    const baseHeight = 1000;
+    await page.viewport(width, baseHeight);
+    await mountPage({
+      overview: buildSyntheticBackgroundOverview(),
+      search: "?view=retailers",
+    });
+
+    const drillDowns = screen.getByRole("navigation", {
+      name: "Background work drill-downs",
+    });
+    expect(
+      within(drillDowns).getByRole("link", { name: "Bank transaction triage" }),
+    ).toHaveAttribute("href", "/finance/triage");
+    expect(
+      within(drillDowns).queryByRole("link", { name: "Retailer shortlist" }),
+    ).toBeNull();
+
+    expect(
+      await screen.findByRole("region", { name: "Browser Companion" }),
+    ).toBeVisible();
+    expect(
+      await screen.findByRole("region", { name: "Retailer visits" }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: "Preview a retailer file" }),
+    ).toHaveAttribute("href", "#retailer-files");
+    expect(document.getElementById("retailer-files")).not.toBeNull();
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+    await shoot("bg-1440-light-retailers", { width, baseHeight });
+
+    await act(async () => {
+      screen
+        .getByRole("button", { name: /1 store has captures to review/i })
+        .click();
+    });
+    expect(
+      await screen.findByRole("region", { name: "Extraction review" }),
+    ).toBeVisible();
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+    await shoot("bg-1440-light-extraction-review", { width, baseHeight });
   }, 60_000);
 });

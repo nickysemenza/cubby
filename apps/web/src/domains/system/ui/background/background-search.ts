@@ -8,10 +8,14 @@ const backgroundViewSchema = z.enum([
   "mail",
   "reconciliation",
   "providers",
+  "retailers",
   "jobs",
   "map",
 ]);
 export type BackgroundView = z.infer<typeof backgroundViewSchema>;
+
+const retailerLaneSchema = z.enum(["laptop", "engineering"]);
+export type RetailerLane = z.infer<typeof retailerLaneSchema>;
 
 export const providerDetailSchema = z.enum([
   "shop",
@@ -26,6 +30,8 @@ export type ProviderDetailId = z.infer<typeof providerDetailSchema>;
 export const backgroundSearchSchema = z.object({
   view: backgroundViewSchema.optional().catch(undefined),
   provider: providerDetailSchema.optional().catch(undefined),
+  /** Sub-view for legacy retailer shortlist visits vs extraction review. */
+  retailerLane: retailerLaneSchema.optional().catch(undefined),
   /** Deep-link to open a VendorAccount inspector directly on Overview. */
   accountId: vendorAccountShortcode.optional().catch(undefined),
   /** Mail coverage deep-link filters preserved from `/system/sources`. */
@@ -40,6 +46,7 @@ export function resolveBackgroundView(
   search: BackgroundSearch,
 ): BackgroundView {
   if (search.view) return search.view;
+  if (search.retailerLane) return "retailers";
   if (search.vendor || search.mailbox || search.account || search.mailView) {
     return "mail";
   }

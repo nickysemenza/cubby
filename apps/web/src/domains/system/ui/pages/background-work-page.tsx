@@ -2,6 +2,8 @@ import { getRouteApi, Link } from "@tanstack/react-router";
 
 import { BackgroundWorkPage } from "~/domains/activity/ui/background-work-page";
 import { OrderExportImport } from "~/domains/activity/ui/order-export-import";
+import { RetailerSessions } from "~/domains/activity/ui/retailer-sessions";
+import { BrowserCompanionStatus } from "~/domains/browser-companion/ui/browser-companion-status";
 import { MailCoveragePage } from "~/domains/email/ui/mail-coverage";
 import {
   MemberViewToggle,
@@ -10,6 +12,7 @@ import {
 import { BackgroundOverviewView } from "~/domains/system/ui/background/background-overview-view";
 import {
   type BackgroundView,
+  type RetailerLane,
   resolveBackgroundView,
 } from "~/domains/system/ui/background/background-search";
 import {
@@ -20,6 +23,7 @@ import { ScheduledJobsSection } from "~/domains/system/ui/scheduled-jobs";
 import { Page } from "~/entity/page/page";
 import { Picker } from "~/ui/forms/picker";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Stack } from "~/ui/surfaces/stack";
 
 const SystemMap = browserOnlyLazy(
@@ -35,12 +39,18 @@ const BACKGROUND_VIEWS = [
   { value: "mail", label: "Mail coverage" },
   { value: "reconciliation", label: "Reconciliation" },
   { value: "providers", label: "Sources" },
+  { value: "retailers", label: "Retailers" },
   { value: "jobs", label: "Scheduled jobs" },
   { value: "map", label: "Map" },
 ] as const satisfies readonly { value: BackgroundView; label: string }[];
 
+const RETAILER_LANES = [
+  { value: "laptop", label: "Retailer visits" },
+  { value: "engineering", label: "Extraction review" },
+] as const satisfies readonly { value: RetailerLane; label: string }[];
+
 const DRILL_DOWN_LINKS = [
-  { label: "Retailer shortlist", to: "/work", search: { tab: "laptop" } },
+  { label: "Bank transaction triage", to: "/finance/triage" },
   { label: "Decide", to: "/work", search: { tab: "decide" } },
   { label: "Research", to: "/work/research" },
   { label: "Changes", to: "/work/handled" },
@@ -66,6 +76,17 @@ export function BackgroundWorkRoutePage() {
         ...(next === "providers"
           ? { provider: previous.provider ?? "shop" }
           : {}),
+      }),
+    });
+  };
+
+  const setRetailerLane = (next: RetailerLane) => {
+    void navigate({
+      replace: true,
+      search: (previous) => ({
+        ...previous,
+        view: "retailers",
+        retailerLane: next === "laptop" ? undefined : next,
       }),
     });
   };
@@ -171,6 +192,36 @@ export function BackgroundWorkRoutePage() {
               })
             }
           />
+        ) : activeView === "retailers" ? (
+          <Stack gap="lg">
+            <Picker
+              mode="segmented"
+              label="Retailer capture view"
+              compact
+              options={RETAILER_LANES}
+              value={search.retailerLane ?? "laptop"}
+              onValueChange={(value) => {
+                const next = RETAILER_LANES.find(
+                  (option) => option.value === value,
+                )?.value;
+                if (next) setRetailerLane(next);
+              }}
+            />
+            {(search.retailerLane ?? "laptop") === "laptop" ? (
+              <>
+                <BrowserCompanionStatus
+                  onReviewExtractions={() => setRetailerLane("engineering")}
+                />
+                <RetailerSessions lane="laptop" />
+                <OrderExportImport />
+                <Disclosure summary="Purchases without a verified account">
+                  <RetailerSessions lane="unassigned" />
+                </Disclosure>
+              </>
+            ) : (
+              <RetailerSessions lane="engineering" />
+            )}
+          </Stack>
         ) : activeView === "jobs" ? (
           <ScheduledJobsSection />
         ) : (

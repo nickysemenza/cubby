@@ -40,8 +40,10 @@ import {
   SYNTH_VENDOR_A,
 } from "./background-overview.fixtures";
 import {
+  backgroundSearchSchema,
   redirectSearchFromPipelines,
   redirectSearchFromSources,
+  resolveBackgroundView,
 } from "./background-search";
 
 let harness: ReturnType<typeof createBrowserTestHarness> | undefined;
@@ -915,5 +917,26 @@ describe("legacy route redirects", () => {
       view: "reconciliation",
     });
     expect(redirectSearchFromSources({ view: "overview" })).toEqual({});
+  });
+
+  it("resolves retailer capture views and falls back cleanly on invalid lanes", () => {
+    expect(resolveBackgroundView({ view: "retailers" })).toBe("retailers");
+    expect(resolveBackgroundView({ retailerLane: "engineering" })).toBe(
+      "retailers",
+    );
+    expect(
+      resolveBackgroundView(
+        backgroundSearchSchema.parse({
+          view: "retailers",
+          retailerLane: "engineering",
+        }),
+      ),
+    ).toBe("retailers");
+    expect(
+      backgroundSearchSchema.parse({
+        view: "retailers",
+        retailerLane: "unknown",
+      }),
+    ).toEqual({ view: "retailers", retailerLane: undefined });
   });
 });
