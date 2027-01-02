@@ -8,11 +8,13 @@ import {
   RecordRow,
   recordColumnsOf,
 } from "~/ui/domain/record-list";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
+import { ChartSwatch } from "./chart-card";
 import type { DependencyGraphCanvas as DependencyGraphCanvasComponent } from "./dependency-graph-canvas";
 import {
   graphEdgeIdentity,
@@ -120,31 +122,38 @@ export function DependencyGraphViewer({
         {kinds.map(([kind, label]) => (
           <span
             key={kind}
-            className={
-              kind === "project"
-                ? "text-chart-4"
-                : kind === "task"
-                  ? "text-chart-3"
-                  : kind === "recipe"
-                    ? "text-domain-cook"
-                    : "text-muted-foreground"
-            }
+            className="inline-flex items-center gap-1.5 text-foreground"
           >
-            ● {label}
+            <ChartSwatch
+              color={
+                kind === "project"
+                  ? "var(--chart-4)"
+                  : kind === "task"
+                    ? "var(--chart-3)"
+                    : kind === "recipe"
+                      ? "var(--domain-cook)"
+                      : "var(--muted-foreground)"
+              }
+            />
+            <span>{label}</span>
           </span>
         ))}
         {hasDashedNodeState && (
-          <span className="text-muted-foreground">
-            Dashed border: completed or outside scope
+          <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+            <ChartSwatch color="var(--muted-foreground)" mark="dashed-line" />
+            <span>Completed or outside scope</span>
           </span>
         )}
         {(hasRedNodeState || hasCycleState) && (
-          <span className="text-destructive">
-            {hasRedNodeState && hasCycleState
-              ? "Red border: overdue or cycle"
-              : hasCycleState
-                ? "Red border: cycle"
-                : "Red border: overdue"}
+          <span className="inline-flex items-center gap-1.5 text-destructive">
+            <WarningIcon aria-hidden="true" className="size-3.5 shrink-0" />
+            <span>
+              {hasRedNodeState && hasCycleState
+                ? "Overdue or dependency cycle"
+                : hasCycleState
+                  ? "Dependency cycle"
+                  : "Overdue"}
+            </span>
           </span>
         )}
       </Row>

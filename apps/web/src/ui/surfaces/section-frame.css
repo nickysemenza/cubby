@@ -22,6 +22,10 @@
   outline-offset: -2px;
 }
 /* A text command's label, not its padding, meets the content's edge. */
-[data-slot="section-frame-actions"] > [data-slot="button"]:last-child {
+[data-slot="section-frame-actions"]
+  > [data-slot="button"]:is(
+    [data-variant="ghost"],
+    [data-variant="link"]
+  ):last-child {
   margin-inline-end: -0.5rem;
 }

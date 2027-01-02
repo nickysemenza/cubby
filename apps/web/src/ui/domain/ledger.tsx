@@ -6,6 +6,10 @@ import "./ledger.css";
 const LedgerContext = createContext<"facts" | "records" | "columns" | null>(
   null,
 );
+const LedgerRowContext = createContext(false);
+
+export const useInLedger = () => useContext(LedgerContext) !== null;
+export const useInLedgerRow = () => useContext(LedgerRowContext);
 
 /** Shared row geometry; record links, editing, commands and evidence stay with callers. */
 export function Ledger({
@@ -34,6 +38,7 @@ export function Ledger({
 export function LedgerRow({
   as: Component = "li",
   className,
+  children,
   ...props
 }: HTMLAttributes<HTMLElement> & { as?: "li" | "div" }) {
   // A row outside a Ledger loses its subgrid columns and misaligns silently.
@@ -41,7 +46,13 @@ export function LedgerRow({
   if (import.meta.env.DEV && ledger === null) {
     throw new Error("LedgerRow must render inside a Ledger");
   }
-  return <Component className={cn("ledger-row", className)} {...props} />;
+  return (
+    <LedgerRowContext.Provider value={true}>
+      <Component className={cn("ledger-row", className)} {...props}>
+        {children}
+      </Component>
+    </LedgerRowContext.Provider>
+  );
 }
 
 /** Native tags keep description-list semantics; slot names express alignment, not behavior. */

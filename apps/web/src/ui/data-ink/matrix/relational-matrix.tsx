@@ -32,6 +32,7 @@ import { CheckIcon } from "~/ui/icons/check.gen";
 import { CloseIcon } from "~/ui/icons/close.gen";
 import { CopyIcon } from "~/ui/icons/copy.gen";
 import { Button } from "~/ui/primitives/button";
+import { SortGlyph } from "~/ui/primitives/sortable-head";
 import { Table } from "~/ui/primitives/table";
 
 import {
@@ -188,6 +189,108 @@ interface RelationalMatrixProps<R, C> {
   className?: string;
 }
 
+function resolveActiveMatrixCoord<
+  R extends { id: string },
+  C extends { key: string },
+>({
+  selectable,
+  visibleRows,
+  visibleColumns,
+  focusedCoord,
+  selection,
+}: {
+  selectable: boolean;
+  visibleRows: readonly R[];
+  visibleColumns: readonly C[];
+  focusedCoord: string | null;
+  selection?: RelationalMatrixSelection | null;
+}): string | null {
+  if (!selectable || visibleRows.length === 0) return null;
+  if (focusedCoord) {
+    const [rStr, cStr] = focusedCoord.split(":");
+    const r = Number(rStr);
+    const c = Number(cStr);
+    if (
+      Number.isInteger(r) &&
+      Number.isInteger(c) &&
+      r >= 0 &&
+      r < visibleRows.length &&
+      c >= -1 &&
+      c < visibleColumns.length
+    ) {
+      return focusedCoord;
+    }
+  }
+  if (selection?.rowId) {
+    const selectedRowIdx = visibleRows.findIndex(
+      (row) => row.id === selection.rowId,
+    );
+    if (selectedRowIdx >= 0) {
+      if (selection.columnKey) {
+        const selectedColIdx = visibleColumns.findIndex(
+          (col) => col.key === selection.columnKey,
+        );
+        if (selectedColIdx >= 0) return `${selectedRowIdx}:${selectedColIdx}`;
+      }
+      return `${selectedRowIdx}:-1`;
+    }
+  }
+  return "0:-1";
+}
+
+function stepMatrixCoord({
+  key,
+  jumpAll,
+  rowIdx,
+  colIdx,
+  rowCount,
+  colCount,
+}: {
+  key: string;
+  jumpAll: boolean;
+  rowIdx: number;
+  colIdx: number;
+  rowCount: number;
+  colCount: number;
+}): { row: number; col: number } | null {
+  switch (key) {
+    case "ArrowDown":
+      return { row: Math.min(rowCount - 1, rowIdx + 1), col: colIdx };
+    case "ArrowUp":
+      return { row: Math.max(0, rowIdx - 1), col: colIdx };
+    case "ArrowRight":
+      return { row: rowIdx, col: Math.min(colCount - 1, colIdx + 1) };
+    case "ArrowLeft":
+      return { row: rowIdx, col: Math.max(-1, colIdx - 1) };
+    case "Home":
+      return { row: jumpAll ? 0 : rowIdx, col: -1 };
+    case "End":
+      return {
+        row: jumpAll ? rowCount - 1 : rowIdx,
+        col: colCount - 1,
+      };
+    default:
+      return null;
+  }
+}
+
+function resolveMatrixFocusTarget(
+  grid: HTMLDivElement | null,
+  rowIdx: number,
+  nextRow: number,
+  nextCol: number,
+): { button: HTMLElement; col: number } | null {
+  const exact = grid?.querySelector<HTMLElement>(
+    `[data-matrix-cell="${nextRow}:${nextCol}"]`,
+  );
+  if (exact) return { button: exact, col: nextCol };
+  if (nextRow === rowIdx && nextCol === -1) return null;
+  const fallback = grid?.querySelector<HTMLElement>(
+    `[data-matrix-cell="${nextRow}:-1"]`,
+  );
+  return fallback ? { button: fallback, col: -1 } : null;
+}
+
 function resolveCellMarker(
   cell: RelationalMatrixCell | null,
 ): RelationalMatrixCellMarker | null {
@@ -203,14 +306,14 @@ function CellMarkerCue({ marker }: { marker: RelationalMatrixCellMarker }) {
     return (
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute top-px right-px size-1 rounded-full bg-destructive"
+        className="pointer-events-none absolute top-px right-px size-1.5 rounded-full bg-destructive"
       />
     );
   }
   return (
     <span
       aria-hidden="true"
-      className="pointer-events-none absolute top-px right-px size-1 rotate-45 bg-warning-ink"
+      className="pointer-events-none absolute top-px right-px size-1.5 rotate-45 bg-warning-ink"
     />
   );
 }
@@ -572,11 +675,7 @@ function MatrixHeader<R, C>({
             selection?.columnKey === column.key && selection?.rowId === null;
           const isHovered = hoveredColKey === column.key;
           const isSorted = sort?.columnKey === column.key;
-          const sortMark = isSorted
-            ? sort.direction === "desc"
-              ? " ↓"
-              : " ↑"
-            : "";
+          const sortDirection = isSorted ? sort.direction : null;
 
           const header = renderColumnHeader(column);
           const label = column.exportLabel ?? column.title ?? column.key;
@@ -588,9 +687,9 @@ function MatrixHeader<R, C>({
               aria-label={onSelect ? `Select ${label}` : `Sort by ${label}`}
               aria-pressed={onSelect ? colSelected : isSorted}
               onClick={(event) => handleHeaderClick(column.key, event)}
-              className="rounded-chip px-1 text-primary hover:bg-fill-1 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              className="inline-flex items-center rounded-chip px-1 text-primary hover:bg-fill-1 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
             >
-              {sortMark || "⇅"}
+              <SortGlyph direction={sortDirection} />
             </button>
           ) : null;
           const sortHint = onSelect
@@ -647,10 +746,8 @@ function MatrixHeader<R, C>({
                     >
                       <span className="inline-flex max-w-30 shrink-0 items-center gap-1 overflow-hidden text-2xs leading-none whitespace-nowrap">
                         {header}
-                        {sortMark && (
-                          <span className="font-mono text-2xs text-primary">
-                            {sortMark}
-                          </span>
+                        {sortDirection && (
+                          <SortGlyph direction={sortDirection} />
                         )}
                       </span>
                     </span>
@@ -702,11 +799,7 @@ function MatrixHeader<R, C>({
                   className="inline-flex w-full cursor-pointer items-center justify-end gap-1 rounded-chip px-1 py-0.5 text-right transition-colors duration-(--brand-motion-fast) hover:bg-fill-1 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                 >
                   {header}
-                  {sortMark && (
-                    <span className="font-mono text-2xs text-primary">
-                      {sortMark}
-                    </span>
-                  )}
+                  {sortDirection && <SortGlyph direction={sortDirection} />}
                 </button>
               ) : (
                 <span className="inline-flex items-center gap-1">
@@ -796,6 +889,7 @@ export function RelationalMatrix<R, C>({
   const hasFixedLayout = Boolean(fixedLayout);
 
   const [hoveredColKey, setHoveredColKey] = useState<string | null>(null);
+  const [focusedCoord, setFocusedCoord] = useState<string | null>(null);
   const [valueMode, setValueMode] = useState<MatrixValueMode>("raw");
   const [sort, setSort] = useState<MatrixColumnSort | null>(null);
   const [hideEmptyOverride, setHideEmptyOverride] = useState<boolean | null>(
@@ -995,6 +1089,18 @@ export function RelationalMatrix<R, C>({
     });
   };
 
+  const activeCoord = useMemo(
+    () =>
+      resolveActiveMatrixCoord({
+        selectable: Boolean(onSelect),
+        visibleRows,
+        visibleColumns,
+        focusedCoord,
+        selection,
+      }),
+    [onSelect, visibleRows, visibleColumns, focusedCoord, selection],
+  );
+
   const handleGridKeyDown = (event: KeyboardEvent<HTMLTableElement>) => {
     if (event.key === "Escape") {
       if (onClearSelection) onClearSelection();
@@ -1002,75 +1108,53 @@ export function RelationalMatrix<R, C>({
       return;
     }
 
-    const target = event.target as HTMLElement | null;
-    const coord =
-      target?.closest<HTMLElement>("[data-matrix-cell]")?.dataset.matrixCell;
+    const coord = (event.target as HTMLElement | null)?.closest<HTMLElement>(
+      "[data-matrix-cell]",
+    )?.dataset.matrixCell;
     if (!coord) return;
     const [rStr, cStr] = coord.split(":");
     const rowIdx = Number(rStr);
     const colIdx = Number(cStr);
     if (!Number.isInteger(rowIdx) || !Number.isInteger(colIdx)) return;
 
-    let nextRow = rowIdx;
-    let nextCol = colIdx;
-
-    if (event.key === "ArrowDown") {
-      nextRow = Math.min(visibleRows.length - 1, rowIdx + 1);
-    } else if (event.key === "ArrowUp") {
-      nextRow = Math.max(0, rowIdx - 1);
-    } else if (event.key === "ArrowRight") {
-      const currentRow = visibleRows[rowIdx];
+    const currentRow = visibleRows[rowIdx];
+    if (colIdx === -1 && currentRow?.hasChildren && onToggleRowExpand) {
       if (
-        colIdx === -1 &&
-        currentRow?.hasChildren &&
-        !currentRow.expanded &&
-        onToggleRowExpand
+        (event.key === "ArrowRight" && !currentRow.expanded) ||
+        (event.key === "ArrowLeft" && currentRow.expanded)
       ) {
         event.preventDefault();
         onToggleRowExpand(currentRow.id);
         return;
       }
-      nextCol = Math.min(visibleColumns.length - 1, colIdx + 1);
-    } else if (event.key === "ArrowLeft") {
-      const currentRow = visibleRows[rowIdx];
-      if (
-        colIdx === -1 &&
-        currentRow?.hasChildren &&
-        currentRow.expanded &&
-        onToggleRowExpand
-      ) {
-        event.preventDefault();
-        onToggleRowExpand(currentRow.id);
-        return;
-      }
-      nextCol = Math.max(-1, colIdx - 1);
-    } else {
-      return;
     }
 
-    if (nextRow === rowIdx && nextCol === colIdx) return;
+    const stepped = stepMatrixCoord({
+      key: event.key,
+      jumpAll: event.ctrlKey || event.metaKey,
+      rowIdx,
+      colIdx,
+      rowCount: visibleRows.length,
+      colCount: visibleColumns.length,
+    });
+    if (!stepped || (stepped.row === rowIdx && stepped.col === colIdx)) return;
     event.preventDefault();
 
-    let nextButton = gridRef.current?.querySelector<HTMLElement>(
-      `[data-matrix-cell="${nextRow}:${nextCol}"]`,
+    const resolved = resolveMatrixFocusTarget(
+      gridRef.current,
+      rowIdx,
+      stepped.row,
+      stepped.col,
     );
-    if (!nextButton && nextRow !== rowIdx) {
-      nextCol = -1;
-      nextButton = gridRef.current?.querySelector<HTMLElement>(
-        `[data-matrix-cell="${nextRow}:-1"]`,
-      );
-    }
-    if (!nextButton) return;
-    nextButton.focus();
-    nextButton.scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (!resolved) return;
+    setFocusedCoord(`${stepped.row}:${resolved.col}`);
+    resolved.button.focus();
+    resolved.button.scrollIntoView({ block: "nearest", inline: "nearest" });
 
-    const targetRow = visibleRows[nextRow];
+    const targetRow = visibleRows[stepped.row];
     if (onSelect && targetRow) {
-      const targetCol = nextCol >= 0 ? visibleColumns[nextCol] : null;
-      onSelect({
-        rowId: targetRow.id,
-        columnKey: targetCol?.key ?? null,
-      });
+      const targetCol = resolved.col >= 0 ? visibleColumns[resolved.col] : null;
+      onSelect({ rowId: targetRow.id, columnKey: targetCol?.key ?? null });
     }
   };
 
@@ -1179,10 +1263,13 @@ export function RelationalMatrix<R, C>({
               const rowSelected =
                 selection?.rowId === row.id && selection?.columnKey === null;
               const collapsedContent = getCollapsedRowContent?.(row) ?? null;
+              const rowHeaderCoord = `${rowIdx}:-1`;
               const rowHeaderInner = onSelect ? (
                 <button
                   type="button"
-                  data-matrix-cell={`${rowIdx}:-1`}
+                  data-matrix-cell={rowHeaderCoord}
+                  tabIndex={activeCoord === rowHeaderCoord ? 0 : -1}
+                  onFocus={() => setFocusedCoord(rowHeaderCoord)}
                   onClick={() => onSelect({ rowId: row.id, columnKey: null })}
                   aria-pressed={rowSelected}
                   className={cn(
@@ -1211,7 +1298,7 @@ export function RelationalMatrix<R, C>({
                     scope="row"
                     className={cn(
                       sticky,
-                      "z-10 overflow-hidden border-r border-hairline-strong px-2.5 text-left font-normal",
+                      "z-10 overflow-hidden border-r border-hairline-strong px-3 text-left font-normal",
                       !hasFixedLayout &&
                         "w-(--rm-row-w) max-w-(--rm-row-w) min-w-(--rm-row-w)",
                       density === "compact" ? "py-1 text-xs" : "py-1.5 text-sm",
@@ -1251,7 +1338,7 @@ export function RelationalMatrix<R, C>({
                       style={leadingStickyStyle(index, leadingColumns)}
                       className={cn(
                         sticky,
-                        "z-10 border-r border-border px-1.5 whitespace-nowrap",
+                        "z-10 border-r border-border px-2 whitespace-nowrap",
                         "group-focus-within/row:bg-well/70 group-hover/row:bg-well/70",
                         col.align === "right" &&
                           "text-right font-mono text-2xs tabular-nums",
@@ -1328,6 +1415,7 @@ export function RelationalMatrix<R, C>({
                         );
                       }
 
+                      const cellCoord = `${rowIdx}:${colIdx}`;
                       return (
                         <td
                           key={column.key}
@@ -1338,10 +1426,7 @@ export function RelationalMatrix<R, C>({
                             "relative border-l border-hairline-soft p-0",
                             widthClass,
                             cell == null ? emptyCell : cn(heatClass, toneClass),
-                            isHoveredCol &&
-                              (cell == null
-                                ? "bg-fill-1"
-                                : "brightness-[0.97]"),
+                            isHoveredCol && "bg-fill-1",
                             isSelected &&
                               "ring-2 ring-foreground-strong ring-inset",
                             cell?.className,
@@ -1349,7 +1434,9 @@ export function RelationalMatrix<R, C>({
                         >
                           <button
                             type="button"
-                            data-matrix-cell={`${rowIdx}:${colIdx}`}
+                            data-matrix-cell={cellCoord}
+                            tabIndex={activeCoord === cellCoord ? 0 : -1}
+                            onFocus={() => setFocusedCoord(cellCoord)}
                             title={cell?.title}
                             aria-label={
                               share !== undefined

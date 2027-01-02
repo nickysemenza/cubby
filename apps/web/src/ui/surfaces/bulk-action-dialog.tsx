@@ -3,12 +3,22 @@ import { uniq } from "es-toolkit";
 import pluralize from "pluralize";
 import { useState, type ReactNode } from "react";
 
+import { Alert } from "~/ui/primitives/alert";
 import {
   ActionChip,
   ActionGlyph,
   type ActionOutcome,
 } from "~/ui/primitives/badge";
 import { Overlay } from "~/ui/surfaces/overlay";
+
+function defaultPendingLabel(action: string): string {
+  const base = action.trim();
+  const gerund =
+    /[^aeiou]e$/i.test(base) && !/ee$/i.test(base)
+      ? `${base.slice(0, -1)}ing`
+      : `${base}ing`;
+  return `${gerund}…`;
+}
 
 /**
  * What the pending write would do to one row, as opposed to which row it is.
@@ -132,7 +142,7 @@ export function BulkActionDialog<T extends { id: string }>({
       error={error}
       primary={{
         label: actionLabel ?? action,
-        pendingLabel: pendingLabel ?? `${action}ing...`,
+        pendingLabel: pendingLabel ?? defaultPendingLabel(action),
         pending: isPending,
         disabled: submissionDisabled || blockedCount > 0,
         variant,
@@ -204,7 +214,7 @@ export function BulkActionDialog<T extends { id: string }>({
         {unchangedCount > 0 && (
           <button
             type="button"
-            className="text-xs text-link hover:underline pointer-coarse:min-h-11"
+            className="rounded-chip text-xs text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11"
             aria-expanded={showUnchanged}
             onClick={() => setShowUnchanged((value) => !value)}
           >
@@ -216,14 +226,11 @@ export function BulkActionDialog<T extends { id: string }>({
       {children}
 
       {blockedReasons.length > 0 ? (
-        <div
-          role="alert"
-          className="border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"
-        >
+        <Alert variant="destructive">
           {blockedCount} of {count}{" "}
           {pluralize(itemNoun.toLowerCase(), blockedCount)} cannot proceed:{" "}
           {blockedReasons.join("; ")}
-        </div>
+        </Alert>
       ) : null}
     </Overlay>
   );

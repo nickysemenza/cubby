@@ -63,7 +63,7 @@ export function NumberInput({
   // Steppers draw at the control height but reach the 44px floor on phones
   // for non-compact inputs.
   const buttonClass = cn(
-    "flex h-full shrink-0 items-center justify-center text-muted-foreground hover:text-foreground disabled:opacity-50",
+    "flex h-full shrink-0 items-center justify-center text-muted-foreground hover:text-foreground disabled:opacity-50 pointer-coarse:min-w-11",
     isXs ? "px-1.5" : "px-2 max-sm:min-w-11",
   );
   const iconClass = isXs ? "size-3" : "size-4";

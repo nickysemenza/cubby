@@ -31,7 +31,7 @@ export const WAITING_VALUE_NODE = (
 export const DENSE_WAITING_VALUE_NODE = (
   <span
     title={FIELD_WAITING_LABEL}
-    className="inline-flex items-center text-muted-foreground/65"
+    className="inline-flex items-center text-muted-foreground"
   >
     <TimeIcon aria-hidden className="size-3.5 shrink-0" />
     <span className="sr-only">{FIELD_WAITING_LABEL}</span>
@@ -42,7 +42,7 @@ export const DENSE_WAITING_VALUE_NODE = (
 export const DENSE_STALE_BADGE_NODE = (
   <span
     title={FIELD_STALE_LABEL}
-    className="inline-flex shrink-0 items-center text-muted-foreground/70"
+    className="inline-flex shrink-0 items-center text-muted-foreground"
   >
     <ComputedIcon aria-hidden className="size-3 shrink-0" />
     <span className="sr-only"> ({FIELD_STALE_LABEL})</span>
@@ -87,10 +87,10 @@ export function FieldValueMark({
         <>
           <span
             title="Inherited from another record"
-            className="w-3 shrink-0 font-semibold text-info"
+            className="inline-flex shrink-0 items-center text-info"
             aria-hidden="true"
           >
-            ↳
+            <InheritedIcon aria-hidden="true" className="size-3 shrink-0" />
           </span>
           <span className="sr-only">Inherited, </span>
         </>
@@ -107,6 +107,7 @@ export function FieldValueMark({
           DENSE_STALE_BADGE_NODE
         ) : (
           <span className="shrink-0 font-sans text-xs text-muted-foreground">
+            <span aria-hidden="true">· </span>
             {FIELD_STALE_LABEL}
           </span>
         )

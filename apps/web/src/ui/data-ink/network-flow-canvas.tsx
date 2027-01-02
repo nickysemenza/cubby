@@ -77,7 +77,7 @@ const NetworkFlowNodeCard = memo(function NetworkFlowNodeCard({
       <HiddenNodeHandles />
       <div
         className={cn(
-          "rounded-full border-2 shadow-xs transition-transform duration-150 hover:scale-110",
+          "rounded-full border-2 shadow-xs transition-transform duration-(--brand-motion-fast) ease-cozy hover:scale-110 motion-reduce:hover:scale-100",
           data.selected
             ? "ring-2 ring-primary ring-offset-2 ring-offset-background"
             : "",

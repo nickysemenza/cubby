@@ -116,7 +116,7 @@ export function SegmentedScoreBar({
       ...(segment.state === "exempt" ? HATCH : null),
     };
     const fill = cn(
-      "min-w-0.5 duration-150 motion-safe:transition-opacity",
+      "min-w-0.5 duration-(--brand-motion-fast) ease-cozy motion-safe:transition-opacity",
       SEGMENT_FILL[segment.state],
       activeKey && activeKey !== segment.key && "opacity-35",
     );
@@ -229,10 +229,14 @@ export function LayerTag({
     <span
       data-layer-tag={layer}
       title={`${visual.tag} · ${visual.name}`}
-      style={{ color: visual.ink, backgroundColor: visual.surface }}
+      style={
+        peeled
+          ? undefined
+          : { color: visual.ink, backgroundColor: visual.surface }
+      }
       className={cn(
         "inline-flex shrink-0 items-baseline gap-1 rounded-sm px-1 text-2xs leading-4 font-medium whitespace-nowrap",
-        peeled && "line-through opacity-50",
+        peeled && "bg-well text-muted-foreground line-through",
       )}
     >
       <span className="font-mono tabular-nums">{visual.tag}</span>
@@ -333,10 +337,11 @@ export function ContributionRow({
     <li
       data-contribution-row={rowKey}
       data-highlighted={highlighted || undefined}
+      data-dimmed={dimmed || undefined}
       className={cn(
-        "duration-150 motion-safe:transition-opacity",
+        "duration-(--brand-motion-fast) ease-cozy motion-safe:transition-colors",
         highlighted && "bg-row-current",
-        dimmed && "opacity-45",
+        dimmed && "text-muted-foreground",
       )}
     >
       <div
@@ -352,20 +357,30 @@ export function ContributionRow({
               aria-expanded={expanded}
               aria-controls={bodyId}
               onClick={onToggle}
-              className="group inline-flex max-w-full items-baseline gap-1 text-left font-medium text-foreground-strong hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+              className={cn(
+                "group inline-flex max-w-full items-baseline gap-1 text-left font-medium hover:underline focus-visible:outline-2 focus-visible:outline-ring",
+                dimmed ? "text-muted-foreground" : "text-foreground-strong",
+              )}
             >
               <ChevronRightIcon
                 aria-hidden
                 weight="bold"
                 className={cn(
-                  "size-3 shrink-0 translate-y-0.5 text-muted-foreground duration-150 motion-safe:transition-transform",
+                  "size-3 shrink-0 translate-y-0.5 text-muted-foreground duration-(--brand-motion-fast) ease-cozy motion-safe:transition-transform",
                   expanded && "rotate-90",
                 )}
               />
               <span className="min-w-0 break-words">{label}</span>
             </button>
           ) : (
-            <span className="font-medium text-foreground-strong">{label}</span>
+            <span
+              className={cn(
+                "font-medium",
+                dimmed ? "text-muted-foreground" : "text-foreground-strong",
+              )}
+            >
+              {label}
+            </span>
           )}
           {sublabel ? (
             <span className="hidden truncate text-2xs text-muted-foreground @xl/ledger:block">
@@ -390,7 +405,12 @@ export function ContributionRow({
             expandable && "ps-4 @xl/ledger:ps-0",
           )}
         >
-          <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-1 break-words text-foreground tabular-nums @xl/ledger:col-span-1 @xl/ledger:col-start-2 @xl/ledger:row-start-1">
+          <span
+            className={cn(
+              "inline-flex min-w-0 flex-wrap items-baseline gap-x-1 break-words tabular-nums @xl/ledger:col-span-1 @xl/ledger:col-start-2 @xl/ledger:row-start-1",
+              dimmed ? "text-muted-foreground" : "text-foreground",
+            )}
+          >
             {value}
             {sublabel ? (
               <span className="text-muted-foreground @xl/ledger:hidden">

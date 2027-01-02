@@ -55,6 +55,7 @@ function moneyToneClass(
 export function CurrencyValue({
   value,
   decimals,
+  fixedCents,
   className: callerClassName,
   interactive = true,
   tone = true,
@@ -62,6 +63,8 @@ export function CurrencyValue({
 }: {
   value: number;
   decimals?: number;
+  /** Keep fixed cents for digit-aligned columns; defaults to `true` on the table surface. */
+  fixedCents?: boolean;
   className?: string;
   /** Editable values already have their own keyboard trigger. */
   interactive?: boolean;
@@ -81,9 +84,9 @@ export function CurrencyValue({
     surface === "table" && "font-mono text-xs",
   );
   // A table column aligns by digit, so it keeps whole-dollar cents.
+  const useFixedCents = fixedCents ?? surface === "table";
   const fixed = formatCurrency(value, decimals, { fixedCents: true });
-  const displayed =
-    surface === "table" ? fixed : formatCurrency(value, decimals);
+  const displayed = useFixedCents ? fixed : formatCurrency(value, decimals);
   const exact = formatExactCurrency(value);
   if (fixed === exact)
     return (
@@ -93,7 +96,11 @@ export function CurrencyValue({
     );
   if (!interactive)
     return (
-      <span className={className} title={`Full stored amount: ${exact}`}>
+      <span
+        className={className}
+        title={`Full stored amount: ${exact}`}
+        aria-label={`Full stored amount: ${exact}`}
+      >
         {displayed}
       </span>
     );
@@ -157,14 +164,21 @@ export function SourceMoneySubtext({
     >
       <span>{formatted}</span>
       {fxStatus === "estimated" ? (
-        <span
-          className="rounded-sm bg-[var(--warning-surface,var(--muted))] px-1 py-px font-sans text-2xs font-medium text-warning-ink"
-          title="Estimated USD from ECB daily exchange rate; auto-snaps when card or transfer posts"
-        >
-          Est.
-        </span>
+        <>
+          <span
+            className="rounded-sm bg-warning-surface px-1 py-px font-sans text-2xs font-medium text-warning-ink"
+            title="Estimated USD from ECB daily exchange rate; auto-snaps when card or transfer posts"
+          >
+            Est.
+          </span>
+          <span className="sr-only">
+            {" "}
+            (Estimated USD from ECB daily exchange rate; auto-snaps when card or
+            transfer posts)
+          </span>
+        </>
       ) : null}
-      {rateText ? <span className="opacity-80">· {rateText}</span> : null}
+      {rateText ? <span>· {rateText}</span> : null}
     </span>
   );
 }

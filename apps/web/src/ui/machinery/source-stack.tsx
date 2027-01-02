@@ -30,10 +30,10 @@ function StatusMarker({ status }: { status: SourceStatus }) {
     case "inferred":
     case "skipped":
       return (
-        <span className="size-2 rounded-full border border-hairline-strong" />
+        <span className="size-2 rounded-full border border-input-border" />
       );
     case "unconsulted":
-      return <span className="h-px w-2 rounded-full bg-hairline-strong" />;
+      return <span className="h-px w-2 rounded-full bg-input-border" />;
     case "gap":
       return (
         <NotStartedIcon weight="bold" className="size-3 text-foreground" />
@@ -113,7 +113,7 @@ export function SourceStack({
                 ? "after:border-dashed after:border-hairline-strong"
                 : "after:border-border",
               (row.highlighted || row.dimmed) &&
-                "motion-safe:transition-[background-color,opacity] motion-safe:duration-150",
+                "motion-safe:transition-[background-color,opacity] motion-safe:duration-(--brand-motion-fast) motion-safe:ease-cozy",
               row.highlighted && "bg-row-current",
               row.dimmed && "opacity-65",
               row.className,

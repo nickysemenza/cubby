@@ -3,6 +3,7 @@ import {
   type ReactNode,
   createContext,
   useContext,
+  useId,
   useLayoutEffect,
 } from "react";
 
@@ -247,27 +248,32 @@ export function SidePanelSection({
   onOpenChange?: (open: boolean) => void;
   children?: ReactNode;
 }) {
+  const titleId = useId();
   const heading =
     "flex min-h-9 items-center gap-2 border-t border-border px-4 py-2 text-sm font-semibold text-foreground-strong";
   if (open === undefined)
     return (
-      <section id={id}>
+      <section id={id} aria-labelledby={titleId}>
         <h3 className={heading}>
-          <span className="min-w-0 flex-1">{title}</span>
+          <span id={titleId} className="min-w-0 flex-1">
+            {title}
+          </span>
           {action}
         </h3>
         {children}
       </section>
     );
   return (
-    <div id={id}>
+    <section id={id} aria-labelledby={titleId}>
       <DisclosureRoot state={{ open, onOpenChange }}>
         <h3 className={heading}>
-          <DisclosureTrigger className="flex-1">{title}</DisclosureTrigger>
+          <DisclosureTrigger className="flex-1">
+            <span id={titleId}>{title}</span>
+          </DisclosureTrigger>
           {action}
         </h3>
         <DisclosureBody keepMounted>{children}</DisclosureBody>
       </DisclosureRoot>
-    </div>
+    </section>
   );
 }

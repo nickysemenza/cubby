@@ -137,11 +137,11 @@ export function AddFactValue({
       type="button"
       aria-label={name}
       onClick={onAdd}
-      className="group/add inline-flex cursor-pointer items-center gap-1.5 rounded-chip text-muted-foreground outline-none hover:text-foreground-strong focus-visible:ring-2 focus-visible:ring-ring"
+      className="group/add relative inline-flex cursor-pointer items-center gap-1.5 rounded-chip text-muted-foreground outline-none hover:text-foreground-strong focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:top-1/2 [@media(pointer:coarse)]:after:left-1/2 [@media(pointer:coarse)]:after:h-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:w-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:-translate-x-1/2 [@media(pointer:coarse)]:after:-translate-y-1/2"
     >
       Not recorded
       {/* Visible at rest: touch and keyboard have no hover to reveal it. */}
-      <span className="text-muted-foreground/80 underline-offset-2 group-hover/add:text-foreground-strong group-hover/add:underline">
+      <span className="text-muted-foreground underline-offset-2 group-hover/add:text-foreground-strong group-hover/add:underline">
         <span aria-hidden>+ </span>Add
       </span>
     </button>
@@ -253,7 +253,7 @@ function FactLabelMenu({ fact }: { fact: Fact }) {
       <PopoverTrigger
         data-slot="fact-menu"
         aria-label={`More about ${fact.label.toLocaleLowerCase()}`}
-        className="rounded-chip text-left underline decoration-muted-foreground/40 decoration-dotted underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="relative rounded-chip text-left underline decoration-muted-foreground/40 decoration-dotted underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:top-1/2 [@media(pointer:coarse)]:after:left-1/2 [@media(pointer:coarse)]:after:h-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:w-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:-translate-x-1/2 [@media(pointer:coarse)]:after:-translate-y-1/2"
       >
         {fact.label}
       </PopoverTrigger>

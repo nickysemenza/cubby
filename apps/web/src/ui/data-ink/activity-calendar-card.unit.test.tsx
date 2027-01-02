@@ -92,7 +92,8 @@ it("distinguishes missing days from observed zero in blocks, legend, and rows", 
 
   expect(missingDay?.getAttribute("data-state")).toBe("missing");
   expect(missingDay?.getAttribute("fill")).toBe("transparent");
-  expect(missingDay?.getAttribute("stroke")).toBe("var(--border)");
+  expect(missingDay?.getAttribute("stroke")).toBe("var(--input-border)");
+  expect(missingDay?.getAttribute("role")).toBeNull();
   expect(missingDay?.getAttribute("aria-label")).toBe(
     "Feb 3, 2026 · No import",
   );

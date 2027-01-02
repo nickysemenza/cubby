@@ -32,7 +32,6 @@ export function TreeStatusRow({ status }: { status: ServerTreeChildStatus }) {
           <Button
             variant="ghost"
             size="xs"
-            mobileSize="compact"
             onClick={(event) => {
               event.stopPropagation();
               openErrorDetailsDialog(status.error);
@@ -44,7 +43,6 @@ export function TreeStatusRow({ status }: { status: ServerTreeChildStatus }) {
         <Button
           variant="outline"
           size="xs"
-          mobileSize="compact"
           onClick={(event) => {
             event.stopPropagation();
             status.retry();
@@ -60,7 +58,6 @@ export function TreeStatusRow({ status }: { status: ServerTreeChildStatus }) {
       <Button
         variant="ghost"
         size="xs"
-        mobileSize="compact"
         disabled={status.loading}
         onClick={(event) => {
           event.stopPropagation();

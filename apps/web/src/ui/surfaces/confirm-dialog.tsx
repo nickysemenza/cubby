@@ -3,6 +3,7 @@ import { cn } from "cn";
 import type { ReactNode } from "react";
 
 import { Button } from "~/ui/primitives/button";
+import { Spinner } from "~/ui/primitives/spinner";
 import { popoverElevationClassName } from "~/ui/surfaces/popover-elevation";
 
 /**
@@ -43,7 +44,10 @@ export function ConfirmDialog({
     <AlertDialogPrimitive.Root
       data-slot="alert-dialog"
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={(next) => {
+        if (!next && pending) return;
+        onOpenChange(next);
+      }}
     >
       <AlertDialogPrimitive.Portal data-slot="alert-dialog-portal">
         <AlertDialogPrimitive.Backdrop
@@ -52,10 +56,11 @@ export function ConfirmDialog({
         />
         <AlertDialogPrimitive.Popup
           data-slot="alert-dialog-content"
+          aria-busy={pending || undefined}
           className={cn(
             popoverElevationClassName,
             "group fixed top-1/2 left-1/2 z-50 grid max-h-[90dvh] w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-3 overflow-y-auto overscroll-contain rounded-sheet border border-border bg-sheet p-4 text-foreground outline-none sm:max-w-sm",
-            "transition-[opacity,transform,scale] duration-(--brand-motion-standard) ease-cozy data-ending-style:scale-[0.98] data-ending-style:opacity-0 data-ending-style:duration-(--brand-motion-exit) data-starting-style:scale-[0.98] data-starting-style:opacity-0",
+            "transition-[opacity,transform,scale] duration-(--brand-motion-standard) ease-cozy data-ending-style:scale-[0.98] data-ending-style:opacity-0 data-ending-style:duration-(--brand-motion-exit) data-starting-style:scale-[0.98] data-starting-style:opacity-0 motion-reduce:transition-opacity motion-reduce:data-ending-style:scale-100 motion-reduce:data-starting-style:scale-100",
           )}
         >
           <div
@@ -64,7 +69,7 @@ export function ConfirmDialog({
           >
             <AlertDialogPrimitive.Title
               data-slot="alert-dialog-title"
-              className="font-heading text-base font-bold tracking-tight sm:group-has-data-[slot=alert-dialog-media]:col-start-2"
+              className="font-heading text-base font-semibold tracking-tight sm:group-has-data-[slot=alert-dialog-media]:col-start-2"
             >
               {title}
             </AlertDialogPrimitive.Title>
@@ -81,7 +86,10 @@ export function ConfirmDialog({
           >
             <AlertDialogPrimitive.Close
               data-slot="alert-dialog-cancel"
-              render={<Button variant="outline" size="default" />}
+              disabled={pending}
+              render={
+                <Button variant="outline" size="default" disabled={pending} />
+              }
               onClick={onCancel}
             >
               {cancel}
@@ -92,6 +100,7 @@ export function ConfirmDialog({
               disabled={pending}
               onClick={onConfirm}
             >
+              {pending && <Spinner size="sm" aria-hidden="true" />}
               {pending && pendingAction ? pendingAction : action}
             </Button>
           </div>

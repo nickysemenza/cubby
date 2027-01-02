@@ -22,6 +22,7 @@ import {
 } from "~/ui/data-ink/stacked-value";
 import { useTightCell } from "~/ui/data-ink/table/cell-fit";
 import { useCompactFacts } from "~/ui/domain/facts";
+import { NoneValue } from "~/ui/primitives/none-value";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 
 type DateDisplayProps = {
@@ -121,6 +122,45 @@ function exactInstant(date: Date, relativeTo: number | null) {
   );
 }
 
+function resolveCivilDateDisplay(
+  start: string | null,
+  end: string | null,
+  prefix: string,
+  today: string,
+  stacked: boolean,
+  compactFact: boolean,
+  due: boolean,
+) {
+  const full = dateSpanParts(start, end, today);
+  const span = stacked
+    ? stackedDateSpan(start, end, today)
+    : { primary: full.label, secondary: full.relative };
+  const prefixedSpan = prefix
+    ? { ...span, primary: `${prefix}${span.primary}` }
+    : span;
+  const last = end ?? start;
+  const overdue = due && last !== null && last < today;
+  const parts = overdue
+    ? {
+        ...prefixedSpan,
+        secondary:
+          prefixedSpan.secondary && overdueDistance(prefixedSpan.secondary),
+      }
+    : compactFact && !stacked
+      ? { ...prefixedSpan, secondary: null }
+      : prefixedSpan;
+  const relative =
+    overdue && full.relative ? overdueDistance(full.relative) : full.relative;
+  const fullLabel = `${prefix}${full.label}`;
+  const spoken = relative ? `${fullLabel} · ${relative}` : fullLabel;
+  return {
+    overdue,
+    parts,
+    spoken,
+    ariaLabel: compactFact && !stacked ? spoken : undefined,
+  };
+}
+
 /** Record dates and instants share one full/compact presentation on every surface. */
 export function DateDisplay(props: DateDisplayProps) {
   // oxlint-disable-next-line react/purity -- server and pre-subscription fallback until the shared display clock ticks
@@ -134,31 +174,15 @@ export function DateDisplay(props: DateDisplayProps) {
   const compactFact = useCompactFacts();
 
   if (props.timestamp === undefined) {
-    const prefix = props.prefix ?? "";
-    const full = dateSpanParts(props.start, props.end ?? null, today);
-    const span = stacked
-      ? stackedDateSpan(props.start, props.end ?? null, today)
-      : { primary: full.label, secondary: full.relative };
-    const prefixedSpan = prefix
-      ? { ...span, primary: `${prefix}${span.primary}` }
-      : span;
-    const last = props.end ?? props.start;
-    const overdue = props.due === true && last !== null && last < today;
-    // A compact fact keeps the day on one line; its distance stays in the
-    // title unless the date is overdue.
-    const parts = overdue
-      ? {
-          ...prefixedSpan,
-          secondary:
-            prefixedSpan.secondary && overdueDistance(prefixedSpan.secondary),
-        }
-      : compactFact && !stacked
-        ? { ...prefixedSpan, secondary: null }
-        : prefixedSpan;
-    const relative =
-      overdue && full.relative ? overdueDistance(full.relative) : full.relative;
-    const fullLabel = `${prefix}${full.label}`;
-    const spoken = relative ? `${fullLabel} · ${relative}` : fullLabel;
+    const { overdue, parts, spoken, ariaLabel } = resolveCivilDateDisplay(
+      props.start,
+      props.end ?? null,
+      props.prefix ?? "",
+      today,
+      stacked,
+      compactFact,
+      props.due === true,
+    );
     if (tight)
       return (
         <LazyTooltip content={spoken}>
@@ -182,6 +206,7 @@ export function DateDisplay(props: DateDisplayProps) {
       <span
         className={cn(overdue && "text-urgency", props.className)}
         data-overdue={overdue ? "" : undefined}
+        aria-label={ariaLabel}
         title={spoken}
       >
         <DateContents {...parts} stacked={stacked} overdue={overdue} />
@@ -191,7 +216,7 @@ export function DateDisplay(props: DateDisplayProps) {
 
   const date = new Date(props.timestamp);
   if (Number.isNaN(date.getTime()))
-    return <span className={props.className}>Invalid Date</span>;
+    return <NoneValue className={props.className} />;
   const relative = stacked
     ? formatCompactRelative(date, now)
     : formatRelative(date, now);

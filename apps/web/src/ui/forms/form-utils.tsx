@@ -185,8 +185,8 @@ function FormBodySlot({
         data-slot="dialog-form-body"
         data-field-layout={fieldLayout}
         className={cn(
-          "min-h-0 flex-1 space-y-1.5 overflow-y-auto overscroll-contain px-3 pt-1 pb-3",
-          "[&_[data-slot=section-heading]_h4]:text-(length:--text-2xs) [&_[data-slot=section-heading]_h4]:font-semibold [&_[data-slot=section-heading]_h4]:tracking-[0.06em] [&_[data-slot=section-heading]_h4]:text-muted-foreground [&_[data-slot=section-heading]_h4]:uppercase",
+          "min-h-0 flex-1 space-y-1.5 overflow-y-auto overscroll-contain px-4 pt-1 pb-3",
+          "[&_[data-slot=section-heading]_h4]:text-xs [&_[data-slot=section-heading]_h4]:font-semibold [&_[data-slot=section-heading]_h4]:text-foreground-secondary",
         )}
       >
         {children}
@@ -444,7 +444,7 @@ export function TextareaField<TFieldValues extends FieldValues = FieldValues>({
               id={controlId}
               value={field.value ?? ""}
               placeholder={placeholder}
-              className="min-h-0 px-2 py-1"
+              className={cn("px-2 py-1", rows < 3 && "min-h-0")}
               rows={rows}
               onChange={(event) =>
                 field.onChange(

@@ -2,6 +2,7 @@ import { ClientOnly, Link } from "@tanstack/react-router";
 
 import { authClient } from "~/lib/auth-client";
 import { PersonAvatar } from "~/ui/domain/person-avatar";
+import { PersonIcon } from "~/ui/icons/person.gen";
 import { SettingsIcon } from "~/ui/icons/settings.gen";
 import { SignOutIcon } from "~/ui/icons/sign-out.gen";
 import { SystemIcon } from "~/ui/icons/system.gen";
@@ -15,11 +16,19 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "~/ui/primitives/dropdown-menu";
-import { Skeleton } from "~/ui/primitives/skeleton";
 
 /** The account trigger's footprint until the session and menu load. */
 export function AccountPlaceholder() {
-  return <Skeleton className="size-11 rounded-full md:size-7" />;
+  return (
+    <span
+      aria-hidden="true"
+      className="flex size-11 items-center justify-center rounded-control border-border md:size-7 md:border md:bg-sheet"
+    >
+      <span className="flex size-6 items-center justify-center rounded-full bg-well text-muted-foreground">
+        <PersonIcon className="size-3.5" aria-hidden="true" />
+      </span>
+    </span>
+  );
 }
 
 type AvatarToneResolver = (user: {
@@ -73,9 +82,18 @@ export function UserAvatarMenu({
       <DropdownMenuContent align="end" className="w-56">
         <DropdownMenuGroup>
           <DropdownMenuLabel className="font-normal">
-            <div className="flex flex-col space-y-1">
-              <p className="text-sm leading-none font-medium">{user.name}</p>
-              <Description size="xs" className="leading-none">
+            <div className="flex min-w-0 flex-col space-y-1">
+              <p
+                title={user.name ?? undefined}
+                className="truncate text-sm leading-none font-medium"
+              >
+                {user.name}
+              </p>
+              <Description
+                size="xs"
+                title={user.email ?? undefined}
+                className="truncate leading-none"
+              >
                 {user.email}
               </Description>
             </div>
