@@ -306,8 +306,6 @@ export function mealSlotDisplayName(meal: {
   return mealType ? MEAL_TYPE_LABELS[mealType] : "Meal";
 }
 
-// ── Repeating a logged food ─────────────────────────────────────────────────
-
 export function repeatFoodEvidence(
   evidence: MealEntryEvidenceOut | null | undefined,
   sameAmount: boolean,
@@ -340,8 +338,6 @@ export function scaleFoodNutrients(
     Object.entries(nutrients).map(([key, value]) => [key, value * scale]),
   );
 }
-
-// ── Voice / natural-text food estimate parser ────────────────────────────────
 
 export type ParsedFoodDraft = {
   id: string;
@@ -539,8 +535,6 @@ export function parseVoiceOrTextFoodEstimate(
     };
   });
 }
-
-// ── Both-budgets portion impact & balancing ──────────────────────────────────
 
 export type BudgetDelta = {
   kcal: MeasureEstimate;

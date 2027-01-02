@@ -1,9 +1,5 @@
 import { dateTime } from "@cubby/schemas/codec";
 import type { DetailBreadcrumb } from "@cubby/schemas/entity-detail-summary";
-/**
- * Location tree and hierarchy operations.
- * Build location trees, breakdown rollups, ancestor chains, and cycle checks.
- */
 import {
   locationId as locationIdSchema,
   type LocationId,

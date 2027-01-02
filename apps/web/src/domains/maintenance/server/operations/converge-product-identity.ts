@@ -302,10 +302,10 @@ async function backfillRowsIndividually(
           return { updated: false, skippedMemberCleared, skippedCollisions };
         }
         const { brandId, ...fields } = patch;
-        const brand = brandId === candidateBrandId ? liveBrand : null;
-        if (brandId && !brand) {
+        if (brandId && !liveBrand) {
           return { updated: false, skippedMemberCleared, skippedCollisions };
         }
+        const brand = brandId ? liveBrand : null;
         await updateProduct(
           txDb,
           parseEntityId("product", current.id),

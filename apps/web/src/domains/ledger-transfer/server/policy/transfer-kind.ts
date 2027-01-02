@@ -9,7 +9,14 @@ export const TRANSFER_PAIR_KINDS = [
 /** Maximum days between opposite legs of a matched transfer pair. */
 export const TRANSFER_WINDOW_DAYS = 5;
 
-/** Kinds admitted as transfer anchors and retained transfer legs. */
 export function isTransferPairKind(kind: string): boolean {
   return (TRANSFER_PAIR_KINDS as readonly string[]).includes(kind);
+}
+
+/** NeedsYou dedupe key for a candidate or linked transfer leg pair. */
+export function transferPairDedupeKey(
+  firstId: string,
+  secondId: string,
+): string {
+  return `duplicate:transfer:${[firstId, secondId].sort().join("|")}`;
 }

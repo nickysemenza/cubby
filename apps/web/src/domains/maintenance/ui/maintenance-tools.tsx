@@ -8,7 +8,12 @@ import type { MaintenanceCounts } from "@cubby/schemas/problems";
 import { DRY_RUN_RECOMPUTE_DEFAULT_PAGE_SIZE } from "@cubby/schemas/recipe";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type UseQueryOptions,
+} from "@tanstack/react-query";
 import {
   useCallback,
   useEffect,
@@ -35,7 +40,7 @@ import { tryFormatAmount } from "~/ui/primitives/format-amount";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { BackfillButton } from "./backfill-button";
+import { BackfillButton, type BackfillButtonProps } from "./backfill-button";
 import { BACKFILL } from "./backfill-registry";
 import { PendingButton } from "./pending-button";
 import { openSearchIndexRepairStream } from "./search-streams";
@@ -289,13 +294,42 @@ function reparsePreviewCell(
   );
 }
 
-// Re-parse imported recipe lines with the current parser (the WASM sweep that
-// used to run on every Problems-page load). Dry run counts the drifted lines;
-// "Re-parse all" applies + recomputes affected totals.
-function ReparseAction() {
+function PreviewApplyAction<
+  TPreview extends { sample: readonly unknown[] },
+  TResult,
+  TQueryKey extends readonly unknown[],
+>({
+  queryOptions,
+  summary,
+  canApply,
+  run,
+  invalidateTags,
+  idleLabel,
+  pendingLabel,
+  toastResult,
+  previewTitle,
+  previewNote,
+  rowKey,
+  columns,
+}: {
+  queryOptions: UseQueryOptions<TPreview, Error, TPreview, TQueryKey>;
+  summary: (data: TPreview) => string;
+  canApply: (data: TPreview) => boolean;
+  run: BackfillButtonProps<TResult>["run"];
+  invalidateTags: BackfillButtonProps<TResult>["invalidateTags"];
+  idleLabel: string;
+  pendingLabel: string;
+  toastResult: BackfillButtonProps<TResult>["toastResult"];
+  previewTitle: string;
+  previewNote: (data: TPreview) => string;
+  rowKey: (row: TPreview["sample"][number]) => string;
+  columns: Parameters<
+    typeof StaticTable<TPreview["sample"][number]>
+  >[0]["columns"];
+}) {
   const [previewed, setPreviewed] = useState(false);
   const dryRun = useQuery({
-    ...problems.dryRunReparse.queryOptions(),
+    ...queryOptions,
     enabled: false,
   });
   const runPreview = () => {
@@ -305,39 +339,32 @@ function ReparseAction() {
   return (
     <Stack gap="sm">
       <MaintenanceDryRunRow
-        summary={
-          dryRun.data
-            ? `${dryRun.data.wouldChange} of ${dryRun.data.total} would change`
-            : null
-        }
+        summary={dryRun.data ? summary(dryRun.data) : null}
         onDryRun={runPreview}
         dryRunPending={dryRun.isFetching}
         backfill={
-          <BackfillButton<{ updated: number; recipesAffected: number }>
+          <BackfillButton<TResult>
             disabled={
-              !previewed || dryRun.isFetching || !dryRun.data?.wouldChange
+              !previewed ||
+              dryRun.isFetching ||
+              !dryRun.data ||
+              !canApply(dryRun.data)
             }
             run={(signal) => {
               setPreviewed(false);
-              return problemsStreams.reparseStale.open(undefined, { signal });
+              return run(signal);
             }}
-            invalidateTags={ripple.recipe}
+            invalidateTags={invalidateTags}
             foreground
-            idleLabel="Apply reparse repair"
-            pendingLabel="Re-parsing…"
-            toastResult={(r) => ({
-              tone: r.updated > 0 ? "success" : "info",
-              message:
-                r.updated > 0
-                  ? `Re-parsed ${countLabel(r.updated, "line")} across ${countLabel(r.recipesAffected, "recipe")}.`
-                  : "Nothing to re-parse.",
-            })}
+            idleLabel={idleLabel}
+            pendingLabel={pendingLabel}
+            toastResult={toastResult}
           />
         }
       />
       {dryRun.error ? (
         <InlineLoadFailure
-          title="Recipe reparse preview"
+          title={previewTitle}
           error={dryRun.error}
           live="alert"
           onRetry={runPreview}
@@ -346,42 +373,12 @@ function ReparseAction() {
       {previewed && dryRun.data ? (
         <Stack gap="sm">
           <p className="max-w-prose text-xs text-muted-foreground">
-            Showing {dryRun.data.sample.length} of {dryRun.data.wouldChange}{" "}
-            changed lines. This repair can overwrite manual amounts, modifiers
-            and ingredient choices. The server checks current eligibility again
-            when applying; this preview does not lock the records.
+            {previewNote(dryRun.data)}
           </p>
           <StaticTable
             rows={dryRun.data.sample}
-            rowKey={(line) => line.recipeSectionIngredientId}
-            columns={(col) => [
-              col.text("Recipe / original line", (line) => (
-                <Stack gap="tight">
-                  <EntityRefLink entity="recipe" id={line.recipeId} />
-                  <span>{line.rawLine}</span>
-                </Stack>
-              )),
-              {
-                id: "current",
-                header: "Current",
-                cell: (line) =>
-                  reparsePreviewCell(
-                    line.storedName,
-                    line.storedAmounts,
-                    line.storedModifier,
-                  ),
-              },
-              {
-                id: "proposed",
-                header: "Proposed",
-                cell: (line) =>
-                  reparsePreviewCell(
-                    line.parsedName,
-                    line.parsedAmounts,
-                    line.parsedModifier,
-                  ),
-              },
-            ]}
+            rowKey={rowKey}
+            columns={columns}
           />
         </Stack>
       ) : null}
@@ -389,84 +386,100 @@ function ReparseAction() {
   );
 }
 
+// Re-parse imported recipe lines with the current parser (the WASM sweep that
+// used to run on every Problems-page load). Dry run counts the drifted lines;
+// "Re-parse all" applies + recomputes affected totals.
+function ReparseAction() {
+  return (
+    <PreviewApplyAction
+      queryOptions={problems.dryRunReparse.queryOptions()}
+      summary={(data) => `${data.wouldChange} of ${data.total} would change`}
+      canApply={(data) => data.wouldChange > 0}
+      run={(signal) => problemsStreams.reparseStale.open(undefined, { signal })}
+      invalidateTags={ripple.recipe}
+      idleLabel="Apply reparse repair"
+      pendingLabel="Re-parsing…"
+      toastResult={(r: { updated: number; recipesAffected: number }) => ({
+        tone: r.updated > 0 ? "success" : "info",
+        message:
+          r.updated > 0
+            ? `Re-parsed ${countLabel(r.updated, "line")} across ${countLabel(r.recipesAffected, "recipe")}.`
+            : "Nothing to re-parse.",
+      })}
+      previewTitle="Recipe reparse preview"
+      previewNote={(data) =>
+        `Showing ${data.sample.length} of ${data.wouldChange} changed lines. This repair can overwrite manual amounts, modifiers and ingredient choices. The server checks current eligibility again when applying; this preview does not lock the records.`
+      }
+      rowKey={(line) => line.recipeSectionIngredientId}
+      columns={(col) => [
+        col.text("Recipe / original line", (line) => (
+          <Stack gap="tight">
+            <EntityRefLink entity="recipe" id={line.recipeId} />
+            <span>{line.rawLine}</span>
+          </Stack>
+        )),
+        {
+          id: "current",
+          header: "Current",
+          cell: (line) =>
+            reparsePreviewCell(
+              line.storedName,
+              line.storedAmounts,
+              line.storedModifier,
+            ),
+        },
+        {
+          id: "proposed",
+          header: "Proposed",
+          cell: (line) =>
+            reparsePreviewCell(
+              line.parsedName,
+              line.parsedAmounts,
+              line.parsedModifier,
+            ),
+        },
+      ]}
+    />
+  );
+}
+
 // Strip aliases that no recipe line matches (or that duplicate the name) from
 // every ingredient at once — the other WASM sweep, also re-homed here. Dry run
 // counts what would be pruned; "Prune all" applies it.
 function PruneAliasesAction() {
-  const [previewed, setPreviewed] = useState(false);
-  const dryRun = useQuery({
-    ...problems.dryRunPruneAliases.queryOptions(),
-    enabled: false,
-  });
-  const runPreview = () => {
-    setPreviewed(false);
-    void dryRun.refetch().then((result) => setPreviewed(result.isSuccess));
-  };
   return (
-    <Stack gap="sm">
-      <MaintenanceDryRunRow
-        summary={
-          dryRun.data
-            ? `${countLabel(dryRun.data.wouldPrune, "alias")} across ${countLabel(dryRun.data.ingredients, "ingredient")}`
-            : null
-        }
-        onDryRun={runPreview}
-        dryRunPending={dryRun.isFetching}
-        backfill={
-          <BackfillButton<{ pruned: number }>
-            disabled={
-              !previewed || dryRun.isFetching || !dryRun.data?.wouldPrune
-            }
-            run={(signal) => {
-              setPreviewed(false);
-              return problemsStreams.pruneAllUnusedAliases.open(undefined, {
-                signal,
-              });
-            }}
-            invalidateTags={ripple.ingredient}
-            foreground
-            idleLabel="Apply alias pruning"
-            pendingLabel="Pruning…"
-            toastResult={(r) => ({
-              tone: r.pruned > 0 ? "success" : "info",
-              message:
-                r.pruned > 0
-                  ? `Pruned ${countLabel(r.pruned, "alias")}.`
-                  : "No unused aliases to prune.",
-            })}
-          />
-        }
-      />
-      {dryRun.error ? (
-        <InlineLoadFailure
-          title="Alias pruning preview"
-          error={dryRun.error}
-          live="alert"
-          onRetry={runPreview}
-        />
-      ) : null}
-      {previewed && dryRun.data ? (
-        <Stack gap="sm">
-          <p className="max-w-prose text-xs text-muted-foreground">
-            Showing {dryRun.data.sample.length} of {dryRun.data.ingredients}{" "}
-            affected Ingredients. Applying removes all eligible unused aliases,
-            including aliases outside this sample. Cubby checks eligibility
-            again when applying.
-          </p>
-          <StaticTable
-            rows={dryRun.data.sample}
-            rowKey={(item) => item.id}
-            columns={(col) => [
-              col.text("Ingredient", (item) => (
-                <EntityRefLink entity="ingredient" id={item.id} />
-              )),
-              col.text("Current aliases", (item) => item.aliases.join(", ")),
-              col.text("Remove", (item) => item.unusedAliases.join(", ")),
-            ]}
-          />
-        </Stack>
-      ) : null}
-    </Stack>
+    <PreviewApplyAction
+      queryOptions={problems.dryRunPruneAliases.queryOptions()}
+      summary={(data) =>
+        `${countLabel(data.wouldPrune, "alias")} across ${countLabel(data.ingredients, "ingredient")}`
+      }
+      canApply={(data) => data.wouldPrune > 0}
+      run={(signal) =>
+        problemsStreams.pruneAllUnusedAliases.open(undefined, { signal })
+      }
+      invalidateTags={ripple.ingredient}
+      idleLabel="Apply alias pruning"
+      pendingLabel="Pruning…"
+      toastResult={(r: { pruned: number }) => ({
+        tone: r.pruned > 0 ? "success" : "info",
+        message:
+          r.pruned > 0
+            ? `Pruned ${countLabel(r.pruned, "alias")}.`
+            : "No unused aliases to prune.",
+      })}
+      previewTitle="Alias pruning preview"
+      previewNote={(data) =>
+        `Showing ${data.sample.length} of ${data.ingredients} affected Ingredients. Applying removes all eligible unused aliases, including aliases outside this sample. Cubby checks eligibility again when applying.`
+      }
+      rowKey={(item) => item.id}
+      columns={(col) => [
+        col.text("Ingredient", (item) => (
+          <EntityRefLink entity="ingredient" id={item.id} />
+        )),
+        col.text("Current aliases", (item) => item.aliases.join(", ")),
+        col.text("Remove", (item) => item.unusedAliases.join(", ")),
+      ]}
+    />
   );
 }
 

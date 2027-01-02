@@ -383,7 +383,6 @@ export const updateLocation = defineMutationWriter({
     id: LocationId,
     data: LocationUpdateInput["data"],
     actor: ActorContext,
-    options?: { resolvedParentId?: LocationId | null },
   ) => {
     let detachedImageKeys: string[] = [];
     const resolveUpdatedParentId = async (tx: DrizzleTransaction) => {
@@ -395,10 +394,8 @@ export const updateLocation = defineMutationWriter({
           "Home cannot be reparented",
         );
       }
-      let parentId: LocationId | null;
-      if (options && "resolvedParentId" in options) {
-        parentId = options.resolvedParentId ?? home.id;
-      } else if (data.parentId === null) {
+      let parentId: LocationId;
+      if (data.parentId === null) {
         parentId = home.id;
       } else {
         const resolved = await resolveLiveShortcode(
@@ -414,7 +411,7 @@ export const updateLocation = defineMutationWriter({
         }
         parentId = parseEntityId("location", resolved);
       }
-      if (parentId && (await wouldCreateParentCycle(tx, id, parentId))) {
+      if (await wouldCreateParentCycle(tx, id, parentId)) {
         throw createAppError(
           "LOCATION_CYCLE_DETECTED",
           "Cannot set parent: would create a circular reference",
@@ -1054,9 +1051,6 @@ export const updateLocationAiDescription = async (
   });
 };
 
-/**
- * Find live locations that have live images but no AI description.
- */
 export const findLocationsNeedingAiDescription = async (
   db: Database,
 ): Promise<LocationId[]> => {

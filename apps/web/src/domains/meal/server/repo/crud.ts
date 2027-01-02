@@ -37,7 +37,6 @@ import {
 } from "~/domains/recipe/server/repo/crud";
 import { mealRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.meal.gen";
 import {
-  hasRecipeProductChoices,
   newRecipeProductChoices,
   recipeProductChoiceFits,
   resolveRecipeDecisions,
@@ -662,7 +661,7 @@ export const updateMeal = defineMutationWriter({
       }
       const fields = holdFieldsValues("meal", mealPatch);
       const updated = await updateLiveAndReturn(tx, meal, fields.values, id);
-      await fields.settle(tx, actor, updated, before ?? {});
+      await fields.settle(tx, actor, updated, before);
       ({ detachedImageKeys } = await syncEntityImages(
         tx,
         "meal",
@@ -806,16 +805,9 @@ export const updateMealRecipe = async (
     if (data.scale !== undefined) recipePatch.scale = data.scale;
     if (data.sortOrder !== undefined) recipePatch.sortOrder = data.sortOrder;
     if (data.cookNote !== undefined) {
-      recipePatch.cookNote =
-        data.cookNote === null || data.cookNote.length === 0
-          ? null
-          : data.cookNote;
+      recipePatch.cookNote = data.cookNote || null;
     }
-    if (
-      data.expectedBatch ||
-      data.decisions !== undefined ||
-      hasRecipeProductChoices(data.decisions)
-    ) {
+    if (data.expectedBatch || data.decisions !== undefined) {
       const [current] = await tx
         .select({
           recipeId: mealRecipe.recipeId,

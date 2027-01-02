@@ -133,19 +133,21 @@ type TareProductOption = {
   tareGrams: number;
 };
 
+function emptyContainerDraft(id: string): ContainerDraft {
+  return {
+    id,
+    productIds: [],
+    label: "",
+    grossGrams: "",
+    tareGrams: "",
+  };
+}
+
 function toContainerDrafts(
   yieldDetails: MealRecipeYieldDetails | null | undefined,
 ): ContainerDraft[] {
   if (!yieldDetails?.containers.length) {
-    return [
-      {
-        id: "container-0",
-        productIds: [],
-        label: "",
-        grossGrams: "",
-        tareGrams: "",
-      },
-    ];
+    return [emptyContainerDraft("container-0")];
   }
   return yieldDetails.containers.map((container, index) => ({
     id: `container-${index}`,
@@ -872,13 +874,7 @@ function YieldFields({
                 onClick={() =>
                   onContainersChange([
                     ...containers,
-                    {
-                      id: `container-${Date.now()}`,
-                      productIds: [],
-                      label: "",
-                      grossGrams: "",
-                      tareGrams: "",
-                    },
+                    emptyContainerDraft(`container-${Date.now()}`),
                   ])
                 }
               >

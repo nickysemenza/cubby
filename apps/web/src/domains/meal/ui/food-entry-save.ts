@@ -37,12 +37,8 @@ export function manualFoodEntry(
   };
 }
 
-function forMeal<Entry extends object>(mealId: MealShortcode, entry: Entry) {
-  return { ...entry, mealId };
-}
-
 export function existingMealFood(mealId: MealShortcode, entry: object) {
-  return saveMealFoodInput.safeParse(forMeal(mealId, entry));
+  return saveMealFoodInput.safeParse({ ...entry, mealId });
 }
 
 export function diaryFoodWrite(
@@ -71,6 +67,6 @@ export function diaryFoodWrite(
   }
   return {
     kind: "meal" as const,
-    input: { entries: entries.map((entry) => forMeal(mealId, entry)) },
+    input: { entries: entries.map((entry) => ({ ...entry, mealId })) },
   };
 }

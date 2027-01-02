@@ -33,18 +33,17 @@ describe("location.makeTree", () => {
     );
 
   const seed = async (rooms: number, offset = 0) => {
-    const bins = [];
+    const items = [];
     for (let r = offset; r < offset + rooms; r++) {
       const room = await place(`Synthetic room ${r}`, TEST_HOME_SHORTCODE);
       for (let b = 0; b < 2; b++) {
         const bin = await place(`Synthetic bin ${r}.${b}`, room.id);
-        bins.push(bin);
         const product = await createProductFixture(
           ctx.db,
           makeProductInput({ name: `Synthetic item ${r}.${b}` }),
           ctx.actor,
         );
-        await createInventoryFixture(
+        const item = await createInventoryFixture(
           ctx.db,
           {
             productId: product.id,
@@ -54,9 +53,15 @@ describe("location.makeTree", () => {
           },
           ctx.actor,
         );
+        items.push({
+          ...bin,
+          itemId: item.id,
+          productId: product.id,
+          productName: product.name,
+        });
       }
     }
-    return bins;
+    return items;
   };
 
   const makeTree = () =>
@@ -85,9 +90,17 @@ describe("location.makeTree", () => {
     expect(bin).toMatchObject({
       directItemCount: 1,
       totalItemCount: 1,
-      inventoryItems: [expect.objectContaining({})],
+      inventoryItems: [
+        expect.objectContaining({
+          id: bins[0]!.itemId,
+          productId: bins[0]!.productId,
+          productName: bins[0]!.productName,
+        }),
+      ],
     });
-    expect(bin?.fields.dataQuality).toBeDefined();
+    expect(bin?.fields.dataQuality).toMatchObject({
+      result: { kind: expect.any(String) },
+    });
 
     // More rooms, same statements: no per-node reads.
     await seed(3, 3);

@@ -469,21 +469,7 @@ function runsStepMeta(state: RunsStepState) {
     ...(state.retention && { retentionPhase: state.retention.phase }),
     expired: state.expired,
     reconciled: state.reconciled,
-    answersPruned: state.answersPruned,
-    aiUsageRolledUp: state.aiUsageRolledUp,
-    runInputsStripped: state.runInputsStripped,
-    runProgressCompacted: state.runProgressCompacted,
-    runLiveProgressCleared: state.runLiveProgressCleared,
-    answerRawCleared: state.answerRawCleared,
-    runOperationsCompacted: state.runOperationsCompacted,
-    mailHandlingReceiptsPruned: state.mailHandlingReceiptsPruned,
-    classificationObservationsPruned: state.classificationObservationsPruned,
-    unrelatedEmailsCompacted: state.unrelatedEmailsCompacted,
-    imageProcessingEventsPruned: state.imageProcessingEventsPruned,
-    imageProcessingReceiptDiagnosticsCompacted:
-      state.imageProcessingReceiptDiagnosticsCompacted,
-    shipmentCapturesOffloaded: state.shipmentCapturesOffloaded,
-    auditLogBlobsOffloaded: state.auditLogBlobsOffloaded,
+    ...Object.fromEntries(RETENTION_COUNT_KEYS.map((key) => [key, state[key]])),
   });
 }
 

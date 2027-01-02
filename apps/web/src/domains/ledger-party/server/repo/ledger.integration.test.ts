@@ -371,12 +371,7 @@ describe("consolidated household ledger", () => {
       );
     expect(cleared?.id).toBe(outflow.id);
 
-    // The transfer's OTHER declared disposition: `LedgerSourceClaim` rows are
-    // soft-deleted, not detached. Unlike almost every other edge in the
-    // lifecycle registry this one runs through a bespoke single-call-site
-    // helper (`softDeleteLedgerSourceClaims` in ledger-source-claim.ts, a file
-    // with no test of its own) rather than `removeEntity`'s shared children
-    // mechanism — so nothing else in the suite covers it.
+    // `LedgerSourceClaim` rows are soft-deleted rather than detached.
     const [claim] = await unwrapDb(ctx.db)
       .select({ deletedAt: ledgerSourceClaim.deletedAt })
       .from(ledgerSourceClaim)
@@ -454,9 +449,6 @@ describe("consolidated household ledger", () => {
       },
       ctx.actor,
     );
-    // The merge policy declares FOUR repoints; only `LedgerTransfer.fromPartyId`
-    // (the transfer above) was exercised. These two cover the rest:
-    // `FinancialAccount.ledgerPartyId` and the transfer's `toPartyId`.
     const loserAccount = await insertWithShortcode(ctx.db, "financialAccount", {
       name: "Lose-owned placeholder",
       identity: { kind: "cash" },
@@ -512,9 +504,6 @@ describe("consolidated household ledger", () => {
         ),
       );
     expect(largeShare?.weight).toBe(7_000_000_000);
-    // `toBeDefined()` would pass even if the repoint named the WRONG party — it
-    // only proves the column is non-null. All three repoints assert the
-    // survivor by id.
     const [repointed] = await unwrapDb(ctx.db)
       .select({ fromPartyId: ledgerTransfer.fromPartyId })
       .from(ledgerTransfer)

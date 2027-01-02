@@ -1696,7 +1696,6 @@ export async function compactOldImageProcessingReceiptDiagnostics(
       FROM "ImageProcessingEvent" e
       JOIN "ImageProcessingJob" j ON j.id = e."jobId"
       WHERE e.event = 'execution.receipt'
-        AND e.event <> 'image.answer'
         AND e."occurredAt" < ${cutoff}
         AND jsonb_typeof(e.details) = 'object'
         AND e.details ? 'diagnostics'
@@ -1809,7 +1808,6 @@ export async function offloadOldAuditLogBlobs(
   const tasks: UploadTask[] = [];
   const rowOrder: string[] = [];
   for (const row of candidates) {
-    if (!row.changes || typeof row.changes !== "object") continue;
     const fieldsToOffload = AUDIT_LOG_OFFLOADABLE_SOURCE_TX_FIELDS.filter(
       (field) =>
         Object.hasOwn(row.changes, field) &&
@@ -1939,7 +1937,6 @@ export async function offloadOldAuditLogBlobs(
     )
     WHERE a.id = v.id
       AND jsonb_typeof(a.changes) = 'object'
-      AND (v.aliases_ptr_json IS NOT NULL OR v.idproof_ptr_json IS NOT NULL)
       AND (
         v.aliases_ptr_json IS NULL
         OR (

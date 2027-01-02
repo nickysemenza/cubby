@@ -6,6 +6,7 @@ import {
   moneyPatchSql,
   type MoneyPatch,
 } from "~/domains/financial-transaction/server/repo/money-patches";
+import { transferPairDedupeKey } from "~/domains/ledger-transfer/server/policy/transfer-kind";
 import { classifyTransferLegs } from "~/domains/ledger-transfer/server/repo/match-transfer-pair";
 import { transferEvidenceLegFields } from "~/domains/ledger-transfer/server/repo/transfer-evidence-leg";
 import {
@@ -194,8 +195,10 @@ export async function createTransferEvent(
         await dismissNeedsYouByDedupeKey(tx, `duplicate:transfer:${leg.id}`);
       }
       if (legs.length === 2) {
-        const pairKey = [legs[0]!.id, legs[1]!.id].sort().join("|");
-        await dismissNeedsYouByDedupeKey(tx, `duplicate:transfer:${pairKey}`);
+        await dismissNeedsYouByDedupeKey(
+          tx,
+          transferPairDedupeKey(legs[0]!.id, legs[1]!.id),
+        );
       }
     }
 
@@ -304,7 +307,9 @@ export async function writeTransferEvents(
       legs.admitted.length === 2 &&
       legs.admitted.some((leg) => !existing.has(leg.id))
     ) {
-      dismissedKeys.add(`duplicate:transfer:${[...next].sort().join("|")}`);
+      dismissedKeys.add(
+        transferPairDedupeKey(legs.admitted[0]!.id, legs.admitted[1]!.id),
+      );
     }
     for (const leg of legs.admitted) {
       if (existing.has(leg.id)) continue;

@@ -91,10 +91,6 @@ export const compactEntry = (
   nutrition: compactTotals(food.totals, detail),
 });
 
-// ---------------------------------------------------------------------------
-// Range read
-// ---------------------------------------------------------------------------
-
 const rangeCursor = jsonCursor(
   z.object({
     /** Digest of the inputs this walk started with. */

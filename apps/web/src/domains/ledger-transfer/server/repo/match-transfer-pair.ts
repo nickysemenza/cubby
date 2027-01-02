@@ -16,6 +16,7 @@ import {
 import {
   isTransferPairKind,
   TRANSFER_WINDOW_DAYS,
+  transferPairDedupeKey,
 } from "~/domains/ledger-transfer/server/policy/transfer-kind";
 import {
   transferEvidenceLegFields,
@@ -999,7 +1000,6 @@ export async function linkConfirmedTransferPair(
   );
   const legChanges = await linkTransferLegs(tx, created.id, classified);
 
-  const pairKey = [outflow.bank.id, inflow.bank.id].sort().join("|");
   await Promise.all([
     logAuditEntry(tx, actor, {
       entityKind: "ledgerTransfer",
@@ -1028,7 +1028,10 @@ export async function linkConfirmedTransferPair(
       action: "update",
       changes: legChanges.get(inflow.bank.id)!,
     }),
-    dismissNeedsYouByDedupeKey(tx, `duplicate:transfer:${pairKey}`),
+    dismissNeedsYouByDedupeKey(
+      tx,
+      transferPairDedupeKey(outflow.bank.id, inflow.bank.id),
+    ),
     dismissNeedsYouForRecord(tx, "financialTransaction", outflow.bank.id),
     dismissNeedsYouForRecord(tx, "financialTransaction", inflow.bank.id),
   ]);

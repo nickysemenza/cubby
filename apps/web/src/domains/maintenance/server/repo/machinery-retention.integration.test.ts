@@ -3101,7 +3101,7 @@ describe("machinery retention", () => {
 
     const attemptA = crypto.randomUUID();
     const attemptB = crypto.randomUUID();
-    const insertedEvents = await db
+    await db
       .insert(imageProcessingEvent)
       .values([
         // Kept: latest (only) execution.receipt for attemptB sits FIRST in index order,
@@ -3208,8 +3208,6 @@ describe("machinery retention", () => {
         "active:assigned",
       ].sort(),
     );
-    expect(insertedEvents).toHaveLength(8);
-
     // Also verify draining via runMachineryRetentionPage is strictly idempotent.
     const page = await runMachineryRetentionPage(ctx.db, {
       now,
@@ -3644,7 +3642,7 @@ describe("machinery retention", () => {
       actorId: ctx.actor.userId,
     });
 
-    // Protected active reclassification target (Blocker 4): Run.input->'emails'
+    // Protected active reclassification target: Run.input->'emails'
     // on a non-terminal Run MUST block compaction.
     const withActiveReclassifyTarget = await makeEmail(
       "keep-active-reclassify-target",
@@ -4767,7 +4765,7 @@ describe("machinery retention", () => {
       "research_next",
     ] as const;
 
-    const inserted = await db
+    await db
       .insert(runOperation)
       .values([
         ...legacyKinds.map((kind) => ({
@@ -4806,8 +4804,6 @@ describe("machinery retention", () => {
       .returning({
         operationId: runOperation.operationId,
       });
-    expect(inserted).toHaveLength(legacyKinds.length * 4);
-
     const outcome = await compactEndedRunOperations(ctx.db, { now });
     expect(outcome).toEqual({ affected: legacyKinds.length * 2, more: false });
 
@@ -5125,7 +5121,7 @@ describe("machinery retention", () => {
     ).toBe(true);
   });
 
-  it("P1 #1: re-resolves getDb(db) for every query so a background pool rotated across R2 I/O never gets reused", async () => {
+  it("re-resolves getDb(db) for every query so a background pool rotated across R2 I/O never gets reused", async () => {
     const db = getDb(ctx.db);
     const mem = createMemoryR2Bucket();
 
@@ -5201,6 +5197,13 @@ describe("machinery retention", () => {
       // and all batch R2 uploads share 1 single `withInvocationDbReleased`.
       expect(getDbSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
       expect(releaseSpy).toHaveBeenCalledTimes(1);
+      const releaseOrder = releaseSpy.mock.invocationCallOrder[0]!;
+      expect(
+        getDbSpy.mock.invocationCallOrder.some((order) => order < releaseOrder),
+      ).toBe(true);
+      expect(
+        getDbSpy.mock.invocationCallOrder.some((order) => order > releaseOrder),
+      ).toBe(true);
     } finally {
       getDbSpy.mockRestore();
       releaseSpy.mockRestore();
@@ -5220,7 +5223,7 @@ describe("machinery retention", () => {
     }
   });
 
-  it("P1 #2: Worker A cleans up only its own attempt keys when field 2 upload fails, leaving Worker B's committed R2 objects intact", async () => {
+  it("Worker A cleans up only its own attempt keys when field 2 upload fails, leaving Worker B's committed R2 objects intact", async () => {
     const db = getDb(ctx.db);
     const mem = createMemoryR2Bucket();
 

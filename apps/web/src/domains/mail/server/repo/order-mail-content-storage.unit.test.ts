@@ -94,7 +94,6 @@ describe("order-mail-content-storage", () => {
       bodyHtml: null,
     });
 
-    // R2 content is resolved when contentObjectKey is present.
     expect(
       await resolveOrderMailContent(
         {
@@ -105,7 +104,6 @@ describe("order-mail-content-storage", () => {
       ),
     ).toEqual({ snippet: "r2", bodyText: "r2-body", bodyHtml: null });
 
-    // Disposed rows return an empty body shell with inline attribution headers.
     expect(
       await resolveOrderMailContent(
         {

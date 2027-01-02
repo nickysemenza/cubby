@@ -207,39 +207,47 @@ function nearestYear(base: string, month: number, day: number): string | null {
   return null;
 }
 
+function resolveMonthDay(
+  base: string,
+  month: number,
+  day: number,
+  rawYear: string | undefined,
+): string | null {
+  if (rawYear) {
+    const year =
+      rawYear.length === 2 ? 2000 + Number(rawYear) : Number(rawYear);
+    const candidate = `${year}-${pad(month)}-${pad(day)}`;
+    if (calendarDay.safeParse(candidate).success) return candidate;
+    return null;
+  }
+  return nearestYear(base, month, day);
+}
+
 /** The household day a text names, relative to the day the phone received it. */
 export function statedDay(text: string, base: string): string | null {
   const t = text.toLowerCase();
   const numeric = /\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2}|\d{4}))?\b/u.exec(t);
   if (numeric) {
-    const month = Number(numeric[1]);
-    const day = Number(numeric[2]);
-    if (numeric[3]) {
-      const year =
-        numeric[3].length === 2
-          ? 2000 + Number(numeric[3])
-          : Number(numeric[3]);
-      const candidate = `${year}-${pad(month)}-${pad(day)}`;
-      if (calendarDay.safeParse(candidate).success) return candidate;
-    } else {
-      const resolved = nearestYear(base, month, day);
-      if (resolved) return resolved;
-    }
+    const resolved = resolveMonthDay(
+      base,
+      Number(numeric[1]),
+      Number(numeric[2]),
+      numeric[3],
+    );
+    if (resolved) return resolved;
   }
   const named =
     /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?\b/u.exec(
       t,
     );
   if (named) {
-    const month = MONTHS[named[1]!.slice(0, 3)]!;
-    const day = Number(named[2]);
-    if (named[3]) {
-      const candidate = `${named[3]}-${pad(month)}-${pad(day)}`;
-      if (calendarDay.safeParse(candidate).success) return candidate;
-    } else {
-      const resolved = nearestYear(base, month, day);
-      if (resolved) return resolved;
-    }
+    const resolved = resolveMonthDay(
+      base,
+      MONTHS[named[1]!.slice(0, 3)]!,
+      Number(named[2]),
+      named[3],
+    );
+    if (resolved) return resolved;
   }
   if (/\btoday\b|\btonight\b|\bthis (?:morning|afternoon|evening)\b/u.test(t))
     return base;

@@ -1404,9 +1404,9 @@ async function validateConfirmVendorSenderBeforeAnswer(
   }
 
   if (!eligibility.eligible) {
-    // For non-reconcilable reasons (e.g. `candidate_mismatch_or_ambiguous`,
-    // sender-level blockers) or reconciled-but-still-ineligible rows, the
-    // question is genuinely stale.
+    // For non-reconcilable reasons (e.g. `vendor_invalid`, sender-level
+    // blockers) or reconciled-but-still-ineligible rows, the question is
+    // genuinely stale.
     await dismissStale();
     return {
       ok: false,
