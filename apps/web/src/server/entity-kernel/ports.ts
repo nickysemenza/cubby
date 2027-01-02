@@ -92,6 +92,13 @@ export interface UsdaServicePort {
     nameFilter: string | undefined,
     foodsOnly?: boolean,
   ): Promise<number>;
+  sliceLinkedFoods?(
+    nameFilter: string | undefined,
+    sort: SortParams,
+    offset: number,
+    limit: number,
+    foodsOnly?: boolean,
+  ): Promise<{ data: UsdaFoodListRow[]; count: number }>;
   listFoods(
     nameFilter: string | undefined,
     dataTypeFilter: DataType | undefined,

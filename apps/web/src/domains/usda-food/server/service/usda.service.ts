@@ -119,6 +119,24 @@ export class USDAService {
     return filtered.length;
   }
 
+  async sliceLinkedFoods(
+    nameFilter: string | undefined,
+    sort: SortParams,
+    offset: number,
+    limit: number,
+    foodsOnly = true,
+  ): Promise<{ data: UsdaFoodListRow[]; count: number }> {
+    return this.listLinkedProductFoodsSlice(
+      nameFilter,
+      undefined,
+      sort,
+      Math.max(0, offset),
+      Math.max(0, limit),
+      foodsOnly,
+      undefined,
+    );
+  }
+
   private async enrichWithLinkedProducts(
     foodSummary: FoodSummary,
   ): Promise<FoodSummaryWithLinkedProducts> {
@@ -235,13 +253,33 @@ export class USDAService {
     foodsOnly?: boolean,
     dataTypes?: DataType[],
   ): Promise<{ data: UsdaFoodListRow[]; count: number }> {
+    return this.listLinkedProductFoodsSlice(
+      nameFilter,
+      dataTypeFilter,
+      sort,
+      pagination.pageIndex * pagination.pageSize,
+      pagination.pageSize,
+      foodsOnly,
+      dataTypes,
+    );
+  }
+
+  private async listLinkedProductFoodsSlice(
+    nameFilter: string | undefined,
+    dataTypeFilter: DataType | undefined,
+    sort: SortParams,
+    offset: number,
+    limit: number,
+    foodsOnly?: boolean,
+    dataTypes?: DataType[],
+  ): Promise<{ data: UsdaFoodListRow[]; count: number }> {
     const filtered = await this.loadFilteredLinkedFoods(
       nameFilter,
       dataTypeFilter,
       foodsOnly,
       dataTypes,
     );
-    if (pagination.pageSize <= 0) {
+    if (limit <= 0) {
       return { data: [], count: filtered.length };
     }
 
@@ -288,9 +326,8 @@ export class USDAService {
           : result * direction;
       });
 
-    const start = pagination.pageIndex * pagination.pageSize;
     const selected = sorted
-      .slice(start, start + pagination.pageSize)
+      .slice(offset, offset + limit)
       .map(({ food }) => food);
     return {
       data: await this.enrichFoodsWithLinkedProducts(selected),

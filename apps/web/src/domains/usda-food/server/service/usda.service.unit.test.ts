@@ -159,4 +159,44 @@ describe("USDAService linked-product lookups and counting", () => {
       ],
     ]);
   });
+
+  it("slices linked foods by exact offset and limit before hydrating linked products", async () => {
+    const foodA = brandedFood(930001, "Synthetic item 1", "000333000001");
+    const foodB = brandedFood(930002, "Synthetic item 2", "000333000002");
+    const foodC = brandedFood(930003, "Synthetic item 3", "000333000003");
+    const getLinkedProductsBatch = vi.fn(async (lookups: FoodLookupParam[]) =>
+      lookups.map(() => []),
+    );
+
+    const service = new USDAService(
+      {
+        findFood: vi.fn(async () => null),
+        findFoodsBatch: vi.fn(async () => [foodA, foodB, foodC]),
+        getFoodSummaryByID: vi.fn(async () => null),
+        listFoods: vi.fn(async () => ({ data: [], count: 0 })),
+      },
+      vi.fn(async () => []),
+      async () => [
+        { kind: "fdc", fdc_id: 930001 },
+        { kind: "fdc", fdc_id: 930002 },
+        { kind: "fdc", fdc_id: 930003 },
+      ],
+      getLinkedProductsBatch,
+    );
+
+    const slice = await service.sliceLinkedFoods(
+      undefined,
+      { orderBy: "fdc_id", direction: "asc" },
+      1,
+      1,
+      true,
+    );
+    expect(slice.count).toBe(3);
+    expect(slice.data.map((row) => row.fdc_id)).toEqual([930002]);
+    expect(getLinkedProductsBatch).toHaveBeenCalledTimes(1);
+    expect(getLinkedProductsBatch).toHaveBeenCalledWith([
+      { kind: "fdc", fdc_id: 930002 },
+      { kind: "upc", gtin_upc: "000333000002" },
+    ]);
+  });
 });

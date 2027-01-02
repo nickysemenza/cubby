@@ -185,13 +185,28 @@ async function readLinkedUsdaSlice(
   take: number,
   nameFilter?: string,
 ): Promise<{ items: WorkRecordBrowseItem[]; totalCount: number }> {
+  if (take <= 0) return { items: [], totalCount: 0 };
+  const sort = nameFilter
+    ? ({ orderBy: "relevance", direction: "asc" } as const)
+    : ({ orderBy: "fdc_id", direction: "asc" } as const);
+  if (context.usdaService.sliceLinkedFoods) {
+    const page = await context.usdaService.sliceLinkedFoods(
+      nameFilter,
+      sort,
+      offset,
+      take,
+      true,
+    );
+    return {
+      items: page.data.map(browseItemFromUsdaRow),
+      totalCount: page.count,
+    };
+  }
   return slicePages(offset, take, async (pageIndex, pageSize) => {
     const page = await context.usdaService.listFoods(
       nameFilter,
       undefined,
-      nameFilter
-        ? { orderBy: "relevance", direction: "asc" }
-        : { orderBy: "fdc_id", direction: "asc" },
+      sort,
       { pageIndex, pageSize },
       true,
       undefined,
