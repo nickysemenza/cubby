@@ -55,6 +55,57 @@ type Line = {
   stagedMediaKey?: string;
 };
 
+const syntheticOrderReading = (input: {
+  orderId: string | null;
+  orderedAt: string;
+  merchantName: string | null;
+  subtotal?: number | null;
+  total: number;
+  charges?: BrowserExtractedOrder["charges"];
+  lines: readonly {
+    title: string;
+    quantity?: number;
+    unit?: BrowserExtractedOrder["lines"][number]["unit"];
+    amount: number;
+    sku?: string | null;
+    sourceBlockIds?: string[];
+    productLinkId?: string | null;
+    imageId?: string | null;
+  }[];
+}): BrowserExtractedOrder => ({
+  orderId: input.orderId,
+  orderedAt: input.orderedAt,
+  merchantName: input.merchantName,
+  currency: "USD",
+  subtotal: input.subtotal ?? null,
+  total: input.total,
+  lines: input.lines.map((line) => ({
+    title: line.title,
+    quantity: line.quantity ?? 1,
+    unit: line.unit ?? null,
+    unitPrice: null,
+    amount: line.amount,
+    sku: line.sku ?? null,
+    sourceBlockIds: line.sourceBlockIds ?? [],
+    productLinkId: line.productLinkId ?? null,
+    imageId: line.imageId ?? null,
+  })),
+  charges: input.charges ?? [],
+  payments: [
+    {
+      tender: "card",
+      label: "Card ending 0000",
+      amount: input.total,
+      cardLastFour: "0000",
+    },
+  ],
+  refunds: [],
+  tenderNotes: [],
+  tender: "single_payment",
+  confidence: "high",
+  warnings: [],
+});
+
 // Every member, Vendor, order number, item and amount here is synthetic.
 describe("Sibling retailer captures and observed Products", () => {
   const ctx = withTestDb();
@@ -134,7 +185,6 @@ describe("Sibling retailer captures and observed Products", () => {
       },
     );
     let day = 0;
-    /** Clip one order page at `host`; a posted card charge corroborates it. */
     /** Clip a raw page body with this read, as the extension would. */
     const clipPage = async (
       body: Record<string, unknown>,
@@ -219,39 +269,23 @@ describe("Sibling retailer captures and observed Products", () => {
           compactText: `Order ${order.orderId}`,
           evidenceDoc,
         },
-        {
+        syntheticOrderReading({
           orderId: order.orderId,
           orderedAt,
           merchantName: null,
-          currency: "USD",
-          subtotal: null,
           total,
+          charges: order.charges ?? [],
           lines: lines.map((line, index) => ({
             title: line.title,
             quantity: line.quantity ?? 1,
             unit: line.unit ?? null,
-            unitPrice: null,
             amount: line.amount,
             sku: line.sku ?? null,
             sourceBlockIds: [`b${index + 1}`],
             productLinkId: line.productUrl ? `L${index + 1}` : null,
             imageId: line.imageUrl ? `I${index + 1}` : null,
           })),
-          charges: order.charges ?? [],
-          payments: [
-            {
-              tender: "card",
-              label: "Card ending 0000",
-              amount: total,
-              cardLastFour: "0000",
-            },
-          ],
-          refunds: [],
-          tenderNotes: [],
-          tender: "single_payment",
-          confidence: "high",
-          warnings: [],
-        },
+        }),
       );
     };
     const purchasesOf = (orderId: string) =>
@@ -793,41 +827,14 @@ describe("Sibling retailer captures and observed Products", () => {
   });
 
   /** What a page prints of one order, with its number or without. */
-  const produceOrder = (orderId: string | null): BrowserExtractedOrder => ({
-    orderId,
-    orderedAt: "2026-03-01",
-    merchantName: null,
-    currency: "USD",
-    subtotal: null,
-    total: 10,
-    lines: [
-      {
-        title: "Synthetic produce",
-        quantity: 1,
-        unit: null,
-        unitPrice: null,
-        amount: 10,
-        sku: null,
-        sourceBlockIds: [],
-        productLinkId: null,
-        imageId: null,
-      },
-    ],
-    charges: [],
-    payments: [
-      {
-        tender: "card",
-        label: "Card ending 0000",
-        amount: 10,
-        cardLastFour: "0000",
-      },
-    ],
-    refunds: [],
-    tenderNotes: [],
-    tender: "single_payment",
-    confidence: "high",
-    warnings: [],
-  });
+  const produceOrder = (orderId: string | null): BrowserExtractedOrder =>
+    syntheticOrderReading({
+      orderId,
+      orderedAt: "2026-03-01",
+      merchantName: null,
+      total: 10,
+      lines: [{ title: "Synthetic produce", amount: 10 }],
+    });
 
   it("finds a numberless hold from its sibling store's numbered page at the same URL", async () => {
     const s = await setup();
@@ -945,39 +952,8 @@ describe("Sibling retailer captures and observed Products", () => {
       amount: number;
       sourceBlockIds: string[];
     }[];
-  }): BrowserExtractedOrder => ({
-    orderId: input.orderId,
-    orderedAt: input.orderedAt,
-    merchantName: input.merchantName,
-    currency: "USD",
-    subtotal: input.total,
-    total: input.total,
-    lines: input.lines.map((line) => ({
-      title: line.title,
-      quantity: 1,
-      unit: null,
-      unitPrice: null,
-      amount: line.amount,
-      sku: null,
-      sourceBlockIds: line.sourceBlockIds,
-      productLinkId: null,
-      imageId: null,
-    })),
-    charges: [],
-    payments: [
-      {
-        tender: "card",
-        label: "Card ending 0000",
-        amount: input.total,
-        cardLastFour: "0000",
-      },
-    ],
-    refunds: [],
-    tenderNotes: [],
-    tender: "single_payment",
-    confidence: "high",
-    warnings: [],
-  });
+  }): BrowserExtractedOrder =>
+    syntheticOrderReading({ ...input, subtotal: input.total });
 
   it("promotes an Amazon Purchase to Whole Foods Market on a WFM delivery page and restores it cleanly on undo", async () => {
     const s = await setup();

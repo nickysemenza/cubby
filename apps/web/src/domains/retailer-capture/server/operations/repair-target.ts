@@ -59,8 +59,6 @@ import {
 } from "./browser-command-lifecycle";
 import { tellQuestions } from "./tell-member";
 
-/** What every direct write of a private repair Run checks before it writes. */
-
 export const repairUnauthorized = (message: string) =>
   createAppError("RUN_CONTROL_REFUSED", message);
 

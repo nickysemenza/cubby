@@ -262,13 +262,26 @@ function receiptsToReadSql(member: CaptureMember, scope?: ReceiptScope): SQL {
     sql`${run.input}->>'mode' = ${"repair"}`,
     eq(run.status, runStatus.enum.completed),
   );
-  const scopeFilter = !scope
-    ? undefined
-    : "purchaseIds" in scope
-      ? scope.purchaseIds.length > 0
-        ? inArray(purchase.id, [...scope.purchaseIds])
-        : sql`false`
-      : eq(purchase.id, scope.purchaseId);
+  const scopeWhere = (match: {
+    one: (id: PurchaseId) => SQL;
+    many: (ids: readonly PurchaseId[]) => SQL;
+  }): SQL | undefined =>
+    !scope
+      ? undefined
+      : "purchaseIds" in scope
+        ? scope.purchaseIds.length > 0
+          ? match.many(scope.purchaseIds)
+          : sql`false`
+        : match.one(scope.purchaseId);
+  const scopeFilter = scopeWhere({
+    one: (id) => eq(purchase.id, id),
+    many: (ids) => inArray(purchase.id, [...ids]),
+  });
+  const runScopeFilter = scopeWhere({
+    one: (id) => sql`${run.input}->>'purchaseId' = ${id}::text`,
+    many: (ids) =>
+      sql`${run.input}->>'purchaseId' = ANY(${textArrayParam([...ids])})`,
+  });
   const lackingWhere = and(
     scopeFilter,
     purchaseMissesItems(
@@ -345,15 +358,7 @@ function receiptsToReadSql(member: CaptureMember, scope?: ReceiptScope): SQL {
         AND ${eq(run.purpose, runPurpose.enum.purchase_repair)}
         AND ${run.input}->>'purchaseId' IS NOT NULL
         AND EXISTS (SELECT 1 FROM lacking)
-        ${
-          scope
-            ? "purchaseIds" in scope
-              ? scope.purchaseIds.length
-                ? sql`AND ${run.input}->>'purchaseId' = ANY(${textArrayParam([...scope.purchaseIds])})`
-                : sql`AND false`
-              : sql`AND ${run.input}->>'purchaseId' = ${scope.purchaseId}::text`
-            : sql``
-        }
+        ${runScopeFilter ? sql`AND ${runScopeFilter}` : sql``}
       GROUP BY 1
     )
     SELECT

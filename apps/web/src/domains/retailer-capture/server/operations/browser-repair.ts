@@ -2059,7 +2059,7 @@ async function loadAccountRepairContextBranch(
     const locatorUrl =
       pages.find((page) => page.purchaseId === row.id)?.url ?? null;
     const statedTotal =
-      row.statedTotal !== null ? Number(row.statedTotal) / 100 : null;
+      row.statedTotal !== null ? minorToMoney(row.statedTotal) : null;
     return {
       id: row.id,
       shortcode: row.shortcode,
@@ -2564,7 +2564,7 @@ async function loadOrderContext(
   const orderUrl = locatorDetailUrl ?? verifiedInitialUrl;
   const statedTotal =
     purchaseRow.statedTotal !== null
-      ? Number(purchaseRow.statedTotal) / 100
+      ? minorToMoney(purchaseRow.statedTotal)
       : null;
   return {
     targetKind: "purchase",
@@ -4633,7 +4633,7 @@ export async function respondBrowserInterventionForGrant(
   input: BrowserRunInterventionInput,
 ): Promise<BrowserRunInterventionOut> {
   const party = await resolveGrantParty(db, grant);
-  const res = await respondBrowserIntervention(
+  await respondBrowserIntervention(
     db,
     { userId: grant.member.userId },
     party,
@@ -4652,7 +4652,7 @@ export async function respondBrowserInterventionForGrant(
     },
   );
   return {
-    accepted: Boolean(res),
+    accepted: true,
     action: input.action,
   };
 }

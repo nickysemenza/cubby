@@ -238,9 +238,6 @@ function tipAndRest({ charges, total }: ItemizePurchaseRequest["order"]) {
 }
 
 type CitedMail = Awaited<ReturnType<typeof citedOrderMail>>;
-/** A mail's own key. A page needs none here, as it always prints a number. */
-const externalKeyOf = (mail: CitedMail["mail"] | null) =>
-  mail?.externalKey ?? "";
 /** A store, with the member's account there when a page shows whose it is. */
 type StoreBinding = Pick<
   CaptureBinding,
@@ -1825,7 +1822,7 @@ async function writeItemization(
   ]);
 
   const { orderId } = order;
-  const sourceExternalKey = citedSourceExternalKey ?? externalKeyOf(mail);
+  const sourceExternalKey = citedSourceExternalKey ?? "";
   const orderLocator = sourceExternalKey.slice(-128);
   const orderSubjects = [
     ...new Set([...vendor.vendorIds, target.vendorId]),

@@ -405,50 +405,40 @@ export async function extractProductWithClairic(
         operation: "browser_clip.extract_product_clairic",
       },
     });
+    const textAnswer = (
+      field: keyof typeof result.answers,
+      normalize: (value: string) => string = (value) => value.trim(),
+    ): string | null => {
+      const value = result.answers[field]?.value;
+      return typeof value === "string" ? normalize(value) || null : null;
+    };
     const titleAnswer = result.answers.title;
-    const titleVal =
-      typeof titleAnswer?.value === "string" ? titleAnswer.value.trim() : null;
+    const titleVal = textAnswer("title");
     if (!titleVal) return null;
 
-    const brand =
-      typeof result.answers.brand?.value === "string"
-        ? result.answers.brand.value.trim() || null
-        : null;
-    const variant =
-      typeof result.answers.variant?.value === "string"
-        ? result.answers.variant.value.trim() || null
-        : null;
+    const brand = textAnswer("brand");
+    const variant = textAnswer("variant");
     const priceVal = result.answers.price?.value;
     const price =
       typeof priceVal === "number" && Number.isFinite(priceVal) && priceVal >= 0
         ? priceVal
         : null;
-    const currencyRaw =
-      typeof result.answers.currency?.value === "string"
-        ? result.answers.currency.value.trim().toUpperCase()
-        : null;
+    const currencyRaw = textAnswer("currency", (value) =>
+      value.trim().toUpperCase(),
+    );
     const currency =
       currencyRaw && /^[A-Z]{3}$/u.test(currencyRaw) ? currencyRaw : null;
 
     const identifiers: BrowserExtractedProduct["identifiers"] = [];
-    const asinRaw =
-      typeof result.answers.asin?.value === "string"
-        ? result.answers.asin.value.trim().toUpperCase()
-        : null;
+    const asinRaw = textAnswer("asin", (value) => value.trim().toUpperCase());
     if (asinRaw && /^[A-Z0-9]{10}$/u.test(asinRaw)) {
       identifiers.push({ kind: "asin", value: asinRaw });
     }
-    const gtinRaw =
-      typeof result.answers.gtin?.value === "string"
-        ? result.answers.gtin.value.replace(/[\s-]/gu, "")
-        : null;
+    const gtinRaw = textAnswer("gtin", (value) => value.replace(/[\s-]/gu, ""));
     if (gtinRaw && /^\d{8,14}$/u.test(gtinRaw)) {
       identifiers.push({ kind: "gtin", value: gtinRaw });
     }
-    const skuRaw =
-      typeof result.answers.sku?.value === "string"
-        ? result.answers.sku.value.trim()
-        : null;
+    const skuRaw = textAnswer("sku");
     if (skuRaw && skuRaw.length <= 64) {
       identifiers.push({ kind: "sku", value: skuRaw });
     }

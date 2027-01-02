@@ -1421,30 +1421,8 @@ async function maybeSetProductBrand(
   }
 }
 
-async function maybeRecordProductEvidence(
-  ports: ClipPorts,
-  storeVendor: ClipStoreVendor | null,
-  productShortcode: string,
-  url: string,
-  sku: string | null,
-): Promise<void> {
-  if (!storeVendor || !ports.recordProductEvidence) return;
-  await ports.recordProductEvidence({
-    vendorId: storeVendor.vendorId,
-    productShortcode,
-    url,
-    sku,
-  });
-}
-
 const validProductAsin = (asin: string | null): string | null =>
   asin && /^[A-Z0-9]{10}$/u.test(asin) ? asin : null;
-
-const storeAddedNote = (
-  storeVendor: ClipStoreVendor | null,
-  created: boolean,
-): string | null =>
-  created && storeVendor ? `Added ${storeVendor.vendorName} as a store` : null;
 
 const clipStoreNote = (input: {
   storeVendor: ClipStoreVendor | null;
@@ -1455,7 +1433,9 @@ const clipStoreNote = (input: {
   wishlistNote: string | null;
   review: boolean | undefined;
 }): string | null =>
-  storeAddedNote(input.storeVendor, input.storeCreated) ??
+  (input.storeCreated && input.storeVendor
+    ? `Added ${input.storeVendor.vendorName} as a store`
+    : null) ??
   (input.isChosen &&
   !input.storeVendor &&
   !input.attachedMedia.length &&
@@ -1581,13 +1561,13 @@ async function clipProduct(
     },
   );
   await maybeSetProductBrand(ports, isChosen, productRef.shortcode, brandId);
-  await maybeRecordProductEvidence(
-    ports,
-    storeVendor,
-    productRef.shortcode,
-    storeListingUrl,
-    sku,
-  );
+  if (storeVendor && ports.recordProductEvidence)
+    await ports.recordProductEvidence({
+      vendorId: storeVendor.vendorId,
+      productShortcode: productRef.shortcode,
+      url: storeListingUrl,
+      sku,
+    });
   const review = await reviewClipLabel(ports, input, existing?.shortcode);
   const wishlistNote = await maybeSaveClipToWishlist(
     ports,

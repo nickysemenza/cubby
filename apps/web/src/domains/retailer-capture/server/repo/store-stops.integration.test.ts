@@ -21,7 +21,7 @@ import { run, vendor, vendorAccount } from "~/server/db/schema";
 
 import { explainSharedBuffers } from "./explain-buffers.fixtures";
 import { mayOpen } from "./repair-admission";
-import { memberStartedSince, stoppedAccounts } from "./store-stops";
+import { atStore, memberStartedSince, stoppedAccounts } from "./store-stops";
 
 const ctx = withTestDb();
 
@@ -31,12 +31,6 @@ const asksMember = sql.join(
   challenge.shape.reason.unwrap().options.map((reason) => sql`${reason}`),
   sql`, `,
 );
-
-const legacyAtStore = (host: SQL) => sql`EXISTS (
-  SELECT 1 FROM unnest(store."browserDomains" ||
-    substring(store.website from '^(?:https?://)?(?:www[.])?([^/:?#]+)')) domain
-  WHERE lower(${host}) = lower(domain)
-    OR right(lower(${host}), length(domain) + 1) = '.' || lower(domain))`;
 
 /** Exact pre-change household-wide `stoppedAccounts` subquery for parity & buffer checks. */
 const legacyStoppedAccounts = (forListings = false) => sql`(
@@ -63,9 +57,9 @@ const legacyStoppedAccounts = (forListings = false) => sql`(
     AND (account.id = asked."vendorAccountId" OR account.shortcode IN (
         asked.input->'admission'->>'vendorAccount',
         asked.input->'approval'->>'vendorAccount')
-      OR ${legacyAtStore(sql`refused."expectedHost"`)} AND (store.id = asked."vendorId"
+      OR ${atStore(sql`refused."expectedHost"`, "store")} AND (store.id = asked."vendorId"
         OR NOT EXISTS (SELECT 1 FROM ${vendor} store WHERE ${notDeleted("store")}
-          AND store.id = asked."vendorId" AND ${legacyAtStore(sql`refused."expectedHost"`)})))
+          AND store.id = asked."vendorId" AND ${atStore(sql`refused."expectedHost"`, "store")})))
     AND (refused.id IS NOT NULL OR asked.input->>'challengedAt' IS NOT NULL
       OR stop.other_login
       OR asked.input->'result'->>'reason' = ${browserEvidenceRefusal.enum.challenge})
@@ -83,7 +77,7 @@ const legacyStoppedAccounts = (forListings = false) => sql`(
         AND page."ledgerPartyId" = account."ledgerPartyId"
         AND page."targetGrantId"::text = stop.browser
         AND page.status = ${browserCommandStatus.enum.completed} AND page."completedAt" > stop.at
-        AND ${legacyAtStore(sql`substring(page.observation->>'finalUrl' from '^https://([^/:?#]+)')`)}
+        AND ${atStore(sql`substring(page.observation->>'finalUrl' from '^https://([^/:?#]+)')`, "store")}
         AND page.observation->>'kind' IN (${kind.enum.order}, ${kind.enum.order_list})
         AND page.observation->'challenge'->>'detected' = 'false')
     AND NOT (${memberStartedSince(sql`stop.at`, sql`account."ledgerPartyId"`, sql`account."vendorId"`)}

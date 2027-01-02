@@ -196,7 +196,6 @@ async function nextResearch(
   }: { only?: Candidate["productId"]; boostedOnly: boolean },
 ): Promise<Candidate | null> {
   if (
-    nearQuietHours(now) ||
     !(await unattendedEnabled(db, grant.member.ledgerPartyId)) ||
     !(await findActivePurchaseAgentGrant(db, grant.member.userId))
   )

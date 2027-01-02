@@ -1517,11 +1517,6 @@ export function captureDepsForDatabase(
   };
 }
 
-export function captureForDatabase(
-  db: Database,
-  options?: { authenticateSession?: CaptureDeps["authenticateSession"] },
-) {
-  return createCaptureHandlers(captureDepsForDatabase(db, {}, options));
-}
-
-export const captureHandlers = captureForDatabase(productionDb);
+export const captureHandlers = createCaptureHandlers(
+  captureDepsForDatabase(productionDb),
+);

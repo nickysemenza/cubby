@@ -8,6 +8,7 @@ import {
   type ReceiptAnswers,
 } from "@cubby/schemas/purchase-itemization";
 import { readOrderMarkup } from "@cubby/schemas/values/browser-order";
+import { cents as toCents } from "@cubby/schemas/values/money";
 import { escapeRegExp, groupBy, uniqBy } from "es-toolkit";
 
 import { isMeasureUnit } from "~/domains/product/server/repo/product-identity-variant-guards";
@@ -60,7 +61,6 @@ export function refuse(
 const missing = (field: ItemizationField, what: string) =>
   refuse("claim_mismatch", `The stored page does not print ${what}.`, field);
 
-const toCents = (value: number) => Math.round(value * 100);
 const plain = (value: string) =>
   value
     .normalize("NFKC")

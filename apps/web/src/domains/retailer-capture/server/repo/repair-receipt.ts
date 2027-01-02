@@ -568,7 +568,6 @@ async function orderPageSources(
 
 type PageSources = Awaited<ReturnType<typeof orderPageSources>>;
 function pageProof(rows: PageSources, url: string) {
-  // Keep the existing single-receipt proof valid across deployment.
   return sha256Hex(
     JSON.stringify([
       url,

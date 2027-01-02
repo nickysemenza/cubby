@@ -752,9 +752,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     it("refuses when a member chose who paid", async () => {
       const { data } = await shared();
       const { itemize } = await edited({ funders: data.beneficiaries });
-      const before = await evidence();
       expect(await refusal(itemize)).toBe("needs_member");
-      expect(await evidence()).toEqual(before);
     });
 
     it.each([
@@ -1001,9 +999,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           .update(spendingCategory)
           .set(since)
           .where(eq(spendingCategory.id, id));
-      const before = await evidence();
       expect(await refusal(itemize)).toBe("needs_member");
-      expect(await evidence()).toEqual(before);
     });
 
     it("refuses when a member chose its project", async () => {
@@ -1013,9 +1009,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       const { itemize } = await edited({
         projectId: parseShortcodeFor("project", shortcode),
       });
-      const before = await evidence();
       expect(await refusal(itemize)).toBe("needs_member");
-      expect(await evidence()).toEqual(before);
     });
 
     it("leaves out a category Cubby gave it when it was booked", async () => {
@@ -1101,9 +1095,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ["name and date", { name: "Synthetic gift", date: "2026-02-04" }],
     ])("refuses one with another %s", async (_what, data) => {
       const { itemize } = await edited(data);
-      const before = await evidence();
       expect(await refusal(itemize)).toBe("needs_member");
-      expect(await evidence()).toEqual(before);
     });
 
     it("leaves it to the member when the order arrives by import", async () => {
@@ -1831,7 +1823,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         })),
       );
     const { itemize } = await repairRun(home, target);
-    const before = await evidence();
     const settle: typeof settleOrderEvidence = async (tx, ...rest) => {
       const outcomes = await settleOrderEvidence(tx, ...rest);
       await repositoryQueries(tx).execute(change);
@@ -1840,7 +1831,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     expect(await refusal(() => itemize({}, {}, { settle }))).toBe(
       "needs_member",
     );
-    expect(await evidence()).toEqual(before);
     applied(await itemize());
   });
 

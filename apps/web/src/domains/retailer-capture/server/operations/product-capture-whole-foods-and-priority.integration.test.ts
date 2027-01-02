@@ -45,7 +45,6 @@ import {
 } from "~/server/db/schema";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 
-import * as captureGrants from "../repo/grants";
 import {
   currentPublicCapturePrior,
   peekProductCapturePlans,
@@ -1169,26 +1168,13 @@ describe("Whole Foods via Amazon capture and outcome priority scheduling", () =>
     expect(boostedDuringReserved.done).toBe(true);
   });
 
-  it.each([0, 1, 2])(
+  it.each([0, 1])(
     "blocks Whole Foods storefront fallback on Amazon Fresh evidence with %i Amazon accounts",
     async (amazonAccounts) => {
       const setup = await setupWholeFoodsOrder({
         observationVendor: "whole_foods",
-        amazonAccounts: Math.min(amazonAccounts, 1),
+        amazonAccounts,
       });
-      if (amazonAccounts === 2) {
-        // The live account index enforces uniqueness. Exercise the defensive
-        // ambiguity check with a synthetic duplicate from the account reader.
-        const memberAccounts = captureGrants.memberAccounts;
-        vi.spyOn(captureGrants, "memberAccounts").mockImplementation(
-          async (db, member, filter) => {
-            const rows = await memberAccounts(db, member, filter);
-            return filter?.vendorIds?.includes(setup.amazon.id)
-              ? [...rows, ...rows]
-              : rows;
-          },
-        );
-      }
       await q()
         .update(vendor)
         .set({

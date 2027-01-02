@@ -214,7 +214,6 @@ export const findRepairWrites = (
 const repairHistoryRow = z.object({
   kind: z.string(),
   value: z.unknown(),
-  at: z.coerce.date(),
   writtenAt: z.coerce.date(),
   writtenBy: z.string().nullable(),
   undoneAt: z.coerce.date().nullable(),
@@ -245,7 +244,7 @@ export async function readRepairWriteHistory(
       FROM "DecisionCurrentState"
       WHERE ${repairWriteScope(purchaseMatch)}
     )
-    SELECT c.kind, c.value, ${isoTimestampSql(sql`c.at`)} AS at,
+    SELECT c.kind, c.value,
       ${isoTimestampSql(sql`coalesce(written.at, c.at)`)} AS "writtenAt",
       coalesce(written."actorId", c."actorId") AS "writtenBy",
       ${isoTimestampSql(sql`CASE WHEN c.kind = ${decisionKind.enum.none} THEN c.at END`)} AS "undoneAt",
@@ -264,7 +263,11 @@ export async function readRepairWriteHistory(
     .array()
     .parse(rows)
     .map((entry) => {
-      const state = parseRepairWriteState(entry);
+      const state = parseRepairWriteState({
+        kind: entry.kind,
+        value: entry.value,
+        at: entry.writtenAt,
+      });
       return {
         receipt: state.receipt,
         at: entry.writtenAt,

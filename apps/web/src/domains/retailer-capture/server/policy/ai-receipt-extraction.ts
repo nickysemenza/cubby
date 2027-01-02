@@ -14,7 +14,7 @@ import {
   type IngestRetailerCaptureInput,
 } from "@cubby/schemas/retailer-capture";
 import { browserOrderKey } from "@cubby/schemas/values/browser-order";
-import { round2, wholeCentToMinor } from "@cubby/schemas/values/money";
+import { cents, round2, wholeCentToMinor } from "@cubby/schemas/values/money";
 
 import { normalizeExtractedDate } from "~/lib/printed-date";
 import type {
@@ -259,8 +259,7 @@ export function orderFromJsonLd(
         return {
           title: text(offered?.name) ?? text(item.name) ?? "Item",
           quantity,
-          amount:
-            price === null ? null : Math.round(price * quantity * 100) / 100,
+          amount: price === null ? null : round2(price * quantity),
         };
       }),
   };
@@ -590,7 +589,6 @@ export function outingFromJsonLd(
 // Gates
 // ---------------------------------------------------------------------------
 
-const cents = (value: number) => Math.round(value * 100);
 const wholeCents = (value: number) =>
   Number.isFinite(value) && Math.abs(cents(value) - value * 100) < 1e-6;
 

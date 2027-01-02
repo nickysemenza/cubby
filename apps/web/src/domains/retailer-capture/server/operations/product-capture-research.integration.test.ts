@@ -73,7 +73,10 @@ import {
   BROWSER_INSTANCE_HEADER,
   type ActiveGrant,
 } from "./capture-endpoint";
-import { captureDepsForDatabase, captureForDatabase } from "./capture-routes";
+import {
+  captureDepsForDatabase,
+  createCaptureHandlers,
+} from "./capture-routes";
 import {
   admitProductCaptureResearch,
   readProductCaptureStatus,
@@ -674,9 +677,15 @@ describe("Capture Product research from a member’s accepted order", () => {
     const installationId = device?.id;
     if (!installationId)
       throw new Error("Missing synthetic Chrome installation");
-    const handlers = captureForDatabase(ctx.db, {
-      authenticateSession: async () => ({ userId: grant.member.userId }),
-    });
+    const handlers = createCaptureHandlers(
+      captureDepsForDatabase(
+        ctx.db,
+        {},
+        {
+          authenticateSession: async () => ({ userId: grant.member.userId }),
+        },
+      ),
+    );
     const request = (path: string, body: object) =>
       new Request(`https://cubby.example/api/capture/${path}`, {
         method: "POST",
@@ -2497,7 +2506,7 @@ ${PRODUCT}`,
   });
 
   it("backs off both idle purchase-gap and idle product research after a terminal unattended purchase-gap redirect", async () => {
-    const { grant, home, kettle } = await setup();
+    const { grant, home } = await setup();
     const firstOrder = await home.order("SYN-GAP-A");
     const secondOrder = await home.order("SYN-GAP-B");
     await pay(home, firstOrder);
@@ -2561,6 +2570,5 @@ ${PRODUCT}`,
     expect(
       await admitProductCaptureResearch(ctx.db, grant, expiredAt),
     ).toBeTruthy();
-    expect(kettle.id).toBeTruthy();
   });
 });
