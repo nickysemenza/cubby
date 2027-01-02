@@ -74,6 +74,25 @@ function InspectorChildButton({
   );
 }
 
+function usePreviewDwell(activeKey: string | null, enabled: boolean) {
+  const [dwellKey, setDwellKey] = useState<string | null>(null);
+  const [richResolvedKey, setRichResolvedKey] = useState<string | null>(null);
+  useEffect(() => {
+    setDwellKey(null);
+    setRichResolvedKey(null);
+    if (!enabled || !activeKey) return;
+    const timer = setTimeout(() => setDwellKey(activeKey), PREVIEW_DWELL_MS);
+    return () => clearTimeout(timer);
+  }, [activeKey, enabled]);
+  const onRichResolved = useCallback(
+    (record: EntityActionRow | undefined) => {
+      if (record && activeKey) setRichResolvedKey(activeKey);
+    },
+    [activeKey],
+  );
+  return { dwellKey, richResolvedKey, onRichResolved };
+}
+
 /**
  * Shared live inspector pane for search results across both Cmd+K and /search.
  * Renders synchronously from the SearchDocument payload and lazy-loads full
@@ -100,21 +119,9 @@ export function SearchInspectorPane({
 
   // Dwell before fetching full detail & placements so arrowing through results
   // fires no speculative database queries.
-  const [dwellKey, setDwellKey] = useState<string | null>(null);
-  const [richResolvedKey, setRichResolvedKey] = useState<string | null>(null);
-  useEffect(() => {
-    setDwellKey(null);
-    setRichResolvedKey(null);
-    if (!activeKey) return;
-    const timer = setTimeout(() => setDwellKey(activeKey), PREVIEW_DWELL_MS);
-    return () => clearTimeout(timer);
-  }, [activeKey]);
-
-  const onRichResolved = useCallback(
-    (record: EntityActionRow | undefined) => {
-      if (record && activeKey) setRichResolvedKey(activeKey);
-    },
-    [activeKey],
+  const { dwellKey, richResolvedKey, onRichResolved } = usePreviewDwell(
+    activeKey,
+    livePreview,
   );
 
   const family = useProductFamilyDetails(
@@ -289,9 +296,7 @@ export function SearchInspectorPane({
           <SearchPreviewFacts item={primary} />
         ) : null}
 
-        {livePreview &&
-        dwellKey === activeKey &&
-        isBrowserRoutedEntity(primary.entityKind) ? (
+        {dwellKey === activeKey && isBrowserRoutedEntity(primary.entityKind) ? (
           <EntityPreviewContent
             key={`${primary.entityKind}:${primary.id}`}
             entity={primary.entityKind}
