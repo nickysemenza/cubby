@@ -1942,6 +1942,27 @@ export async function runDerivedCatchUpPostWork(db: Database): Promise<void> {
   }
 }
 
+async function runPushDeliverJob(db: Database): Promise<void> {
+  const alertWakeAt = await dispatchBackgroundAlerts(db);
+  const liveActivity = await syncDeliveryLiveActivities(db);
+  const nextWakeAt = [alertWakeAt, liveActivity.nextWakeAt]
+    .filter((at): at is Date => at instanceof Date)
+    .reduce<Date | null>(
+      (earliest, at) =>
+        earliest === null || at.getTime() < earliest.getTime() ? at : earliest,
+      null,
+    );
+  if (!nextWakeAt) return;
+  const delaySeconds = Math.min(
+    43_200,
+    Math.max(5, Math.ceil((nextWakeAt.getTime() - Date.now()) / 1000)),
+  );
+  await enqueueBackgroundJob(
+    { version: 4, kind: "push_deliver" },
+    { delaySeconds },
+  );
+}
+
 async function runBackgroundJobV4(
   db: Database,
   message: Exclude<BackgroundJobMessage, { kind: "scheduled_job" }>,
@@ -2132,30 +2153,9 @@ async function runBackgroundJobV4(
     case "device_ring":
       await ringDueDeviceWork(db);
       return;
-    case "push_deliver": {
-      const alertWakeAt = await dispatchBackgroundAlerts(db);
-      const liveActivity = await syncDeliveryLiveActivities(db);
-      const nextWakeAt = [alertWakeAt, liveActivity.nextWakeAt]
-        .filter((at): at is Date => at instanceof Date)
-        .reduce<Date | null>(
-          (earliest, at) =>
-            earliest === null || at.getTime() < earliest.getTime()
-              ? at
-              : earliest,
-          null,
-        );
-      if (nextWakeAt) {
-        const delaySeconds = Math.min(
-          43_200,
-          Math.max(5, Math.ceil((nextWakeAt.getTime() - Date.now()) / 1000)),
-        );
-        await enqueueBackgroundJob(
-          { version: 4, kind: "push_deliver" },
-          { delaySeconds },
-        );
-      }
+    case "push_deliver":
+      await runPushDeliverJob(db);
       return;
-    }
     case "drain_statement_history":
       await executeDrainStatementHistoryPage(db, message);
       return;

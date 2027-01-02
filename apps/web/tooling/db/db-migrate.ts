@@ -1,4 +1,4 @@
-import { Pool } from "pg";
+import type { PoolClient } from "pg";
 import { createPostgresPool } from "./postgres-pool";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -826,6 +826,54 @@ export interface ActivePostTxIndex {
   tableKey?: string;
 }
 
+function registerPostTxIndex(
+  active: Map<string, ActivePostTxIndex>,
+  source: string,
+): void {
+  const match = source.match(POST_TX_INDEX_PATTERN);
+  const indexIdent = match?.[1] ? parseQualifiedPgIdent(match[1]) : null;
+  if (!indexIdent) {
+    throw new Error(
+      "Could not parse index name from -- cubby:post-tx-index statement.",
+    );
+  }
+  const tableIdent = match?.[2] ? parseQualifiedPgIdent(match[2]) : null;
+  active.delete(indexIdent.key);
+  active.set(indexIdent.key, {
+    source,
+    quotedTarget: indexIdent.quoted,
+    tableKey: tableIdent?.key,
+  });
+}
+
+function pruneDroppedPostTxIndexes(
+  active: Map<string, ActivePostTxIndex>,
+  source: string,
+): void {
+  const stripped = source.replace(/--[^\n]*/g, "");
+  for (const list of matches(
+    stripped,
+    String.raw`\bDROP\s+INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+EXISTS\s+)?(${NAMES})`,
+  )) {
+    for (const raw of names(list)) {
+      const dropped = parseQualifiedPgIdent(raw);
+      if (dropped) active.delete(dropped.key);
+    }
+  }
+  for (const list of matches(
+    stripped,
+    String.raw`\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(${NAMES})`,
+  )) {
+    for (const raw of names(list)) {
+      const droppedTable = parseQualifiedPgIdent(raw);
+      if (!droppedTable) continue;
+      for (const [key, entry] of active) {
+        if (entry.tableKey === droppedTable.key) active.delete(key);
+      }
+    }
+  }
+}
+
 /**
  * Walk migrations in order and return post-tx concurrent index statements that
  * remain active at the boundary, removing any index later dropped by
@@ -837,48 +885,30 @@ export function resolveActivePostTxIndexes(
   const active = new Map<string, ActivePostTxIndex>();
   for (const migration of migrations) {
     for (const source of migration.sql) {
-      if (source.trimStart().startsWith("-- cubby:post-tx-index\n")) {
-        const match = source.match(POST_TX_INDEX_PATTERN);
-        const indexIdent = match?.[1] ? parseQualifiedPgIdent(match[1]) : null;
-        if (!indexIdent) {
-          throw new Error(
-            "Could not parse index name from -- cubby:post-tx-index statement.",
-          );
-        }
-        const tableIdent = match?.[2] ? parseQualifiedPgIdent(match[2]) : null;
-        active.delete(indexIdent.key);
-        active.set(indexIdent.key, {
-          source,
-          quotedTarget: indexIdent.quoted,
-          tableKey: tableIdent?.key,
-        });
-        continue;
-      }
-      const stripped = source.replace(/--[^\n]*/g, "");
-      for (const list of matches(
-        stripped,
-        String.raw`\bDROP\s+INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+EXISTS\s+)?(${NAMES})`,
-      )) {
-        for (const raw of names(list)) {
-          const dropped = parseQualifiedPgIdent(raw);
-          if (dropped) active.delete(dropped.key);
-        }
-      }
-      for (const list of matches(
-        stripped,
-        String.raw`\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(${NAMES})`,
-      )) {
-        for (const raw of names(list)) {
-          const droppedTable = parseQualifiedPgIdent(raw);
-          if (!droppedTable) continue;
-          for (const [key, entry] of active) {
-            if (entry.tableKey === droppedTable.key) active.delete(key);
-          }
-        }
-      }
+      if (source.trimStart().startsWith("-- cubby:post-tx-index\n"))
+        registerPostTxIndex(active, source);
+      else pruneDroppedPostTxIndexes(active, source);
     }
   }
   return [...active.values()];
+}
+
+type ConnectablePool = {
+  totalCount: number;
+  connect(): Promise<PoolClient>;
+};
+
+function asConnectablePool(client: unknown): ConnectablePool | undefined {
+  if (
+    typeof client === "object" &&
+    client !== null &&
+    "totalCount" in client &&
+    "connect" in client &&
+    typeof client.connect === "function"
+  ) {
+    return client as ConnectablePool;
+  }
+  return undefined;
 }
 
 async function withPostTxSession<T>(
@@ -886,8 +916,7 @@ async function withPostTxSession<T>(
   remainingBudgetMs: () => number,
   run: (sessionDb: Pick<NodePgDatabase, "execute">) => Promise<T>,
 ): Promise<T> {
-  const pool =
-    "$client" in db && db.$client instanceof Pool ? db.$client : undefined;
+  const pool = "$client" in db ? asConnectablePool(db.$client) : undefined;
   const checkedOut = pool ? await pool.connect() : undefined;
   const sessionDb = checkedOut
     ? drizzle({ client: checkedOut, paramsInErrors: true })

@@ -1739,8 +1739,7 @@ export async function claimImageProcessingJob(
         })
         .where(eq(imageProcessingJob.id, candidate.id))
         .returning({ leaseUntil: imageProcessingJob.leaseUntil });
-      const leaseExpiresAt =
-        claimedJob?.leaseUntil ?? new Date(now.getTime() + input.leaseMs);
+      const leaseExpiresAt = claimedJob!.leaseUntil!;
       // A device lease can lapse while every device idles; the ring covers it.
       if (candidate.lane === "device" && !input.deviceBatch)
         await ringDeviceWorkAt(tx, leaseExpiresAt);

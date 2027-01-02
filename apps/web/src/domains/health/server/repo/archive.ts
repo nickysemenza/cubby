@@ -2684,6 +2684,20 @@ export function browseHealth(
   );
 }
 
+function buildHealthPageResult(
+  rows: Iterable<BrowseSampleMergeRow>,
+  limit: number,
+) {
+  const merged = [...rows].sort(compareBrowseRowsDesc);
+  const page = merged.slice(0, limit);
+  const last = page[limit - 1];
+  return {
+    nextCursor:
+      merged.length > limit && last ? `${last.sortStart}/${last.uuid}` : null,
+    samples: page.map(({ sortStart: _sortStart, ...row }) => row),
+  };
+}
+
 async function readHealthPage(
   db: Database,
   id: LedgerPartyId,
@@ -2898,16 +2912,7 @@ async function readHealthPage(
     if (countAtOrAfterMonth >= input.limit + 1) break;
   }
 
-  const merged = [...byUuid.values()].sort(compareBrowseRowsDesc);
-  const page = merged.slice(0, input.limit);
-  const last = page[input.limit - 1];
-  return {
-    nextCursor:
-      merged.length > input.limit && last
-        ? `${last.sortStart}/${last.uuid}`
-        : null,
-    samples: page.map(({ sortStart: _sortStart, ...row }) => row),
-  };
+  return buildHealthPageResult(byUuid.values(), input.limit);
 }
 
 /**

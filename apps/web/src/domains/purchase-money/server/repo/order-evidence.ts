@@ -319,6 +319,27 @@ async function appendOrderEvidenceInTransaction(
       .onConflictDoNothing();
   }
   const candidates = await readCandidates();
+  const observations = await reconcileBrowserReviewHolds(
+    db,
+    rows,
+    candidates,
+    matches,
+  );
+  await appendOrderPayments(db, observations);
+  return observations;
+}
+
+async function reconcileBrowserReviewHolds<
+  T extends { extraction: ImportExtractionOutcome },
+>(
+  db: Database,
+  rows: readonly T[],
+  candidates: readonly (typeof sourceOrderObservation.$inferSelect)[],
+  matches: (
+    candidate: typeof sourceOrderObservation.$inferSelect,
+    values: T,
+  ) => boolean,
+): Promise<(typeof sourceOrderObservation.$inferSelect)[]> {
   const observations: (typeof sourceOrderObservation.$inferSelect)[] = [];
   for (const values of rows) {
     const observation = candidates.find((row) => matches(row, values));
@@ -346,7 +367,6 @@ async function appendOrderEvidenceInTransaction(
       .where(eq(sourceOrderObservation.id, observation.id));
     observations.push({ ...observation, extraction });
   }
-  await appendOrderPayments(db, observations);
   return observations;
 }
 
