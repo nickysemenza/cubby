@@ -1878,11 +1878,12 @@ describe("one Pi receipt investigation", () => {
       );
       expect(prepared.runId).toBe(child!.shortcode);
 
+      const firstLineId = prepared.orders[0]!.lines[0]!.stableLineId;
       const commit = receiptCommit(
         prepared,
         "Synthetic receipt identifies no Product variant",
         (lineId) =>
-          productCase && lineId === "mug" ? { kind: "new" } : undefined,
+          productCase && lineId === firstLineId ? { kind: "new" } : undefined,
       );
       const introduceRival = () =>
         insertWithShortcode(ctx.db, "product", { name: WRAPPED_RECEIPT_TITLE });

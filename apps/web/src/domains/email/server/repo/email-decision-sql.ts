@@ -103,7 +103,7 @@ const emailLinkDecisionColumnsSql = ({
       THEN ${sqlEnumConstant(feedbackAuthority, feedbackAuthority.enum.member)}
       ELSE ${sqlEnumConstant(feedbackAuthority, feedbackAuthority.enum.automatic)} END) AS authority,
     coalesce((SELECT status.value#>>'{}' FROM "DecisionCurrentState" status WHERE status.subject=d.subject
-      AND status.channel=${"assignment"} AND status.slot='review-status:'||d.id), d.value->>${"status"}, ${"resolved"}) AS status,
+      AND status.channel=d.channel AND status.slot='review-status:'||d.id), d.value->>'status', ${"resolved"}) AS status,
     (${activeExpr}) AS active,
     ${holder}.id AS "emailId", (d.value->>'originalId')::uuid AS "originalId",
     d.value->'producer' AS producer, d.at AS "createdAt", d.at AS "updatedAt"`;
