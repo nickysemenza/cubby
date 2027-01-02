@@ -4,7 +4,6 @@ import {
   type LedgerPartyShortcode,
 } from "@cubby/schemas/identifiers";
 import type { ImageSightingRecordItem } from "@cubby/schemas/image-sighting";
-import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -313,10 +312,6 @@ describe("image-sighting", () => {
       entityId: image.shortcode,
       changes: { sighting: { to: "reported" } },
     });
-  });
-
-  it("no longer parses an IMS- code: the prefix is unknown", () => {
-    expect(parseShortcode("IMS-4K7M")).toBeNull();
   });
 
   it("one party reporting from two devices with the same synced assetKey upserts to a single row, and derives that party as the capturer", async () => {

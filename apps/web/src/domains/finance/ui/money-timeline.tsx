@@ -58,7 +58,7 @@ const tableAmount = (value: number | null) =>
     ? "—"
     : formatCurrency(value, 2, { fixedCents: true }).replace("$", "");
 
-export const MONEY_TIMELINE_BOUNDARY_TOKENS = {
+const MONEY_TIMELINE_BOUNDARY_TOKENS = {
   border: "var(--hairline-strong)",
   label: "var(--muted-foreground)",
   shade: "var(--muted)",

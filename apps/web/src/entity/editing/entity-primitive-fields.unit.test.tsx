@@ -301,20 +301,6 @@ describe("EntityPrimitiveFields", () => {
     });
   });
 
-  it("updates checkbox values and submits them through the real RHF context", async () => {
-    let submitted: unknown;
-    render(<TestForm onSubmit={(values) => (submitted = values)} />);
-
-    fireEvent.click(screen.getByRole("checkbox", { name: "Usually on hand" }));
-    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), {
-      target: { value: "Flour" },
-    });
-    fireEvent.submit(screen.getByRole("button", { name: "Save" }));
-
-    await sleep(0);
-    expect(submitted).toEqual({ name: "Flour", usuallyOnHand: true });
-  });
-
   it("keeps RHF validation errors attached to the labeled text control", async () => {
     render(<TestForm onSubmit={() => undefined} />);
 

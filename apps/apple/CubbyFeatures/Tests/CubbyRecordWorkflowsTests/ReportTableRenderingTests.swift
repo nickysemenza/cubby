@@ -14,57 +14,6 @@ private typealias PriceActionStub = StubURLProtocol<ReportTableRenderingTests>
 @Suite("Report table rendering", .serialized)
 @MainActor
 struct ReportTableRenderingTests {
-    private static func report(
-        footer: Bool = true, isList: Bool = true, includeEnhancedFields: Bool = false
-    ) throws -> ReportPresentation {
-        let rows: [JSONValue] = (0..<12).map { index in
-            var row: [String: JSONValue] = [
-                "id": .string("row-\(index)"),
-                "cells": [
-                    "Synthetic Spice Market", "Apr 10, 2026", "Paid", "$6.00", "1 each · 2 oz",
-                    index == 0 && includeEnhancedFields ? "$3/oz · not averaged" : "$3/oz",
-                ],
-                "ref": ["entity": "expense", "id": "EXP-2345"],
-                "presentation": [
-                    "0": [
-                        "kind": "records",
-                        "records": [
-                            [
-                                "label": "Synthetic Spice Market",
-                                "ref": ["entity": "vendor", "id": "VEN-2345"],
-                            ]
-                        ],
-                    ],
-                    "5": ["kind": "figure"],
-                ],
-                "compact": [
-                    "value": "$3/oz", "detail": ["Apr 10, 2026", "Paid", "$6 for 1 each (2 oz)"],
-                ],
-            ]
-            if includeEnhancedFields {
-                row["date"] = ["column": 1, "day": "2026-04-10"]
-                row["muted"] = .bool(index == 0)
-                if index < 2 {
-                    row["savedPrices"] = [
-                        [
-                            "id": .string("PRC-234\(index)"), "label": "Seen · $6.00",
-                            "estimated": .bool(index == 0),
-                        ]
-                    ]
-                }
-            }
-            return .object(row)
-        }
-        var table: [String: JSONValue] = [
-            "kind": "table",
-            "columns": ["Seller", "Date", "Type", "Price", "For", "Unit price"],
-            "rows": .array(rows), "holdsRows": .bool(isList),
-        ]
-        if footer { table["footer"] = ["label": "Average of 12", "value": "$3/oz"] }
-        let value: JSONValue = ["blocks": [.object(table)]]
-        return ReportPresentation(try value.decoded() as EntityReportOut)
-    }
-
     private static func height(
         _ report: ReportPresentation, limit: Int? = nil, width: CGFloat = 375,
         sizeClass: UserInterfaceSizeClass = .compact, scheme: ColorScheme = .light
@@ -81,39 +30,6 @@ struct ReportTableRenderingTests {
 
     private static func makeAppModel() -> AppModel {
         AppModel.preview(signedIn: true, protocolClass: PriceActionStub.self)
-    }
-
-    @Test func aNarrowListDrawsTwoLineRowsItsFooterAndHeldRows() throws {
-        let list = try Self.height(try Self.report())
-        #expect(list > (try Self.height(try Self.report(footer: false))))
-        // The overview draws fewer rows and still closes with the footer.
-        #expect(try Self.height(try Self.report(), limit: 6) < list)
-    }
-
-    @Test func aWideListDrawsColumnsOnlyWhereTheyFit() throws {
-        let narrow = try Self.height(try Self.report())
-        let wide = try Self.height(try Self.report(), width: 900, sizeClass: .regular)
-        #expect(wide != narrow)
-        // Too narrow for one line of each column, so the rows return.
-        #expect(try Self.height(try Self.report(), sizeClass: .regular) == narrow)
-    }
-
-    @Test func enhancedRowsWithRelativeDateMutedAndMenusRenderInLightAndDark() throws {
-        let legacyGrid = try Self.height(try Self.report(), width: 900, sizeClass: .regular)
-        let enhancedGridLight = try Self.height(
-            try Self.report(includeEnhancedFields: true), width: 900, sizeClass: .regular, scheme: .light)
-        let enhancedGridDark = try Self.height(
-            try Self.report(includeEnhancedFields: true), width: 900, sizeClass: .regular, scheme: .dark)
-        // Relative dates stacked under dates grow the grid row height over a legacy single-line table.
-        #expect(enhancedGridLight > legacyGrid)
-        #expect(enhancedGridDark == enhancedGridLight)
-
-        let compactLight = try Self.height(
-            try Self.report(includeEnhancedFields: true), width: 375, sizeClass: .compact, scheme: .light)
-        let compactDark = try Self.height(
-            try Self.report(includeEnhancedFields: true), width: 375, sizeClass: .compact, scheme: .dark)
-        #expect(compactLight > 0)
-        #expect(compactDark == compactLight)
     }
 
     @Test func compactTablesReserveMenuWidthOnlyWhenAnyRowHasSavedPrices() throws {

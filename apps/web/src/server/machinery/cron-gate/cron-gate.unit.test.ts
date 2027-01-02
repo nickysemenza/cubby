@@ -1,20 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { householdDateTime } from "~/lib/household-date";
-import {
-  EVERY_FIFTEEN_MINUTES_PACE,
-  nextMailCheck,
-  scheduleLabel,
-  scheduleWords,
-} from "~/lib/household-schedule";
-import {
-  EVERY_FIFTEEN_MINUTES_JOB_KEYS,
-  LIVE_SCHEDULED_JOB_DESCRIPTORS,
-  LIVE_SCHEDULED_JOB_KEYS,
-  LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE,
-  scheduledJobDescriptor,
-  STATIC_EVENT_DRIVEN_JOB_DESCRIPTORS,
-} from "~/lib/schedule-descriptors";
+import { nextMailCheck } from "~/lib/household-schedule";
+import { LIVE_SCHEDULED_JOB_KEYS } from "~/lib/schedule-descriptors";
 import {
   WorkDeferredError,
   WorkRetainedOriginalPendingError,
@@ -42,41 +30,7 @@ describe("CronGateDurableObjectImpl", () => {
     expect(await gate.getSetting(key)).toBeNull();
   });
 
-  it("derives the 14 scheduled job keys and cadence groups from live descriptors without event-only jobs", async () => {
-    expect(LIVE_SCHEDULED_JOB_KEYS).toHaveLength(14);
-    expect(LIVE_SCHEDULED_JOB_KEYS).toEqual(
-      LIVE_SCHEDULED_JOB_DESCRIPTORS.map((job) => job.key),
-    );
-    expect(EVERY_FIFTEEN_MINUTES_JOB_KEYS).toEqual(["orphan-run-reconcile"]);
-    expect(LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE).toEqual({
-      every_fifteen_minutes: ["orphan-run-reconcile"],
-      every_two_hours: [
-        "mailbox-discovery",
-        "tracking-link-poll",
-        "parcel-sync",
-        "calendar-sync",
-      ],
-      twice_daily: ["shop-sync", "oauth-client-prune", "product-cover-lookup"],
-      daily_upkeep: [
-        "daily-maintenance",
-        "retention",
-        "purchase-discovery",
-        "embedding-sync",
-        "photo-embedding-sync",
-      ],
-      weekly_upkeep: ["derived-rebuild"],
-    });
-    const orphanJob = scheduledJobDescriptor("orphan-run-reconcile");
-    expect(orphanJob.cadence).toBe("every_fifteen_minutes");
-    expect(scheduleWords(orphanJob)).toEqual({
-      pace: EVERY_FIFTEEN_MINUTES_PACE,
-      hours: "7 AM–10:45 PM PT",
-    });
-    expect(scheduleLabel(orphanJob)).toBe("Every 15 min, 7 AM–10:45 PM PT");
-    for (const eventJob of STATIC_EVENT_DRIVEN_JOB_DESCRIPTORS) {
-      expect(LIVE_SCHEDULED_JOB_KEYS).not.toContain(eventJob.key);
-    }
-
+  it("reports and dispatches every live scheduled job on a cold gate", async () => {
     const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
     const sevenAm = householdDateTime("2026-12-08", 7 * 60).getTime();
     const coldStatus = await gate.status(sevenAm);

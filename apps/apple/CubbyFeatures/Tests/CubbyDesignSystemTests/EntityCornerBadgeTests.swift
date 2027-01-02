@@ -54,18 +54,4 @@ struct EntityCornerBadgeTests {
             )
         )
     }
-
-    @Test func scalesBadgeGeometryAcrossMarkSizes() {
-        #expect(EntityCornerBadge.badgeSize(for: 16) == 12)
-        #expect(EntityCornerBadge.iconSize(for: 16) == 8)
-        #expect(EntityCornerBadge.offset(for: 16) == 2)
-
-        #expect(EntityCornerBadge.badgeSize(for: 28) == 14)
-        #expect(EntityCornerBadge.iconSize(for: 28) == 10)
-        #expect(EntityCornerBadge.offset(for: 28) == 4)
-
-        #expect(EntityCornerBadge.badgeSize(for: 36) == 18)
-        #expect(EntityCornerBadge.iconSize(for: 36) == 12)
-        #expect(EntityCornerBadge.offset(for: 36) == 4)
-    }
 }

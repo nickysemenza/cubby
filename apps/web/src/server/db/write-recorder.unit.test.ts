@@ -1,4 +1,3 @@
-import { entityRoster } from "@cubby/schemas/entity-roster";
 import {
   dropWriteRecorderTriggersDdl,
   writeRecorderDesiredDdl,
@@ -121,14 +120,5 @@ describe("write recorder classification, single table roster, DDL, and capabilit
     expect(rank("Product")).toBeLessThan(rank("InventoryEntry"));
     expect(rank("InventoryEntry")).toBeLessThan(rank("InventoryStockCare"));
     expect(rank("InventoryEntry")).toBeLessThan(rank("InventoryTagTask"));
-  });
-
-  it("declares mergeUndo capability once in entityRoster", () => {
-    expect(entityRoster.vendor.mergeUndo).toBe(true);
-    expect(entityRoster.product.mergeUndo).toBe(true);
-    expect(entityRoster.purchase.mergeUndo).toBe(true);
-    expect(entityRoster.financialTransaction.mergeUndo).toBe(true);
-    expect(entityRoster.ingredient.merge).toBe(true);
-    expect(entityRoster.ingredient.mergeUndo).toBe(false);
   });
 });

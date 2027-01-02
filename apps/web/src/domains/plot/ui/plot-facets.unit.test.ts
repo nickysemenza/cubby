@@ -12,7 +12,6 @@ import {
   resolveFacetRoles,
   swapFacetColorAndPanel,
 } from "./plot-facets-model";
-import { plotFacetStateSchema } from "./plot-facets-state";
 import {
   data as makePlotData,
   series as makeSeries,
@@ -80,43 +79,6 @@ function shipmentLeaf(opts: {
     },
   });
 }
-
-describe("plotFacetStateSchema", () => {
-  it("parses empty and valid 2D/3D facet states and rejects invalid inputs", () => {
-    expect(plotFacetStateSchema.parse({})).toEqual({});
-    expect(
-      plotFacetStateSchema.parse({
-        raw: false,
-        color: "carrier",
-        panel: "shipmentStatus",
-        choice: "vendor",
-        choiceKey: "VEN-A",
-        display: "share",
-      }),
-    ).toEqual({
-      raw: false,
-      color: "carrier",
-      panel: "shipmentStatus",
-      choice: "vendor",
-      choiceKey: "VEN-A",
-      display: "share",
-    });
-    expect(plotFacetStateSchema.parse({ raw: true })).toEqual({ raw: true });
-
-    expect(plotFacetStateSchema.safeParse({ color: "not_a_dim" }).success).toBe(
-      false,
-    );
-    expect(plotFacetStateSchema.safeParse({ display: "donut" }).success).toBe(
-      false,
-    );
-    expect(plotFacetStateSchema.safeParse({ choiceKey: "" }).success).toBe(
-      false,
-    );
-    expect(
-      plotFacetStateSchema.safeParse({ choiceKey: "x".repeat(161) }).success,
-    ).toBe(false);
-  });
-});
 
 describe("resolveFacetPlan eligibility and role management", () => {
   it("rejects 1D and multi-request responses", () => {

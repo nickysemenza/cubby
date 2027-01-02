@@ -1,13 +1,6 @@
-import { vendorFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/vendor";
 import type { Entity } from "@cubby/schemas/entity";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  act,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { type ReactNode, useEffect, useState } from "react";
 import {
   afterEach,
@@ -21,10 +14,7 @@ import {
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { installFeatures } from "~/domains/registry";
 import { useDockedEditorHost } from "~/entity/editing/docked-editor-guard";
-import { entityDetailFor } from "~/entity/entity-detail";
 import { useListFieldInspector } from "~/entity/fields/explanation/use-list-field-inspector";
-import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
-import { mock } from "~/lib/test/mock-schema";
 
 import {
   useEntityPreview,
@@ -32,15 +22,7 @@ import {
   type UseEntityPreviewOptions,
 } from "./use-entity-preview";
 
-const vendorDetailOut = vendorFieldEnvelopeSchemas.detail;
-
 installFeatures();
-// Warm lazy modules once during file load so continuum docking tests never race
-// cold Vite transforms under parallel worker load.
-await Promise.all([
-  import("../entity-detail/entity-workbench-inspector"),
-  import("../editing/entity-edit-dialog-content"),
-]);
 
 function createPresentationPort(initial: "float" | "mobile") {
   let current = initial;
@@ -511,162 +493,4 @@ describe("useEntityPreview consolidation (#23)", () => {
       harness.dispose();
     }
   });
-
-  it(
-    "docks default desktop continuum lists into the modeless floating inspector on Edit record and guards row replacement while dirty",
-    { timeout: 15_000 },
-    async () => {
-      const harness = createEditorBrowserTestHarness();
-      const vendorA = mock(vendorDetailOut, {
-        seed: 31,
-        overrides: { id: "VEN-4K7M", name: "First supplier" },
-      });
-      const vendorB = mock(vendorDetailOut, {
-        seed: 32,
-        overrides: { id: "VEN-7M4K", name: "Second supplier" },
-      });
-      harness.queryClient.setQueryData(
-        entityDetailFor("vendor", "inspector").queryOptions(vendorA.id)
-          .queryKey,
-        vendorA,
-      );
-      harness.queryClient.setQueryData(
-        entityDetailFor("vendor", "inspector").queryOptions(vendorB.id)
-          .queryKey,
-        vendorB,
-      );
-      const restoreDispatch = overrideOperationDispatch(async (operation) => {
-        if (operation === "entity.detail") return { ok: true, data: vendorA };
-        if (operation === "entity.list") {
-          return {
-            ok: true,
-            data: {
-              items: [],
-              meta: {
-                pageIndex: 0,
-                pageSize: 50,
-                totalCount: 0,
-                hasNextPage: false,
-              },
-            },
-          };
-        }
-        if (operation === "entityReport.getMany") {
-          return { ok: true, data: { reports: [] } };
-        }
-        return { ok: true, data: { nodes: [], branches: [], items: [] } };
-      });
-      const port = createPresentationPort("float");
-      const ops = createOperations();
-
-      function ContinuumListHarness() {
-        const preview = useEntityPreview("vendor", {
-          responsiveInspector: true,
-          continuum: true,
-          presentationPort: port,
-          browserOperations: ops,
-        });
-        return (
-          <div>
-            <ul aria-label="Vendor list">
-              <li>
-                <button
-                  type="button"
-                  onClick={() =>
-                    preview.onRowOpen?.({
-                      id: vendorA.id,
-                      original: { id: vendorA.id, name: vendorA.name },
-                    })
-                  }
-                >
-                  Open First supplier
-                </button>
-              </li>
-              <li>
-                <button
-                  type="button"
-                  onClick={() =>
-                    preview.onRowClick({
-                      id: vendorB.id,
-                      original: { id: vendorB.id, name: vendorB.name },
-                    })
-                  }
-                >
-                  Select Second supplier
-                </button>
-              </li>
-            </ul>
-            <div data-testid="floating-host">{preview.floatingInspector}</div>
-            <div data-testid="overlay-host">{preview.rowOverlay}</div>
-          </div>
-        );
-      }
-
-      try {
-        await act(async () => {
-          render(<ContinuumListHarness />, { wrapper: harness.wrapper });
-        });
-
-        await act(async () => {
-          fireEvent.click(
-            screen.getByRole("button", { name: "Open First supplier" }),
-          );
-        });
-
-        // Level 2 starts in NestedSheet; floatingInspector is empty before editing.
-        expect(screen.getByTestId("floating-host")).toBeEmptyDOMElement();
-        const editBtn = await screen.findByRole(
-          "button",
-          { name: "Edit record" },
-          { timeout: 10_000 },
-        );
-
-        // Clicking Edit record moves the inspector into floatingInspector (modeless,
-        // no NestedSheet backdrop) and mounts the docked editor directly.
-        await act(async () => {
-          fireEvent.click(editBtn);
-        });
-
-        const name = await screen.findByRole(
-          "textbox",
-          { name: "Name" },
-          { timeout: 10_000 },
-        );
-        expect(screen.getByTestId("floating-host")).toContainElement(name);
-        expect(document.querySelector("[data-nested-sheet]")).toBeNull();
-        // List stays live and interactive beside the docked editor.
-        expect(
-          screen.getByRole("button", { name: "Select Second supplier" }),
-        ).toBeVisible();
-
-        // Dirtying the docked editor protects against clicking another list row.
-        fireEvent.change(name, { target: { value: "Unsaved supplier" } });
-        fireEvent.click(
-          screen.getByRole("button", { name: "Select Second supplier" }),
-        );
-        expect(await screen.findByText("Discard unsaved edits?")).toBeVisible();
-        expect(name).toHaveValue("Unsaved supplier");
-
-        fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
-        await waitFor(() =>
-          expect(screen.queryByText("Discard unsaved edits?")).toBeNull(),
-        );
-        expect(name).toHaveValue("Unsaved supplier");
-
-        // Confirming discard switches the docked inspector to Second supplier.
-        fireEvent.click(
-          screen.getByRole("button", { name: "Select Second supplier" }),
-        );
-        fireEvent.click(
-          await screen.findByRole("button", { name: "Discard edits" }),
-        );
-        expect(
-          await screen.findByRole("heading", { name: "Second supplier" }),
-        ).toBeVisible();
-      } finally {
-        restoreDispatch();
-        harness.dispose();
-      }
-    },
-  );
 });

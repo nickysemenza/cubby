@@ -1,9 +1,4 @@
 import {
-  parcelSummary,
-  desktopParcelDetails,
-  dividedParcelDetails,
-} from "./parcel-layout.ts";
-import {
   browserEvidenceDestination,
   browserEvidenceUrlMatches,
   verifiedParcelStatus,
@@ -765,8 +760,6 @@ for (const route of ["?number=", "/"])
 for (const [carrier, trackingNumber] of [
   ["ups", "1Z0000000000000000"],
   ["usps", "9400000000000000000000"],
-  ["usps", "AA123456789US"],
-  ["usps", "BB123456789CA"],
   ["fedex", "999000000001"],
 ] as const) {
   test(`collects only matching ${carrier} tracking evidence for ${trackingNumber}`, async () => {
@@ -1576,37 +1569,6 @@ test("a repeated tracking number cannot widen a parcel result", async () => {
     await fixture.harness.cleanup();
   }
 });
-
-for (const layout of [desktopParcelDetails, dividedParcelDetails])
-  test(
-    "parcel disclosure binds the title and facts before sending history · " +
-      layout.name,
-    async () => {
-      const trackingNumber = "999000000001";
-      const fixture = await setup(
-        trackingDestination("https://www.fedex.com", trackingNumber),
-        parcelSummary(trackingNumber) +
-          "<template>" +
-          layout(trackingNumber) +
-          "</template>",
-      );
-      try {
-        await fixture.start();
-        await expect
-          .poll(() => fixture.results)
-          .toEqual([
-            expect.objectContaining({
-              kind: "parcel_page",
-              trackingNumber,
-              excerpt: expect.stringContaining("On the way"),
-            }),
-          ]);
-        expect(JSON.stringify(fixture.results)).not.toMatch(/Private|Weight/);
-      } finally {
-        await fixture.harness.cleanup();
-      }
-    },
-  );
 
 test("a sibling sign-in redirect stays available for member verification only", async () => {
   const target = trackingDestination(

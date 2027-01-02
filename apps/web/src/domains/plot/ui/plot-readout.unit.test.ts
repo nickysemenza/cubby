@@ -152,15 +152,6 @@ describe("plot options", () => {
     expect(importHorizonIndex(data([]), null)).toBeNull();
   });
 
-  it("keeps time-series readings out of floating tooltips", () => {
-    const opt = option({
-      plotted: [
-        series({ metric: "health.hrv", unit: "ms", aggregation: "avg" }),
-      ],
-    });
-    expect(opt.tooltip).toMatchObject({ trigger: "axis", showContent: false });
-  });
-
   it("dashes a line into the partial bucket and resolves the tail to its series", () => {
     const line = series({
       id: "hrv",

@@ -1147,7 +1147,7 @@ export function planExpensePivotTree(input: {
  * hierarchical category scope so drills never widen a narrowed child back to
  * its parent or emit a target for a disjoint (empty) intersection.
  */
-export function resolveDrillFiltersForCategoryScope(
+function resolveDrillFiltersForCategoryScope(
   filters: PlotSourceContext["request"]["filters"],
   resolvedCategoryScope?: ResolvedExpenseCategoryScope,
 ): PlotSourceContext["request"]["filters"] | null {

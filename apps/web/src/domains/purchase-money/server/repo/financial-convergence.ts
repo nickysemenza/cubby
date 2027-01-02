@@ -47,7 +47,7 @@ const fundedPurchase = (
  * payment legs and shipment invoice dates to `±POSTING_WINDOW_DAYS`), never a
  * held Browser Companion clip. Never the whole household table (HTTP 503).
  */
-export function relatedObservationsWhere(
+function relatedObservationsWhere(
   id: string,
   charge: { amountMinor: bigint; date: string | null },
 ): SQL {

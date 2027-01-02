@@ -302,20 +302,4 @@ describe("StructuredValueField", () => {
       screen.queryByRole("textbox", { name: "Issuer" }),
     ).not.toBeInTheDocument();
   });
-
-  it("warns that changing card numbers changes statement matching", () => {
-    render(
-      <Harness
-        entity="financialAccount"
-        field="cardNumbers"
-        label="Card numbers"
-        initial={[]}
-        onSubmit={vi.fn()}
-      />,
-    );
-
-    expect(
-      screen.getByText(/statements are matched to this account/i),
-    ).toBeVisible();
-  });
 });

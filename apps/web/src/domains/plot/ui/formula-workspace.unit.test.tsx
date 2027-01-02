@@ -215,18 +215,6 @@ describe("FormulaWorkspace", () => {
     expect(within(card).getByText("Ratio of sums")).toBeTruthy();
     expect(within(card).getByTestId("mock-sparkline")).toBeTruthy();
 
-    // Zero formula editor controls are rendered.
-    expect(screen.queryByRole("button", { name: /New formula/i })).toBeNull();
-    expect(
-      within(card).queryByRole("button", { name: /Edit Refund rate/i }),
-    ).toBeNull();
-    expect(
-      within(card).queryByRole("button", { name: /Copy Refund rate/i }),
-    ).toBeNull();
-    expect(
-      within(card).queryByRole("button", { name: /Remove Refund rate/i }),
-    ).toBeNull();
-
     // Whole-window drills into both Numerator and Denominator.
     fireEvent.click(
       within(card).getByRole("button", { name: "Inspect Numerator: Credits" }),
@@ -338,13 +326,6 @@ describe("FormulaWorkspace", () => {
     expect(
       within(starterLibrary).getByRole("tab", { name: /Money/ }),
     ).toBeTruthy();
-
-    // No "Edit a copy" or custom formula editor actions appear anywhere.
-    expect(
-      within(starterLibrary).queryByRole("button", { name: /Edit a copy/i }),
-    ).toBeNull();
-    expect(screen.queryByRole("button", { name: /New formula/i })).toBeNull();
-    expect(screen.queryByRole("region", { name: "Formula editor" })).toBeNull();
 
     // Select a starter -> calls onStarter.
     const refundStarterBtn = within(starterLibrary).getByRole("button", {

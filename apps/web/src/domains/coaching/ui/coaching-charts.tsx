@@ -67,11 +67,11 @@ const GOAL_PACE_SERIES_ID = "Configured goal pace";
 const BENCHMARK_COLOR = "var(--chart-5)";
 
 export const WEIGHT_TREND_SERIES_ID = "Trend weight";
-export const SCALE_WEIGHT_SERIES_ID = "Scale weight";
+const SCALE_WEIGHT_SERIES_ID = "Scale weight";
 const IMPORTED_TREND_SERIES_ID = "Imported trend";
 
-export const EXPENDITURE_SERIES_ID = "Adaptive expenditure";
-export const LOGGED_INTAKE_SERIES_ID = "Logged intake";
+const EXPENDITURE_SERIES_ID = "Adaptive expenditure";
+const LOGGED_INTAKE_SERIES_ID = "Logged intake";
 const IMPORTED_EXPENDITURE_SERIES_ID = "Imported expenditure";
 
 function niceBounds(

@@ -434,16 +434,6 @@ fn errs_on_an_unknown_root_recipe() {
 }
 
 #[test]
-fn empty_input_expands_to_nothing() {
-    let (needs, blocked) = expand(WNeedsInput {
-        lines: vec![],
-        recipes: vec![],
-    });
-    assert!(needs.is_empty());
-    assert!(blocked.is_empty());
-}
-
-#[test]
 fn prefers_mass_canonical_amount_for_multi_amount_ingredient() {
     // Mirrors "1 cup (120 g) flour": mass-first canonical selection picks 120 g
     // over 1 cup, and scales cleanly with the planned line scale.

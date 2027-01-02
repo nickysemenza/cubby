@@ -262,7 +262,7 @@ interface ExpenseAnalyzeTableRow {
   previous: ExpenseAnalyzeAggregate | null;
 }
 
-export function initialExpenseAnalyzeSorting(
+function initialExpenseAnalyzeSorting(
   comparison: ExpenseAnalyzeComparison,
 ): SortingState {
   return [{ id: comparison === "none" ? "net" : "current", desc: true }];

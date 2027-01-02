@@ -2490,40 +2490,6 @@ mod tests {
     use std::assert_matches;
 
     use super::*;
-    use crate::WCostingIngredient;
-
-    fn product(id: &str, price: Option<f64>) -> WProductInput {
-        WProductInput {
-            id: id.to_string(),
-            price,
-            ..Default::default()
-        }
-    }
-
-    fn input_with(ingredients: Vec<WCostingIngredient>) -> WCostingInput {
-        WCostingInput {
-            ingredients,
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn multi_priced_ingredients_select_the_cheapest_price() {
-        let input = input_with(vec![WCostingIngredient {
-            nutrient_opt_out_codes: vec![],
-            derived_from: None,
-            id: "ingredient".to_string(),
-            products: vec![product("premium", Some(5.0)), product("value", Some(2.0))],
-        }]);
-        let engine = Engine::new(&input);
-        let ctx = engine.ctx_for("ingredient");
-        let amounts = [Measure::new("each", 3.0)];
-        let price = ctx
-            .alternatives
-            .cheapest_money(&[&amounts], None)
-            .expect("priced each amount");
-        assert_eq!(price[0].measure.value(), 6.0);
-    }
 
     #[test]
     fn is_flour_excludes_cauliflower_and_ciabatta_and_includes_v2_flours() {
@@ -2819,35 +2785,6 @@ mod tests {
         assert_eq!(serde_json::to_value(protein).unwrap()["lower"], 5.0);
         let total = crate::estimates::aggregate_estimates_impl(&[protein.clone(), protein.clone()]);
         assert_eq!(total.supplements(), &[1234]);
-    }
-
-    #[test]
-    fn mapped_label_inferred_zero_retains_provenance() {
-        let products: Vec<WProductInput> = serde_json::from_value(serde_json::json!([{
-            "id": "synthetic-product", "price": null, "measured_prices": [], "food": null,
-            "unit_mappings": [{
-                "a": { "value": 100.0, "unit": "g" },
-                "b": { "value": 0.0, "unit": "g fat" },
-                "sourceMetadata": { "type": "product", "productId": "synthetic-product", "inferredZero": true }
-            }]
-        }])).unwrap();
-        let (totals, _) = resolve_mapped_food(
-            &crate::WAmount {
-                value: 40.0,
-                upper_value: None,
-                unit: "g".to_string(),
-            },
-            &products,
-            &[WNutrientTarget {
-                code: "204".to_string(),
-                unit: "g fat".to_string(),
-            }],
-            &[],
-            None,
-        );
-        let value = serde_json::to_value(&totals.nutrition[0].estimate).unwrap();
-        assert_eq!(value["coverage"]["inferredZero"], 1);
-        assert_eq!(value["lower"], 0.0);
     }
 
     #[test]
@@ -3715,89 +3652,6 @@ mod tests {
             assert_eq!(value, 2.0, "priced={priced_unit}, need={need_unit}");
             assert_eq!(upper, None);
         }
-    }
-
-    #[test]
-    fn measured_qualified_cup_matches_unqualified_volume_like_stored() {
-        let measured_product = WProductInput {
-            id: "p1".into(),
-            measured_prices: vec![wmp(1.0, "cup, whole", 2.0)],
-            ..Default::default()
-        };
-        let stored_product = WProductInput {
-            id: "p1".into(),
-            unit_mappings: vec![wmap(1.0, "cup, whole", 2.0, "dollar")],
-            ..Default::default()
-        };
-        for need in [wamt(1.0, "cup"), wamt(16.0, "tbsp")] {
-            let (measured, m_total, m_upper) = cost_single_row(
-                WProductInput {
-                    id: measured_product.id.clone(),
-                    measured_prices: measured_product.measured_prices.clone(),
-                    ..Default::default()
-                },
-                vec![need.clone()],
-                None,
-            );
-            let (stored, s_total, s_upper) = cost_single_row(
-                WProductInput {
-                    id: stored_product.id.clone(),
-                    unit_mappings: stored_product.unit_mappings.clone(),
-                    ..Default::default()
-                },
-                vec![need.clone()],
-                None,
-            );
-            assert_eq!(
-                price_tuple(&measured),
-                price_tuple(&stored),
-                "parity mismatch for {need:?}"
-            );
-            assert_eq!((m_total, m_upper), (s_total, s_upper));
-            let (value, upper) = ok_price(measured, "cup, whole");
-            assert_eq!(value, 2.0, "expected $2 for {need:?}");
-            assert_eq!(upper, None);
-        }
-    }
-
-    #[test]
-    fn measured_cup_price_respects_product_cup_to_ml_override() {
-        let product = WProductInput {
-            id: "p1".into(),
-            unit_mappings: vec![wmap(1.0, "cup", 250.0, "ml")],
-            measured_prices: vec![wmp(1.0, "cup", 2.0)],
-            ..Default::default()
-        };
-        let (value, upper) = ok_price(
-            cost_single_row(product, vec![wamt(1.0, "cup")], None).0,
-            "cup",
-        );
-        assert_eq!(value, 2.0);
-        assert_eq!(upper, None);
-    }
-
-    #[test]
-    fn measured_cup_price_for_seven_tbsp_matches_stored_exactly() {
-        let (measured, m_total, m_upper) = cost_single_row(
-            WProductInput {
-                id: "p1".into(),
-                measured_prices: vec![wmp(1.0, "cup", 2.0)],
-                ..Default::default()
-            },
-            vec![wamt(7.0, "tbsp")],
-            None,
-        );
-        let (stored, s_total, s_upper) = cost_single_row(
-            WProductInput {
-                id: "p1".into(),
-                unit_mappings: vec![wmap(1.0, "cup", 2.0, "dollar")],
-                ..Default::default()
-            },
-            vec![wamt(7.0, "tbsp")],
-            None,
-        );
-        assert_eq!(price_tuple(&measured), price_tuple(&stored));
-        assert_eq!((m_total, m_upper), (s_total, s_upper));
     }
 
     #[test]

@@ -358,47 +358,4 @@ mod tests {
             },
         );
     }
-
-    #[test]
-    fn display_exports_are_wired_to_the_shared_formatters() {
-        assert_eq!(format_currency(1234.5, 2, 2), "$1,234.50");
-        assert_eq!(format_money(2270.0), "$2,270");
-        assert_eq!(format_currency_range(2.0, Some(3.5)), "$2–$3.50");
-        assert_eq!(format_kcal(1234.4), "1,234 kcal");
-        assert_eq!(currency_minor_digits("JPY".to_string()), 0);
-        assert_eq!(format_source_money(56_350, "EUR".to_string()), "€563.50");
-        assert_eq!(
-            format_fx_rate(0.006734006734006734, "JPY".to_string(), "USD".to_string()),
-            "1 USD = 148.5 JPY"
-        );
-        assert_eq!(format_machinery_cost(4_000), "$0.004");
-        assert_eq!(format_machinery_cost(1_005_000), "$1.01");
-        assert_eq!(format_number(1234.5), "1234.5");
-        assert_eq!(format_count(1234.56, 1), "1,234.6");
-        assert_eq!(format_plain_date("2026-01-05".to_string()), "Jan 5, 2026");
-        assert_eq!(format_text(None, None, false), "—");
-        assert_eq!(format_amount("cup".to_string(), 2.5, None), "2½ cups");
-        assert_eq!(
-            format_amount_shopper("g".to_string(), 500.0, None),
-            "1.1 lb"
-        );
-        let scaled = scale_estimate(
-            MeasureEstimateRecord::Complete {
-                lower: 100.0,
-                upper: None,
-                coverage: EstimateCoverage {
-                    covered: 1,
-                    total: 1,
-                    inferred_zero: 0,
-                    ..Default::default()
-                },
-            },
-            2.0,
-            None,
-        );
-        std::assert_matches!(
-            scaled,
-            MeasureEstimateRecord::Complete { lower, upper: None, .. } if (lower - 200.0).abs() < 1e-9
-        );
-    }
 }

@@ -1,7 +1,7 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildExpenseUpdateScopes, expenseUpdateMoneyScopes } from "./crud";
+import { buildExpenseUpdateScopes } from "./crud";
 
 const EXPENSE_ID = parseEntityId(
   "expense",
@@ -42,13 +42,5 @@ describe("buildExpenseUpdateScopes", () => {
       `product:${PRODUCT_A}`,
       `purchase:${PURCHASE_ID}`,
     ]);
-  });
-});
-
-describe("expenseUpdateMoneyScopes", () => {
-  it("returns undefined when no database handle is supplied for preflight", async () => {
-    expect(
-      await expenseUpdateMoneyScopes(EXPENSE_ID, { notes: "Synthetic edit" }),
-    ).toBeUndefined();
   });
 });

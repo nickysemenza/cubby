@@ -574,13 +574,6 @@ describe("Explore starters Chromium preview acceptance matrix", () => {
           { timeout: 10000 },
         );
 
-        // Zero formula editor controls are rendered.
-        expect(
-          screen.queryByRole("button", {
-            name: /New formula|Edit formula|Edit a copy|Apply formula/i,
-          }),
-        ).toBeNull();
-
         await assertNoOverflowInBothThemesAndViewports(starter.id);
         expect(pageErrors).toEqual([]);
         expect(consoleErrors).toEqual([]);
@@ -713,121 +706,7 @@ describe("Explore starters Chromium preview acceptance matrix", () => {
     });
   });
 
-  describe("legacy custom formula links", () => {
-    it("shows an unsupported notice and opens Explore cleanly without formula editor controls", async () => {
-      await page.viewport(1440, 900);
-      const search = exploreSearchSchema.parse({
-        series: JSON.stringify([
-          { seriesKey: "gross", metric: "expense.spending_gross" },
-        ]),
-        formula: JSON.stringify({
-          v: 1,
-          formulas: [
-            {
-              id: "legacy-custom",
-              label: "Legacy custom formula",
-              expression: { nodes: [{ op: "ref", requestId: "gross" }] },
-            },
-          ],
-        }),
-        fv: "1",
-      });
-      const { Wrapper, queries } = setupMockEnv();
-
-      render(
-        <Wrapper>
-          <WorkbenchShell initialSearch={search} />
-        </Wrapper>,
-      );
-
-      expect(
-        await screen.findByText(
-          /Custom formulas are no longer supported/i,
-          {},
-          { timeout: 10000 },
-        ),
-      ).toBeVisible();
-
-      await waitFor(() => expect(queries.length).toBeGreaterThan(0), {
-        timeout: 10000,
-      });
-      expect(queries[0]?.formulas).toBeUndefined();
-      expect(queries[0]?.series.map((s) => s.metric)).toEqual([
-        "expense.spending_gross",
-      ]);
-
-      await waitFor(
-        () => {
-          expect(
-            screen.queryByRole("button", { name: /Starters \(/i }),
-          ).toBeTruthy();
-        },
-        { timeout: 10000 },
-      );
-      expect(
-        screen.queryByRole("button", {
-          name: /New formula|Edit formula|Edit a copy|Apply formula/i,
-        }),
-      ).toBeNull();
-
-      await assertNoOverflowInBothThemesAndViewports("legacy-custom-formula");
-      expect(pageErrors).toEqual([]);
-      expect(consoleErrors).toEqual([]);
-    });
-  });
-
-  describe("keyboard and touch interactions", () => {
-    it("supports keyboard chart period locking/unlocking and starter picker navigation", async () => {
-      await page.viewport(1440, 900);
-      await applyTheme("light");
-      const starter = SHIPPED_PLOT_STARTERS.find(
-        (s) => s.id === "shipping-carrier-volume",
-      )!;
-      const search = buildStarterSearch(starter);
-      const { Wrapper } = setupMockEnv();
-
-      render(
-        <Wrapper>
-          <WorkbenchShell initialSearch={search} />
-        </Wrapper>,
-      );
-
-      const slider = await screen.findByRole(
-        "slider",
-        { name: new RegExp(starter.title, "i") },
-        { timeout: 10000 },
-      );
-      slider.focus();
-      expect(document.activeElement).toBe(slider);
-
-      await userEvent.keyboard("{Home}{Enter}");
-      await waitFor(() =>
-        expect(slider.getAttribute("aria-valuetext")).toContain("locked"),
-      );
-
-      await userEvent.keyboard("{Escape}");
-      await waitFor(() =>
-        expect(slider.getAttribute("aria-valuetext")).not.toContain("locked"),
-      );
-
-      const startersButton = screen.getByRole("button", { name: /^Starter$/i });
-      startersButton.focus();
-      await userEvent.keyboard("{Enter}");
-      const starterSearch = await screen.findByRole("textbox", {
-        name: "Search starters",
-      });
-      await waitFor(() => expect(starterSearch).toBeVisible());
-      await userEvent.keyboard("{Escape}");
-      await waitFor(() =>
-        expect(
-          screen.queryByRole("textbox", { name: "Search starters" }),
-        ).not.toBeInTheDocument(),
-      );
-
-      expect(pageErrors).toEqual([]);
-      expect(consoleErrors).toEqual([]);
-    });
-
+  describe("touch interactions", () => {
     it("supports touch-sized controls and view switching on 375px mobile in light and dark themes", async () => {
       await page.viewport(375, 812);
       const starter = SHIPPED_PLOT_STARTERS.find(

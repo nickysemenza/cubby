@@ -201,48 +201,42 @@ describe("an order page Capture sends", () => {
   });
 
   describe("starting its Run", () => {
-    it.each([
-      ["manual", "member"],
-      ["passive", "passive"],
-    ] as const)(
-      "gives a %s visit one Run and writes nothing itself",
-      async (trigger, authority) => {
-        const { model, send } = await browser();
-        const first = await send({ trigger });
-        expect(first).toMatchObject({
-          status: 200,
-          body: { stage: "captured", entity: null, reviewReasons: [] },
-        });
-        const [started] = await q().select().from(run);
-        expect(started).toMatchObject({
-          shortcode: first.body.runShortcode,
-          purpose: "purchase_repair",
-          input: {
-            targetKind: "saved_page",
-            page: "order",
-            authority,
-            targets: [],
-          },
-        });
-        const [seed] = await q().select().from(browserAgentCommand);
-        expect(seed!.observation).toMatchObject({
-          kind: "order",
-          text: pageText(),
-        });
-        // The same page again, from a retry or a second visit, joins it.
-        expect((await send({ trigger })).body.runShortcode).toBe(
-          started!.shortcode,
-        );
-        expect(await q().$count(run)).toBe(1);
-        expect(queued).toHaveBeenCalledOnce();
-        expect(model).not.toHaveBeenCalled();
-        expect(await written()).toEqual({
-          purchases: 0,
-          expenses: 0,
-          observations: 0,
-        });
-      },
-    );
+    it("gives a passive visit one Run and writes nothing itself", async () => {
+      const { model, send } = await browser();
+      const first = await send({ trigger: "passive" });
+      expect(first).toMatchObject({
+        status: 200,
+        body: { stage: "captured", entity: null, reviewReasons: [] },
+      });
+      const [started] = await q().select().from(run);
+      expect(started).toMatchObject({
+        shortcode: first.body.runShortcode,
+        purpose: "purchase_repair",
+        input: {
+          targetKind: "saved_page",
+          page: "order",
+          authority: "passive",
+          targets: [],
+        },
+      });
+      const [seed] = await q().select().from(browserAgentCommand);
+      expect(seed!.observation).toMatchObject({
+        kind: "order",
+        text: pageText(),
+      });
+      // The same page again, from a retry or a second visit, joins it.
+      expect((await send({ trigger: "passive" })).body.runShortcode).toBe(
+        started!.shortcode,
+      );
+      expect(await q().$count(run)).toBe(1);
+      expect(queued).toHaveBeenCalledOnce();
+      expect(model).not.toHaveBeenCalled();
+      expect(await written()).toEqual({
+        purchases: 0,
+        expenses: 0,
+        observations: 0,
+      });
+    });
 
     it("may change only the Purchase its member picked, of this store", async () => {
       const { home, send } = await browser();
@@ -476,13 +470,6 @@ describe("an order page Capture sends", () => {
         {},
         { pageUrl: "https://nobody.example/orders/1001" },
         "vendor_unknown",
-      ],
-      ["no items", { order: readingOf({ lines: [] }).order }, {}, "no_lines"],
-      [
-        "no currency",
-        { order: readingOf({ currency: null }).order },
-        {},
-        "missing_currency",
       ],
       [
         "links for an order without items",

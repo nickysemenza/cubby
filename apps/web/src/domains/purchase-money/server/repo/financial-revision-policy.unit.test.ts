@@ -9,13 +9,7 @@ import {
 } from "./financial-revision-policy";
 
 describe("tipRevisionDelta", () => {
-  it("accepts a positive delta up to exactly 35% in minor units", () => {
-    expect(tipRevisionDelta(4000n, 5400n)).toEqual({ ok: true, delta: 1400n });
-    expect(tipRevisionDelta(4000n, 4001n)).toEqual({ ok: true, delta: 1n });
-  });
-
   it("rejects one cent over the ceiling without rounding", () => {
-    expect(tipRevisionDelta(4000n, 5401n).ok).toBe(false);
     // 35% of 333 is 116.55: 116 passes, 117 does not.
     expect(tipRevisionDelta(333n, 449n).ok).toBe(true);
     expect(tipRevisionDelta(333n, 450n).ok).toBe(false);

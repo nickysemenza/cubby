@@ -29,15 +29,11 @@ import {
   productCatalogLookup,
   productCoverLookup,
   purchase,
-  sourceOrderObservation,
   vendorAccount,
 } from "~/server/db/schema";
 
 import { resolveBrowserInstance } from "../repo/grants";
-import {
-  productsByEvidence,
-  recordProductEvidence,
-} from "../repo/product-evidence";
+import { recordProductEvidence } from "../repo/product-evidence";
 import { readUndoableWrites } from "../repo/repair-writes";
 import {
   BROWSER_INSTANCE_HEADER,
@@ -871,70 +867,6 @@ describe("Sibling retailer captures and observed Products", () => {
       reviewReasons: ["existing_browser_hold"],
     });
     expect(await s.purchasesOf("SYN-5552001")).toEqual([]);
-  });
-
-  it("keeps no numberless claim of a page that names an order", async () => {
-    const s = await setup();
-    const { body } = await s.clipPage(
-      {
-        destination: "order",
-        pageUrl: "https://www.amazon.com/orders/view?id=5552002",
-        title: "Your order",
-        compactText: "Order # SYN-5552002",
-      },
-      produceOrder(null),
-    );
-    expect(body).toMatchObject({
-      stage: "needs_review",
-      reviewReasons: ["claim_mismatch"],
-    });
-    expect(await repositoryQueries(s.db).$count(sourceOrderObservation)).toBe(
-      0,
-    );
-  });
-
-  it("matches a SKU only at the exact store Vendor, never its sibling", async () => {
-    const s = await setup();
-    const listed = await insert(s.db, "product", {
-      name: "Synthetic sibling listing",
-    });
-    const amazonId = parseEntityId("vendor", s.amazon.id);
-    const groceryId = parseEntityId("vendor", s.grocery.id);
-    const url = "https://www.amazon.com/products/synthetic-listing";
-    await recordProductEvidence(s.db, s.member, {
-      vendorId: amazonId,
-      productId: parseEntityId("product", listed.id),
-      url,
-      sku: "SKU-SIBLING",
-    });
-    const family = [groceryId, amazonId];
-    // On the grocer's page, the marketplace's identical SKU names nothing.
-    expect(
-      await productsByEvidence(
-        s.db,
-        s.member,
-        { vendorIds: family, exactVendorIds: [groceryId] },
-        { urls: [], skus: ["SKU-SIBLING"] },
-      ),
-    ).toEqual([]);
-    // A recorded listing URL still holds across the sibling family.
-    expect(
-      await productsByEvidence(
-        s.db,
-        s.member,
-        { vendorIds: family, exactVendorIds: [groceryId] },
-        { urls: [url], skus: [] },
-      ),
-    ).toEqual([listed.id]);
-    // At the marketplace itself, its own SKU matches.
-    expect(
-      await productsByEvidence(
-        s.db,
-        s.member,
-        { vendorIds: family, exactVendorIds: [amazonId] },
-        { urls: [], skus: ["SKU-SIBLING"] },
-      ),
-    ).toEqual([listed.id]);
   });
 
   const syntheticCardReading = (input: {

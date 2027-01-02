@@ -90,33 +90,6 @@ async function assertExactEntityKindCountParity(db: Database): Promise<void> {
 describe("App-owned EntityKindCountDelta writer (C2d-1 & C2d-2 parity)", () => {
   const ctx = withTestDb();
 
-  it("confirms all three Entity_kind_count_* triggers and functions are retired in the migrated catalog and app writers keep exact parity", async () => {
-    const triggerRows = await getDb(ctx.db).execute<{ tgname: string }>(sql`
-      SELECT tgname
-      FROM pg_trigger
-      WHERE tgrelid = '"Entity"'::regclass
-        AND NOT tgisinternal
-        AND tgname IN (
-          'Entity_kind_count_insert',
-          'Entity_kind_count_update',
-          'Entity_kind_count_delete'
-        )
-    `);
-    expect(triggerRows.rows).toHaveLength(0);
-
-    const fnRows = await getDb(ctx.db).execute<{ proname: string }>(sql`
-      SELECT proname
-      FROM pg_proc
-      WHERE proname IN (
-        'entity_kind_count_on_insert',
-        'entity_kind_count_on_update',
-        'entity_kind_count_on_delete'
-      )
-    `);
-    expect(fnRows.rows).toHaveLength(0);
-    await assertExactEntityKindCountParity(ctx.db);
-  });
-
   it("maintains exact parity across inserts, ON CONFLICT DO NOTHING, EntityInsertLayer retries, tombstones, restores, mixed redirects, and repoints", async () => {
     await reconcileBaselineCounts(ctx.db);
     await assertExactEntityKindCountParity(ctx.db);

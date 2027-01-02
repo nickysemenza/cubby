@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { expect, it } from "vite-plus/test";
 
 import {
   buildCheckInProposal,
@@ -6,34 +6,8 @@ import {
   DEFAULT_SOURCE_PRECEDENCE,
   type CoachingProgramConfig,
 } from "./coaching-algorithm";
-import { isAbortError, isUncertainOperationError } from "./error-utils";
 import { generateLabelCsv } from "./label-generator";
 import { computeDualCost } from "./quantity-presentation-core";
-
-describe("serialized operation cancellations", () => {
-  const transportError = (name: string) => ({
-    message: "Transport failed",
-    data: {
-      code: "NETWORK_ERROR",
-      diagnostics: {
-        origin: "server",
-        operation: "entity.mutate",
-        stage: "http",
-        causes: [{ name, message: "Request interrupted" }],
-      },
-    },
-  });
-
-  it("classifies a validated abort as a cancellation", () => {
-    const error = transportError("AbortError");
-    expect(isAbortError(error)).toBe(true);
-    expect(isUncertainOperationError(error)).toBe(false);
-  });
-
-  it("keeps a network failure without an abort cause uncertain", () => {
-    expect(isUncertainOperationError(transportError("Error"))).toBe(true);
-  });
-});
 
 it("quotes comma, newline, carriage return, and quote-only label names", () => {
   const csv = generateLabelCsv([

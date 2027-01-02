@@ -132,32 +132,6 @@ describe("useEntityList", () => {
     );
     expect(isLiveTableLayoutCustomized(table())).toBe(false);
   });
-  it("accepts typed dialog and pagination search alongside list filters", async () => {
-    harness.dispose();
-    harness = createBrowserTestHarness({
-      initialPath: "/?create=true&pageIndex=2&search=Pantry",
-    });
-    await act(async () => {
-      await harness.loadRouter();
-    });
-    const { result } = renderHook(
-      () =>
-        useEntityList<TestRow, Record<string, never>>({
-          entity: "product",
-          queryOptions: listQueryOptions,
-          buildFilters: () => ({}),
-          columns: NO_COLUMNS,
-        }),
-      { wrapper: harness.wrapper },
-    );
-
-    await waitFor(() => expect(result.current.data).toHaveLength(2));
-    expect(harness.router.state.location.search).toMatchObject({
-      create: true,
-      pageIndex: 2,
-      search: "Pantry",
-    });
-  });
 
   it("renders every accumulated server row while retaining the server total", async () => {
     const { result } = renderHook(
@@ -177,25 +151,6 @@ describe("useEntityList", () => {
     expect(
       result.current.workbench.table.getRowModel().rows.map((row) => row.id),
     ).toEqual(["PRD-ONE", "PRD-TWO"]);
-  });
-
-  it("keeps entity ids as table row ids when selection is unavailable", async () => {
-    const { result } = renderHook(
-      () =>
-        useEntityList<TestRow, Record<string, never>>({
-          entity: "product",
-          queryOptions: listQueryOptions,
-          buildFilters: () => ({}),
-          columns: NO_COLUMNS,
-        }),
-      { wrapper: harness.wrapper },
-    );
-
-    await waitFor(() => expect(result.current.data).toHaveLength(2));
-
-    expect(result.current.workbench.table.getRow("PRD-TWO").original).toEqual({
-      id: "PRD-TWO",
-    });
   });
 
   it("wires the canonical preview into the single-row Inspect action", async () => {

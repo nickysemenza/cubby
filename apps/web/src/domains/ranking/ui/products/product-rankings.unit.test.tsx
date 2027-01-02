@@ -17,7 +17,7 @@ import {
   within,
 } from "@testing-library/react";
 import { Toaster } from "sonner";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 
 import { uploadedImageRow } from "~/domains/image/ui/uploaded-image.fixtures";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
@@ -183,6 +183,12 @@ afterEach(() => {
 });
 
 const pending = () => new Promise<never>(() => {});
+
+// The first save imports every entity schema on demand. Loaded here, that cost
+// cannot expire a test's wait and leave its write to land in the next test.
+beforeAll(async () => {
+  await import("#web/entity-kernel-metadata-boundary");
+});
 
 function renderProducts(
   search: Omit<RankingsSearch, "scope">,
@@ -467,7 +473,7 @@ describe("Product rankings", () => {
       target: { value: "2019" },
     });
     fireEvent.submit(dialog.querySelector("form")!);
-    await screen.findByText("Tea corrected", {}, { timeout: 5_000 });
+    await screen.findByText("Tea corrected");
     expect(inputs("entity.mutate")).toHaveLength(1);
     expect(inputs("entity.mutate")[0]).toMatchObject({
       action: "update",

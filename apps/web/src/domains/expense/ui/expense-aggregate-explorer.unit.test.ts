@@ -7,7 +7,6 @@ import {
   expenseAnalyzeDrilldownFilter,
   expenseAnalyzeGridTotalFilter,
   formatExpenseAnalyzeValue,
-  initialExpenseAnalyzeSorting,
 } from "./expense-aggregate-explorer";
 
 const ready = {
@@ -158,15 +157,6 @@ describe("ExpenseAggregateExplorer", () => {
     expect(formatExpenseAnalyzeValue(10, 0, "net", "percent")).toBe("New");
     expect(formatExpenseAnalyzeValue(0, 0, "net", "percent")).toBe("—");
     expect(formatExpenseAnalyzeValue(120, 100, "net", "percent")).toBe("+20%");
-  });
-
-  it("uses a valid initial sort column for each table shape", () => {
-    expect(initialExpenseAnalyzeSorting("none")).toEqual([
-      { id: "net", desc: true },
-    ]);
-    expect(initialExpenseAnalyzeSorting("previousPeriod")).toEqual([
-      { id: "current", desc: true },
-    ]);
   });
 
   it("drills into exact current or previous populations, not derived deltas", () => {

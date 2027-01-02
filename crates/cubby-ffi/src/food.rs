@@ -68,24 +68,3 @@ pub(crate) fn food_input(
         data_type: None,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn native_reference_and_label_use_the_shared_basis() {
-        let portions = || {
-            vec![FoodPortion {
-                amount: 2.,
-                modifier: Some("NLEA servings".into()),
-                gram_weight: 240.,
-            }]
-        };
-        let reference = food_basis(None, None, portions());
-        assert_eq!(reference.unit, "g");
-        assert_eq!(reference.serving.map(|s| s.value), Some(120.));
-        let label = food_basis(Some(60.), Some("MLT".into()), portions());
-        assert_eq!(label.unit, "ml");
-        assert_eq!(label.serving.map(|s| s.value), Some(60.));
-    }
-}

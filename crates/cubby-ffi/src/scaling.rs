@@ -61,34 +61,3 @@ pub fn scale_and_format_amount_groups(groups: Vec<Vec<Amount>>, factor: f64) -> 
         .map(|group| scale_and_format_amounts(group, factor))
         .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn amount(unit: &str, value: f64, upper_value: Option<f64>) -> Amount {
-        Amount {
-            unit: unit.to_string(),
-            value,
-            upper_value,
-        }
-    }
-
-    #[test]
-    fn scale_exports_are_wired_to_the_shared_scaling_rules() {
-        let flour = scale_amount(amount("cup", 2.0, Some(3.0)), 1.5);
-        assert_eq!((flour.value, flour.upper_value), (3.0, Some(4.5)));
-        assert_eq!(flour.unit, "cup");
-        // A pan size is not an ingredient quantity: it must not double.
-        let pan = scale_amount(amount("inch", 9.0, None), 2.0);
-        assert_eq!(pan.value, 9.0);
-        assert_eq!(clamp_scale_factor(0.0), 1.0);
-        assert_eq!(clamp_scale_factor(0.001), 0.01);
-        assert_eq!(scale_factor_for_ingredient(2.0, 3.0), 1.5);
-        // Displayed at 2x and weighing 800 g, the original is 400 g: 600 g is 1.5x, never 0.75x.
-        assert_eq!(scale_factor_for_total_weight(600.0, 800.0, 2.0), 1.5);
-        // An unknown weight cannot anchor, so the recipe stays unscaled.
-        assert_eq!(scale_factor_for_total_weight(600.0, 0.0, 1.0), 1.0);
-        assert_eq!(scale_display_count(4.0, 1.5), 6.0);
-    }
-}

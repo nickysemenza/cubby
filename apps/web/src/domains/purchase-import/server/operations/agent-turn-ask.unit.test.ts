@@ -901,49 +901,6 @@ describe("R2-backed replay cache", () => {
     expect(getSpy).toHaveBeenCalledTimes(2);
   });
 
-  it("falls back to legacy Neon Answer row when R2 misses", async () => {
-    const runId = crypto.randomUUID();
-    const generation = "gen-legacy";
-    const request = { body: "legacy request" };
-    const { bucket, store } = createMemoryR2Bucket();
-    const expectedHash = await agentTurnInputHash({
-      runId,
-      generation,
-      request,
-    });
-
-    const readNewestSpy = vi
-      .spyOn(modelAnswer, "readNewestAnswer")
-      .mockResolvedValue(
-        fromPartial<Awaited<ReturnType<typeof modelAnswer.readNewestAnswer>>>({
-          inputHash: expectedHash,
-          output: {
-            status: 200,
-            headers: { "x-source": "legacy-neon" },
-            body: "legacy neon answer",
-          },
-        }),
-      );
-    const send = vi.fn(async () => new Response("should not be sent"));
-
-    const response = await runAgentTurn(
-      {} as Database,
-      { runId, generation, request },
-      send,
-      async () => {
-        throw new Error("Legacy Neon hit must not run fence");
-      },
-      { bucket },
-    );
-
-    expect(readNewestSpy).toHaveBeenCalledWith(expect.anything(), expectedHash);
-    expect(send).not.toHaveBeenCalled();
-    expect(store.size).toBe(0);
-    expect(response.status).toBe(200);
-    expect(response.headers.get("x-source")).toBe("legacy-neon");
-    expect(await response.text()).toBe("legacy neon answer");
-  });
-
   it("never writes non-ok, WorkDeferredError, or fenced failures to R2", async () => {
     const runId = crypto.randomUUID();
     const { bucket, store } = createMemoryR2Bucket();

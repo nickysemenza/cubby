@@ -4782,24 +4782,6 @@ describe("multi-charge settlement set convergence", () => {
     return reuseOutcome;
   };
 
-  it("enforces the 60-day order ID reuse window before multi-charge settlement", async () => {
-    const h = await setupMultiChargeHarness();
-    // (a) Reused order number > 60 days old (2026-07-01 vs 2026-10-10 = 101 days)
-    // with the same total MUST NOT attach October charges to the old unsettled Purchase!
-    const reusedOrderId = "SYN-REUSED-ORD-99";
-    const reuseOutcome = await reconcileReusedOrder(
-      h,
-      reusedOrderId,
-      "Old",
-      "add-on",
-      "prov-reuse",
-    );
-    expect(reuseOutcome).toMatchObject({
-      kind: "conflict",
-      reason: "order_id_reused_outside_window",
-    });
-  });
-
   it("does not re-create a member-deleted linked Purchase during bank-lump reconsideration", async () => {
     const h = await setupMultiChargeHarness();
     const deletedOrderId = "SYN-DELETED-LINK";

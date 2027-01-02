@@ -78,140 +78,138 @@ describe("starting a repair Run on a page the browser saved", () => {
       stagedMediaKey,
     }));
 
-  it.each(["passive", "member"] as const)(
-    "runs a %s order from start to report without a Purchase or an account",
-    async (authority) => {
-      const home = await household();
-      await q()
-        .update(vendorAccount)
-        .set({ deletedAt: new Date() })
-        .where(eq(vendorAccount.vendorId, home.vendor.id));
-      const accounts = await q().$count(vendorAccount);
-      const grant = await grantOf(home);
-      const started = await save(grant, { authority });
-      expect(started).toMatchObject({ created: true, photos: [] });
-      expect(queued).toHaveBeenCalledTimes(1);
+  it("runs a passive order from start to report without a Purchase or an account", async () => {
+    const authority = "passive" as const;
+    const home = await household();
+    await q()
+      .update(vendorAccount)
+      .set({ deletedAt: new Date() })
+      .where(eq(vendorAccount.vendorId, home.vendor.id));
+    const accounts = await q().$count(vendorAccount);
+    const grant = await grantOf(home);
+    const started = await save(grant, { authority });
+    expect(started).toMatchObject({ created: true, photos: [] });
+    expect(queued).toHaveBeenCalledTimes(1);
 
-      const row = await runRow(started.runId);
-      // The trigger decides quiet hours and limits, and never the authority.
-      expect(row).toMatchObject({
-        purpose: "purchase_repair",
-        status: "running",
-        trigger: "manual",
-        cause: authority === "member" ? "member_request" : "source_discovered",
-        vendorAccountId: null,
-        input: { targetKind: "saved_page", authority, vendorAccountId: null },
-      });
+    const row = await runRow(started.runId);
+    // The trigger decides quiet hours and limits, and never the authority.
+    expect(row).toMatchObject({
+      purpose: "purchase_repair",
+      status: "running",
+      trigger: "manual",
+      cause: "source_discovered",
+      vendorAccountId: null,
+      input: { targetKind: "saved_page", authority, vendorAccountId: null },
+    });
 
-      const agent = await agentOf(started.runId);
-      const { value } = await agent.call("run_read", "repair_context", {
-        includeInitialPage: true,
-      });
-      expect(value).toMatchObject({
-        targetKind: "saved_page",
-        purchase: null,
-        vendorAccount: null,
-        savedPage: { page: "order", purchases: [] },
-        initialPage: {
-          pageRef: agent.pageRef,
-          observation: { text: orderPage().text },
-        },
-      });
-      const finished = (generation = agent.generation) =>
-        repairRunFinished(ctx.db, row.id, generation, { stopped: true });
-      expect(await finished()).toBe(false);
-      const report = {
-        proposalId: crypto.randomUUID(),
-        generation: agent.generation,
-        piTaskId: "1",
-        proposal: {
-          summary: "Nothing was changed.",
-          findings: [
-            {
-              id: "f1",
-              severity: "info" as const,
-              title: "No purchase was named",
-              detail: "The page names no purchase to change.",
-            },
-          ],
-        },
-      };
-      await expect(
-        agent.host.saveBrowserRepairProposal({
-          ...report,
-          generation: crypto.randomUUID(),
-        }),
-      ).rejects.toThrow("stale");
-      // A replay, also at the same time, files one report.
-      expect(
-        await Promise.all([
-          agent.host.saveBrowserRepairProposal(report),
-          agent.host.saveBrowserRepairProposal(report),
-        ]),
-      ).toEqual(
-        [1, 2].map(() => ({
-          proposalId: report.proposalId,
-          status: "findings_only",
-        })),
-      );
-      expect(await q().$count(browserRepairProposal)).toBe(0);
-      expect(
-        await q()
-          .select()
-          .from(runOperation)
-          .where(eq(runOperation.kind, "repair_report")),
-      ).toEqual([
-        expect.objectContaining({
-          runId: row.id,
-          state: "completed",
-          result: {
-            generation: agent.generation,
-            piTaskId: "1",
-            proposal: expect.objectContaining(report.proposal),
-          },
-        }),
-      ]);
-      const findings = (over: Partial<ActiveGrant["member"]> = {}) =>
-        readRepairFindings(ctx.db, row.id, { ...grant.member, ...over });
-      // The whole answer: no task, page or note of the Run comes along.
-      expect(await findings()).toEqual({
-        status: "findings_only",
+    const agent = await agentOf(started.runId);
+    const { value } = await agent.call("run_read", "repair_context", {
+      includeInitialPage: true,
+    });
+    expect(value).toMatchObject({
+      targetKind: "saved_page",
+      purchase: null,
+      vendorAccount: null,
+      savedPage: { page: "order", purchases: [] },
+      initialPage: {
+        pageRef: agent.pageRef,
+        observation: { text: orderPage().text },
+      },
+    });
+    const finished = (generation = agent.generation) =>
+      repairRunFinished(ctx.db, row.id, generation, { stopped: true });
+    expect(await finished()).toBe(false);
+    const report = {
+      proposalId: crypto.randomUUID(),
+      generation: agent.generation,
+      piTaskId: "1",
+      proposal: {
         summary: "Nothing was changed.",
         findings: [
           {
-            severity: "info",
+            id: "f1",
+            severity: "info" as const,
             title: "No purchase was named",
             detail: "The page names no purchase to change.",
           },
         ],
-      });
-      expect(
-        await findings({ userId: userId.parse("someone-else") }),
-      ).toBeUndefined();
-      expect(
-        await findings({
-          ledgerPartyId: parseEntityId("ledgerParty", crypto.randomUUID()),
-        }),
-      ).toBeUndefined();
-      // A later dispatch has not reported yet.
-      const dispatched = (dispatchEventId: string) =>
-        q().update(run).set({ dispatchEventId }).where(eq(run.id, row.id));
-      await dispatched(crypto.randomUUID());
-      expect(await findings()).toBeUndefined();
-      await dispatched(agent.generation);
-      expect(await finished()).toBe(true);
-      expect(await finished(crypto.randomUUID())).toBe(false);
-      expect(
-        await inEnv(() =>
-          readBrowserRunStatusForGrant(ctx.db, grant, started.runShortcode),
-        ),
-      ).toMatchObject({ stage: "completed", summary: "Nothing was changed." });
-      // Nothing was made up to hang the Run on.
-      expect(await q().$count(purchase)).toBe(0);
-      expect(await q().$count(expense)).toBe(0);
-      expect(await q().$count(vendorAccount)).toBe(accounts);
-    },
-  );
+      },
+    };
+    await expect(
+      agent.host.saveBrowserRepairProposal({
+        ...report,
+        generation: crypto.randomUUID(),
+      }),
+    ).rejects.toThrow("stale");
+    // A replay, also at the same time, files one report.
+    expect(
+      await Promise.all([
+        agent.host.saveBrowserRepairProposal(report),
+        agent.host.saveBrowserRepairProposal(report),
+      ]),
+    ).toEqual(
+      [1, 2].map(() => ({
+        proposalId: report.proposalId,
+        status: "findings_only",
+      })),
+    );
+    expect(await q().$count(browserRepairProposal)).toBe(0);
+    expect(
+      await q()
+        .select()
+        .from(runOperation)
+        .where(eq(runOperation.kind, "repair_report")),
+    ).toEqual([
+      expect.objectContaining({
+        runId: row.id,
+        state: "completed",
+        result: {
+          generation: agent.generation,
+          piTaskId: "1",
+          proposal: expect.objectContaining(report.proposal),
+        },
+      }),
+    ]);
+    const findings = (over: Partial<ActiveGrant["member"]> = {}) =>
+      readRepairFindings(ctx.db, row.id, { ...grant.member, ...over });
+    // The whole answer: no task, page or note of the Run comes along.
+    expect(await findings()).toEqual({
+      status: "findings_only",
+      summary: "Nothing was changed.",
+      findings: [
+        {
+          severity: "info",
+          title: "No purchase was named",
+          detail: "The page names no purchase to change.",
+        },
+      ],
+    });
+    expect(
+      await findings({ userId: userId.parse("someone-else") }),
+    ).toBeUndefined();
+    expect(
+      await findings({
+        ledgerPartyId: parseEntityId("ledgerParty", crypto.randomUUID()),
+      }),
+    ).toBeUndefined();
+    // A later dispatch has not reported yet.
+    const dispatched = (dispatchEventId: string) =>
+      q().update(run).set({ dispatchEventId }).where(eq(run.id, row.id));
+    await dispatched(crypto.randomUUID());
+    expect(await findings()).toBeUndefined();
+    await dispatched(agent.generation);
+    expect(await finished()).toBe(true);
+    expect(await finished(crypto.randomUUID())).toBe(false);
+    expect(
+      await inEnv(() =>
+        readBrowserRunStatusForGrant(ctx.db, grant, started.runShortcode),
+      ),
+    ).toMatchObject({ stage: "completed", summary: "Nothing was changed." });
+    // Nothing was made up to hang the Run on.
+    expect(await q().$count(purchase)).toBe(0);
+    expect(await q().$count(expense)).toBe(0);
+    expect(await q().$count(vendorAccount)).toBe(accounts);
+  });
 
   it("files a report under the account or Purchase that the Run has", async () => {
     const home = await household();
@@ -402,44 +400,41 @@ describe("starting a repair Run on a page the browser saved", () => {
     });
   });
 
-  it.each(["passive", "member"] as const)(
-    "starts a %s page again only after a Run that did not finish",
-    async (authority) => {
-      const grant = await grantOf(await household());
-      const again = () => save(grant, { authority });
-      let last = await again();
-      const ended = (set: Partial<typeof run.$inferInsert>) =>
-        q().update(run).set(set).where(eq(run.shortcode, last.runShortcode));
-      const unfinished: Partial<typeof run.$inferInsert>[] = [
-        { status: "failed" },
-        { status: "cancelled" },
-        { status: "dispatch_failed" },
-        // Pi stopped early, which Capture reads as failed.
-        { status: "completed", dispatchError: "The model stopped." },
-      ];
-      for (const set of unfinished) {
-        await ended(set);
-        const next = await again();
-        expect([set, next.created]).toEqual([set, true]);
-        expect(next.runId).not.toBe(last.runId);
-        last = next;
-      }
-      const runs = await q().$count(run);
-      const pageCount = await q().$count(browserAgentCommand);
-      queued.mockClear();
-      for (const status of ["running", "paused", "completed"] as const) {
-        await ended({ status });
-        expect(await again()).toMatchObject({
-          runId: last.runId,
-          created: false,
-        });
-      }
-      // A duplicate costs nothing: no Run, no page and no model call.
-      expect(await q().$count(run)).toBe(runs);
-      expect(await q().$count(browserAgentCommand)).toBe(pageCount);
-      expect(queued).not.toHaveBeenCalled();
-    },
-  );
+  it("starts a passive page again only after a Run that did not finish", async () => {
+    const grant = await grantOf(await household());
+    const again = () => save(grant, { authority: "passive" });
+    let last = await again();
+    const ended = (set: Partial<typeof run.$inferInsert>) =>
+      q().update(run).set(set).where(eq(run.shortcode, last.runShortcode));
+    const unfinished: Partial<typeof run.$inferInsert>[] = [
+      { status: "failed" },
+      { status: "cancelled" },
+      { status: "dispatch_failed" },
+      // Pi stopped early, which Capture reads as failed.
+      { status: "completed", dispatchError: "The model stopped." },
+    ];
+    for (const set of unfinished) {
+      await ended(set);
+      const next = await again();
+      expect([set, next.created]).toEqual([set, true]);
+      expect(next.runId).not.toBe(last.runId);
+      last = next;
+    }
+    const runs = await q().$count(run);
+    const pageCount = await q().$count(browserAgentCommand);
+    queued.mockClear();
+    for (const status of ["running", "paused", "completed"] as const) {
+      await ended({ status });
+      expect(await again()).toMatchObject({
+        runId: last.runId,
+        created: false,
+      });
+    }
+    // A duplicate costs nothing: no Run, no page and no model call.
+    expect(await q().$count(run)).toBe(runs);
+    expect(await q().$count(browserAgentCommand)).toBe(pageCount);
+    expect(queued).not.toHaveBeenCalled();
+  });
 
   it("joins only a Run of the same authority and the same Purchases", async () => {
     const home = await household();

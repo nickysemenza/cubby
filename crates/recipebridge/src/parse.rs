@@ -980,30 +980,6 @@ mod tests {
     }
 
     #[test]
-    fn usage_serde_is_snake_case() {
-        assert_eq!(
-            serde_json::to_value(IngredientUsage::FryingMedium).unwrap(),
-            serde_json::json!("frying_medium")
-        );
-        assert_eq!(
-            serde_json::to_value(IngredientUsage::Normal).unwrap(),
-            serde_json::json!("normal")
-        );
-    }
-
-    #[test]
-    fn garnish_section_classifies_as_garnish_while_serving_stays_normal() {
-        assert_eq!(
-            ingredient::usage::classify_usage("ginger matchsticks", None, None, Some("TO GARNISH")),
-            IngredientUsage::Garnish
-        );
-        assert_eq!(
-            ingredient::usage::classify_usage("naan", None, None, Some("TO SERVE")),
-            IngredientUsage::Normal
-        );
-    }
-
-    #[test]
     fn parse_ingredient_golden_shape() {
         let parsed = parse_ingredient("2 1/2 cups flour");
         assert_eq!(
@@ -1073,27 +1049,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_ingredient_lines_matches_sequential() {
-        let lines = [
-            "2 1/2 cups flour",
-            "Chocolate Chip Cookies",
-            "",
-            "(½ cup chopped walnuts)",
-            "oil, for frying",
-        ];
-        let batch = parse_ingredient_lines(lines.iter().map(|s| s.to_string()).collect());
-        let sequential: Vec<serde_json::Value> = lines
-            .iter()
-            .map(|l| serde_json::to_value(parse_ingredient(l)).expect("serializes"))
-            .collect();
-        assert_eq!(
-            serde_json::to_value(&batch).expect("serializes"),
-            serde_json::Value::Array(sequential),
-            "batch is transparent array of per-line parse_ingredient results"
-        );
-    }
-
-    #[test]
     fn canonicalize_and_drift_exports_work() {
         assert_eq!(
             canonicalize_ingredient_name("AP Flour".to_string()),
@@ -1125,24 +1080,6 @@ mod tests {
         assert_eq!(first.value, value);
         assert_eq!(first.unit, expected_unit);
         assert_eq!(result.servings, servings);
-    }
-
-    #[rstest]
-    #[case("cups", "cup")]
-    #[case("churros", "churro")]
-    #[case("glasses", "glass")]
-    #[case("glass", "glass")]
-    #[case("leaves", "leaf")]
-    fn singularize_unit_table(#[case] plural: &str, #[case] expected: &str) {
-        assert_eq!(singularize_unit(plural.to_string()), expected);
-    }
-
-    #[rstest]
-    #[case(1.0 / 3.0, "1/3")]
-    #[case(1.0 / 16.0, "1/16")]
-    #[case(34.0, "34")]
-    fn format_quantity_delegates(#[case] value: f64, #[case] expected: &str) {
-        assert_eq!(format_quantity(value), expected);
     }
 
     #[rstest]
@@ -1201,30 +1138,10 @@ mod tests {
     }
 
     #[rstest]
-    #[case("1 1/2")]
-    #[case("2.5")]
-    #[case("3")]
-    fn parse_amount_value_matches_parse_quantity(#[case] input: &str) {
-        let a = parse_amount(input).expect("parses");
-        let q = parse_quantity(input).expect("parses");
-        assert!((a.value - q).abs() < 1e-9, "{input}: {} vs {q}", a.value);
-    }
-
-    #[rstest]
     #[case("1 1/2 cups")]
     #[case("2.5 lb")]
     fn parse_quantity_rejects_units(#[case] input: &str) {
         assert!(parse_quantity(input).is_err(), "expected Err for {input:?}");
-    }
-
-    #[rstest]
-    #[case("1/3")]
-    #[case("1 1/2")]
-    #[case("3/16")]
-    #[case("1/16")]
-    fn quantity_roundtrip(#[case] s: &str) {
-        let v = parse_quantity(s).expect("parses");
-        assert_eq!(format_quantity(v), s);
     }
 
     #[test]

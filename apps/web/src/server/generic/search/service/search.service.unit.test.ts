@@ -1,4 +1,3 @@
-import { searchHitSchema } from "@cubby/schemas/search";
 import { relatedSearchOutSchema } from "@cubby/schemas/search-related";
 import { testShortcode } from "@cubby/schemas/testing";
 import { fromPartial } from "@total-typescript/shoehorn";
@@ -11,7 +10,6 @@ import {
 } from "~/server/db/database-runtime";
 import { SEMANTIC_RELATED_MIN_SIMILARITY } from "~/server/generic/embedding/service/semantic/constants";
 import type { VectorStorePort } from "~/server/generic/embedding/service/semantic/vector-store";
-import { searchTerms } from "~/server/generic/search/repo/search-lexical";
 
 import { searchDocumentPdfs } from "./document-search.service";
 import {
@@ -46,19 +44,6 @@ const unavailableRelatedSearch: RelatedSearchPort = {
   },
   vectorStore: unavailableVectorStore,
 };
-
-describe("search query preparation", () => {
-  it("defaults omitted facts to an empty list and rejects more than three", () => {
-    expect(searchHitSchema.shape.facts.parse(undefined)).toEqual([]);
-    expect(
-      searchHitSchema.shape.facts.safeParse(["a", "b", "c", "d"]).success,
-    ).toBe(false);
-  });
-
-  it("normalizes terms and creates an ANDed prefix tsquery", () => {
-    expect(searchTerms("  Blue   TARP! ")).toEqual(["blue", "tarp"]);
-  });
-});
 
 describe("related search availability", () => {
   it("preserves unavailable diagnostics on the wire", async () => {

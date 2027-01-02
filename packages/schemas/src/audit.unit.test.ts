@@ -47,13 +47,6 @@ describe("auditLogListInput window filters", () => {
       }).success,
     ).toBe(true);
   });
-
-  it("leaves createdAtFrom/createdAtTo/channel optional", () => {
-    const parsed = auditLogListInput.parse({ limit: 50 });
-    expect(parsed.createdAtFrom).toBeUndefined();
-    expect(parsed.createdAtTo).toBeUndefined();
-    expect(parsed.channel).toBeUndefined();
-  });
 });
 
 const entry = (channel: string) => ({

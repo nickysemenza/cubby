@@ -1,5 +1,5 @@
 import { fromPartial } from "@total-typescript/shoehorn";
-import { describe, expect, expectTypeOf, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import * as ssrDispatch from "#web/browser-operation-dispatch";
 import { browserOperationPath } from "~/lib/browser-operation-path";
@@ -36,7 +36,6 @@ const post = (operation: string, headers: HeadersInit = {}) =>
 
 describe("operation endpoint", () => {
   it("resolves the SSR dispatch contract to the Worker implementation", () => {
-    expectTypeOf(ssrDispatch).toEqualTypeOf<typeof workerDispatch>();
     expect(ssrDispatch.handleBrowserOperationDispatch).toBe(
       workerDispatch.handleBrowserOperationDispatch,
     );

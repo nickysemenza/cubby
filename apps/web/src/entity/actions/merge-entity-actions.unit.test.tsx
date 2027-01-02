@@ -6,11 +6,7 @@ import { purchaseMergeEntityActionDefinition } from "~/domains/purchase/ui/plugi
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
 import type { EntityActionRow } from "./entity-actions";
-import {
-  kernelMergeEntityActionDefinition,
-  type MergeMutation,
-  useStagedMerge,
-} from "./merge-entity-actions";
+import { type MergeMutation, useStagedMerge } from "./merge-entity-actions";
 
 const keeper = {
   id: testShortcode("ingredient", "ING-4K7M"),
@@ -84,15 +80,6 @@ function PurchaseAvailabilityHarness() {
 }
 
 describe("merge entity actions", () => {
-  it("bounds every merge action to a selection of at least two", () => {
-    for (const definition of [
-      kernelMergeEntityActionDefinition,
-      purchaseMergeEntityActionDefinition,
-    ]) {
-      expect(definition).toMatchObject({ minSelection: 2, verb: "merge" });
-    }
-  });
-
   it("keeps a staged selection until the merge dialog executes its typed mutation", async () => {
     const merges: Array<{ keepId: string; mergeIds: string[] }> = [];
     const resolved: boolean[] = [];

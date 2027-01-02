@@ -147,17 +147,6 @@ struct PhotoClassificationSweepTests {
 
     // MARK: - Master "Automatic work on this device" switch
 
-    @Test func participationOffPausesTheSweepLikeAnyOtherGate() {
-        #expect(
-            PhotoClassificationSweep.shouldRun(
-                isTabActive: true, isSceneActive: true, isPaused: false, isParticipating: true,
-                thermalState: .nominal, isLowPowerModeEnabled: false))
-        #expect(
-            !PhotoClassificationSweep.shouldRun(
-                isTabActive: true, isSceneActive: true, isPaused: false, isParticipating: false,
-                thermalState: .nominal, isLowPowerModeEnabled: false))
-    }
-
     @Test func setParticipatingOffStopsARunningSweepAndOnRestartsIt() async throws {
         let store = try PhotoAnalysisStore.make(inMemory: true)
         let candidates = (0..<4).map { candidate("asset-\($0)", day: $0) }

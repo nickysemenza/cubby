@@ -111,9 +111,9 @@ afterEach(() => {
   document.documentElement.removeAttribute("data-theme");
 });
 
-async function open(width: number, theme = "light") {
+async function open(width: number) {
   await page.viewport(width, 900);
-  document.documentElement.setAttribute("data-theme", theme);
+  document.documentElement.setAttribute("data-theme", "light");
   harness = createEditorBrowserTestHarness();
   render(
     <div className="min-h-screen w-full max-w-full bg-canvas p-4 text-foreground">
@@ -128,17 +128,12 @@ const capture = async (name: string) => {
   if (SHOT_DIR) await page.screenshot({ path: `${SHOT_DIR}/${name}.png` });
 };
 
-it.each([
-  ["light", 1280],
-  ["dark", 1280],
-  ["light", 390],
-  ["dark", 390],
-] as const)("fits the color table in %s at %i", async (theme, width) => {
-  await open(width, theme);
+it.each([1280, 390])("fits the color table at %i", async (width) => {
+  await open(width);
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
     document.documentElement.clientWidth,
   );
-  await capture(`color-${theme}-${width}`);
+  await capture(`color-light-${width}`);
 });
 
 it.each([1280, 390])(

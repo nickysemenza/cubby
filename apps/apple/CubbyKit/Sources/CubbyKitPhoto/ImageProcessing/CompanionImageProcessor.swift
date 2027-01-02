@@ -104,6 +104,8 @@ public struct CompanionImageProcessor: Sendable {
     private let put: Put
     /// Test seam: the pool that bounds how many sources are decoded and lifted at once.
     var liftGate = PhotoVisionGate.subjectLifts
+    /// Test seam: caps the lifted cutout's longer side (defaults to `SubjectLift.maximumPixelSize`).
+    var maximumCutoutPixelSize = SubjectLift.maximumPixelSize
 
     public init(
         session: URLSession = .cubbyShared,
@@ -140,8 +142,15 @@ public struct CompanionImageProcessor: Sendable {
         let data = try await verifiedSourceData(for: source)
 
         // A queued lift holds only the compressed original, and transfers stay concurrent.
+        let maximumCutoutPixelSize = self.maximumCutoutPixelSize
         let cutout: Cutout
-        switch try await liftGate.withPermit(.background, { try await Self.cutOut(data, source: source) }) {
+        switch try await liftGate.withPermit(
+            .background,
+            {
+                try await Self.cutOut(
+                    data, source: source, maximumCutoutPixelSize: maximumCutoutPixelSize)
+            })
+        {
         case .finished(let result): return result
         case .lifted(let lifted): cutout = lifted
         }
@@ -171,7 +180,7 @@ public struct CompanionImageProcessor: Sendable {
     }
 
     private static func cutOut(
-        _ data: Data, source: CompanionImageSource
+        _ data: Data, source: CompanionImageSource, maximumCutoutPixelSize: Int
     ) async throws -> CutoutStep {
         let decodeStarted = ContinuousClock.now
         let file: PhotoFile
@@ -182,13 +191,13 @@ public struct CompanionImageProcessor: Sendable {
         } catch PhotoFile.Failure.unsupportedContentType {
             return .finished(.unsupportedFormat)
         }
-        let image = try file.thumbnail(maxPixelSize: maximumSourcePixelSize)
+        let image = try file.thumbnail(maxPixelSize: maximumCutoutPixelSize * 2)
         if isCutout(image) { return .finished(.alreadyTransparent) }
         let decodeMilliseconds = milliseconds(since: decodeStarted)
         let orientation = orientation(in: data)
         try Task.checkCancellation()
         let processingStarted = ContinuousClock.now
-        let lifted = try await SubjectLift.lift(image)
+        let lifted = try await SubjectLift.lift(image, maximumPixelSize: maximumCutoutPixelSize)
         guard lifted.foundSubject else { return .finished(.noSubject) }
         if let metrics = lifted.maskMetrics, metrics.rejectionReason != nil {
             return .finished(.notSuitable(metrics))

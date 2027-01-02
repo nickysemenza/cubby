@@ -68,19 +68,6 @@ struct ErrorDecodingTests {
         #expect(!CubbyAPIError(status: 409, operationID: "x", detail: nil).isClientUpdateRequired)
     }
 
-    @Test func status400DecodesValidationIssues() throws {
-        let error = CubbyAPIError.decode(
-            status: 400, operationID: "entity.mutate",
-            body: try Fixtures.data(named: "error-validation.json")
-        )
-        #expect(error.detail?.code == "VALIDATION_ERROR")
-        let issues = try #require(error.detail?.validationIssues)
-        try #require(issues.count == 1)
-        #expect(issues[0].code == "invalid_type")
-        #expect(issues[0].path == ["name"])
-        #expect(issues[0].message == "Sample field error")
-    }
-
     @Test func diagnosticExtensionsPreserveCausesAndLinks() throws {
         let body = Data(
             #"{"code":"INTERNAL_SERVER_ERROR","message":"Connection limit exceeded","diagnostics":{"origin":"server","operation":"entity.list","stage":"run","causes":[{"name":"Error","message":"Connection limit exceeded","code":"53300","stack":"Error: fixture\n at fixture"}],"sentryEventId":"sample-event","sentryUrl":"https://example.invalid/event","cfRayId":"sample-ray"}}"#

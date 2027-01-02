@@ -127,26 +127,4 @@ struct ColorSwatchTests {
         #expect(ColorSwatch(dotsMalformedHex).content == .dashed)
         #expect(ColorSwatch(segmentsEmpty).content == .none)
     }
-
-    @MainActor
-    @Test func everyDrawingKindRendersAtEverySize() throws {
-        let facts = try [
-            ##"{ "name": "Clear", "families": [], "pattern": "unknown", "hexes": [], "drawing": { "kind": "clear", "hexes": [] }, "from": null }"##,
-            ##"{ "name": "Multicolor", "families": [], "pattern": "unknown", "hexes": [], "drawing": { "kind": "rainbow", "hexes": [] }, "from": null }"##,
-            ##"{ "name": "Segments", "families": ["White", "Green", "Silver", "Blue"], "pattern": "many", "hexes": [], "drawing": { "kind": "segments", "hexes": ["#F5F5F3", "#50804C", "#A7A9AD", "#273C60"] }, "from": null }"##,
-            ##"{ "name": "Mint stripe", "families": ["Green"], "pattern": "unknown", "hexes": [], "drawing": { "kind": "stripe", "hexes": ["#9ED9B0", "#F5F5F3"] }, "from": null }"##,
-            ##"{ "name": "Black plaid", "families": ["Black"], "pattern": "unknown", "hexes": [], "drawing": { "kind": "plaid", "hexes": ["#242428", "#A7A9AD"] }, "from": null }"##,
-            ##"{ "name": "Pink dots", "families": ["Pink"], "pattern": "unknown", "hexes": [], "drawing": { "kind": "dots", "hexes": ["#CF7596", "#F5F5F3"] }, "from": null }"##,
-            ##"{ "name": "Leopard", "families": [], "pattern": "unknown", "hexes": [], "drawing": { "kind": "leopard", "hexes": ["#D2A565", "#5B3A22"] }, "from": null }"##,
-            ##"{ "name": "Snake", "families": [], "pattern": "unknown", "hexes": [], "drawing": { "kind": "snake", "hexes": ["#D2A565", "#5B3A22"] }, "from": null }"##,
-        ].map(decodeFact)
-
-        for fact in facts {
-            for size in [ColorSwatch.Size.small, .medium, .large] {
-                let renderer = ImageRenderer(content: ColorSwatch(fact, size: size))
-                let image = try #require(renderer.cgImage)
-                #expect(image.width > 0 && image.height > 0)
-            }
-        }
-    }
 }

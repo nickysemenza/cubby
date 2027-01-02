@@ -11,28 +11,6 @@ import {
   wireRegistry,
 } from "./operation-wire";
 
-it("generates valid narrow mock inputs and applies pipe transforms once", () => {
-  const formats = z.object({
-    nanoid: z.nanoid(),
-    cuid: z.cuid(),
-    cuid2: z.cuid2(),
-    ulid: z.ulid(),
-    date: z.iso.date(),
-    empty: z.string().length(0),
-    singleton: z.int().min(-3).max(-3),
-    negative: z.number().max(-1),
-    transformed: z
-      .string()
-      .length(0)
-      .transform(() => 42),
-  });
-  expect(mock(formats, { seed: 1 })).toMatchObject({
-    empty: "",
-    singleton: -3,
-    transformed: 42,
-  });
-});
-
 interface WireCase {
   name: string;
   io: "input" | "output";

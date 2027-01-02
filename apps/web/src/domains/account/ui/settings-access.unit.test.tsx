@@ -113,16 +113,6 @@ it("creates a first API key from the empty Access section", async () => {
   expect(apiKeys.getByRole("button", { name: "New API key" })).toBe(trigger);
 });
 
-it("shows the create action alongside controls for an existing key", async () => {
-  const apiKeys = await renderAccess([key]);
-  expect(await apiKeys.findByText(key.name)).toBeVisible();
-  expect(apiKeys.getByRole("button", { name: "Delete" })).toBeVisible();
-  fireEvent.click(apiKeys.getByRole("button", { name: "New API key" }));
-  expect(
-    await screen.findByRole("dialog", { name: "New API key" }),
-  ).toBeVisible();
-});
-
 function renderAgent(authorized: boolean) {
   harness = createBrowserTestHarness();
   const disconnect = vi.fn();

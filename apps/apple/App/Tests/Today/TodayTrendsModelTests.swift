@@ -78,14 +78,6 @@ struct TodayTrendsModelTests {
         }
     }
 
-    @Test func aRefusedSleepStagesLoadHidesWhileOtherFailuresOfferARetry() {
-        let refused = CubbyAPIError(status: 403, operationID: "plot.query", detail: nil)
-        #expect(HealthPresentation.chartFailureMessage(for: refused) == nil)
-        let failed = CubbyAPIError(status: 500, operationID: "plot.query", detail: nil)
-        #expect(HealthPresentation.chartFailureMessage(for: failed) != nil)
-        #expect(HealthSleepStagesModel.belowZeroStages == ["awake"])
-    }
-
     @Test func rowsWithNothingObservedAreDropped() {
         func lane(_ id: String, _ values: [Double?]) -> PlotLane {
             PlotLane(

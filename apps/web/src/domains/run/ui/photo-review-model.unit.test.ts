@@ -12,7 +12,6 @@ import {
   bulkApprovalNotice,
   classifyProposalAttention,
   followOwnSaves,
-  isStaleRevisionError,
   mergeGroups,
   moveImage,
   reviewOutcomeToasts,
@@ -793,15 +792,6 @@ describe("attention classification and bulk approval guards", () => {
     expect(preview.sides[0]?.riskyFacts).toContain("Size: M");
     expect(preview.sides[0]?.riskyFacts).toContain("Care: Wash cold");
     expect(preview.sides[1]?.photosAfter).toContain("1 label");
-  });
-
-  it("detects stale revision save errors", () => {
-    expect(
-      isStaleRevisionError(
-        new Error("Photo group review changed; reload before saving"),
-      ),
-    ).toBe(true);
-    expect(isStaleRevisionError(new Error("Name cannot be empty"))).toBe(false);
   });
 });
 

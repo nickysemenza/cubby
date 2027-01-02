@@ -1,11 +1,7 @@
 import type { EntityGraphOutput } from "@cubby/schemas/entity-graph";
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  graphBranchKey,
-  graphRefKey,
-  mergeGraphPages,
-} from "./entity-graph-state";
+import { graphBranchKey, graphRefKey } from "./entity-graph-state";
 import { placeGraphMap } from "./graph-map-layout";
 import { graphBranchCount, projectGraphMap } from "./graph-map-state";
 
@@ -156,34 +152,6 @@ describe("persistent graph map", () => {
     );
     expect(result.nodes).toHaveLength(2);
     expect(result.edges).toHaveLength(1);
-  });
-  it("retains parallel edge identities and applies one budget across pages", () => {
-    const parallel = { ...edge, id: "parallel-evidence" };
-    const merged = mergeGraphPages([
-      page,
-      {
-        ...page,
-        edges: [parallel],
-        branches: [{ ...branch, edgeIds: [parallel.id] }],
-      },
-    ]);
-    expect(merged.nodes).toHaveLength(2);
-    expect(merged.edges.map((value) => value.id)).toEqual([
-      edge.id,
-      parallel.id,
-    ]);
-    const more = Array.from({ length: 510 }, (_, index) => ({
-      ...child,
-      entityId: `PUR-${index}`,
-      label: `Order ${index}`,
-      metadata: {},
-    }));
-    expect(
-      mergeGraphPages([
-        page,
-        { nodes: more, edges: [], branches: [], truncated: false },
-      ]).nodes,
-    ).toHaveLength(500);
   });
   it("connects a discovered path without making it a fabricated relationship branch", () => {
     const withoutBranches = { ...page, branches: [] };

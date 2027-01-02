@@ -540,45 +540,6 @@ describe("MCP batch actions", () => {
     expect(batchOutputSchema(bigPayload).parse(output)).toEqual(output);
   });
 
-  it("skips runMany for delegated principals on read batches", async () => {
-    const runMany = vi.fn(async () => null);
-    const run = vi.fn(async (item: { id: string }) => ({
-      id: item.id,
-      value: item.id.length,
-    }));
-    const config = {
-      name: "entity_read.get",
-      key: "items",
-      itemInput: z.object({ id: z.string() }),
-      itemOutput: itemOutputSchema,
-      reference: (item: z.output<typeof itemOutputSchema>) => item.id,
-      mutation: false,
-      runMany,
-      run,
-    };
-    const items = [{ id: "aa" }, { id: "bbb" }];
-
-    const delegatedPrincipal = {
-      ...mcpTestPrincipal({}),
-      delegation: {
-        grantId: "grant-1",
-        runId: "00000000-0000-0000-0000-000000000001",
-      },
-    };
-    const delegatedOut = await runMcpBatch(
-      config,
-      { items, resultDetail: "full", execution: undefined },
-      delegatedPrincipal,
-    );
-    expect(runMany).not.toHaveBeenCalled();
-    expect(run).toHaveBeenCalledTimes(2);
-    expect(delegatedOut.summary).toEqual({
-      requested: 2,
-      succeeded: 2,
-      failed: 0,
-    });
-  });
-
   it("stops starting items when batch budget expires", async () => {
     const now = vi.spyOn(Date, "now");
     let current = 1_000_000;

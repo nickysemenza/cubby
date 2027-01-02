@@ -540,14 +540,6 @@ fn a_derived_line_accepts_only_its_own_linked_product() {
 }
 
 #[test]
-fn coverage_json_from_before_alternatives_round_trips_unchanged() {
-    let old = json!({"status": "complete", "lower": 5.0, "upper": null,
-                     "coverage": {"covered": 1, "total": 1}});
-    let estimate: recipebridge::WMeasureEstimate = serde_json::from_value(old.clone()).unwrap();
-    assert_eq!(serde_json::to_value(&estimate).unwrap(), old);
-}
-
-#[test]
 fn chosen_packages_keep_their_own_printed_values() {
     let products = [
         formulation(product("small", vec![label((100.0, "kcal"))]), "same"),

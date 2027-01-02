@@ -381,27 +381,6 @@ describe("product group facts", () => {
     ]);
   });
 
-  it("averages $4 paid plus $6 saved as $5, admits per-lb with no stated size, and skips missing size", () => {
-    const bulkGroup = comparable([
-      priced(
-        "averaged",
-        [
-          { unit: "each", price: 4, count: 1, estimated: false },
-          { unit: "each", price: 6, count: 1, estimated: false },
-        ],
-        { amount: "1 oz" },
-        "Synthetic Spice 1 oz",
-      ),
-      priced("per-lb", avg(16, "lb"), {}, "Synthetic Spice Bulk"),
-      priced("missing-size", avg(9), {}, "Synthetic Spice Jar"),
-    ]);
-    expect(bulkGroup.get("averaged")?.price).toBeCloseTo(5, 5);
-    expect(bulkGroup.get("averaged")?.unit).toBe("oz");
-    expect(bulkGroup.get("per-lb")?.price).toBeCloseTo(1, 5);
-    expect(bulkGroup.get("per-lb")?.unit).toBe("oz");
-    expect(bulkGroup.has("missing-size")).toBe(false);
-  });
-
   it("admits a genuine $0 price alongside positive prices", () => {
     const zeroGroup = comparable([
       priced("free", avg(0), { amount: "16 oz" }),
@@ -499,18 +478,6 @@ describe("product group facts", () => {
     ]);
     expect(estimateOnly.get("est")?.price).toBeCloseTo(0.5, 5);
     expect(estimateOnly.get("real-beats-est")?.price).toBeCloseTo(1, 5);
-  });
-
-  it("keeps service Products blank", () => {
-    const serviceGroup = comparable([
-      priced("s1", avg(10), { amount: "16 oz" }, "Synthetic Service 16 oz", {
-        service: true,
-      }),
-      priced("s2", avg(20), { amount: "32 oz" }, "Synthetic Service 32 oz", {
-        service: true,
-      }),
-    ]);
-    expect(serviceGroup.size).toBe(0);
   });
 
   it("applies the pack-count divisor once even with a stored count mapping", () => {

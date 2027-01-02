@@ -69,12 +69,14 @@ test("capture keeps pending role controls available and saves an explicitly sele
     const rows = z
       .object({
         items: z.array(
-          expenseOut.pick({ id: true, name: true, cost: true }).extend({
-            fields: expenseOut.shape.fields.pick({
-              lineKind: true,
-              productId: true,
+          expenseOut
+            .pick({ id: true, name: true, cost: true, future: true })
+            .extend({
+              fields: expenseOut.shape.fields.pick({
+                lineKind: true,
+                productId: true,
+              }),
             }),
-          }),
         ),
       })
       .parse(await listed.json()).items;
@@ -91,6 +93,11 @@ test("capture keeps pending role controls available and saves an explicitly sele
     future: true,
   });
   expect(planned.ok(), await planned.text()).toBe(true);
+  // The search projection can lag the update; the row offers "Mark purchased"
+  // only once it reads as planned.
+  await expect
+    .poll(async () => (await readSaved())?.future, { timeout: 15_000 })
+    .toBe(true);
   await gotoAuthenticatedPage(
     page,
     `/finance/expenses?q=${encodeURIComponent(name)}`,

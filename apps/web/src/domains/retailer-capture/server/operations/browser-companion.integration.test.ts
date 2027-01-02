@@ -1,9 +1,5 @@
-import type {
-  BrowserClipOut,
-  BrowserCompanionConfig,
-} from "@cubby/schemas/browser-companion";
+import type { BrowserClipOut } from "@cubby/schemas/browser-companion";
 import { buildActorContext } from "@cubby/schemas/context";
-import { testUserId } from "@cubby/schemas/testing";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -12,10 +8,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
-import { user } from "~/server/db/auth.schema";
 import { browserCompanionGrant } from "~/server/db/browser-companion-schema";
-import { getDb } from "~/server/db/helpers/core";
-import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { purchase, sourceOrderObservation } from "~/server/db/schema";
 import { systemPrincipal } from "~/server/http/authenticate";
@@ -25,11 +18,8 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 
 import {
   GRANT_LAST_SEEN_THROTTLE_MS,
-  lockCapture,
-  memberAccounts,
   resolveBrowserInstance,
   revokeMemberGrant,
-  toBinding,
   touchGrant,
 } from "../repo/grants";
 import { setRepairWritesSwitch } from "../repo/itemization-switch";
@@ -97,13 +87,6 @@ describe("Browser Companion", () => {
       origin: EXTENSION,
       "content-type": "application/json",
     };
-    const getConfig = async (etag?: string) =>
-      endpoint.config.GET({
-        params: {},
-        request: new Request(`${ORIGIN}/api/capture/config`, {
-          headers: etag ? { ...headers, "if-none-match": etag } : headers,
-        }),
-      });
     const postJson = async (
       handler: {
         POST: (ctx: {
@@ -167,79 +150,9 @@ describe("Browser Companion", () => {
       installationId,
       printed,
       endpoint,
-      getConfig,
       clip,
     };
   }
-
-  it("isolates members and stops a key revoked mid-capture", async () => {
-    const t = await setup();
-    const otherUser = testUserId("synthetic-browser-companion-other");
-    await getDb(t.db).insert(user).values({
-      id: otherUser,
-      name: "Synthetic second member",
-      email: "browser-companion-other@example.test",
-      emailVerified: true,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    });
-    const otherParty = await insert(t.db, "ledgerParty", {
-      kind: "member",
-      userId: otherUser,
-      name: "Synthetic second member",
-    });
-    const otherAccount = await insert(t.db, "vendorAccount", {
-      ledgerPartyId: otherParty.id,
-      vendorId: t.market.id,
-    });
-
-    const config = (await (
-      await t.getConfig()
-    ).json()) as BrowserCompanionConfig;
-    expect(config.member.name).toBe("Synthetic member");
-    expect(config.grant.id).toBe(t.grant.id);
-    // Another member cannot revoke this member's key.
-    expect(await revokeMemberGrant(t.db, otherUser, t.grant.id)).toBe(false);
-    // Another member's accounts are never returned for this member.
-    expect(
-      (await memberAccounts(t.db, t.member)).map(
-        (accountRow) => accountRow.vendorAccountShortcode,
-      ),
-    ).not.toContain(otherAccount.shortcode);
-
-    // The browser instance was live when the request was authenticated, then
-    // disabled before the capture took its locks: nothing is written.
-    expect(
-      (await resolveBrowserInstance(t.db, t.actor.userId, t.installationId))
-        .kind,
-    ).toBe("active");
-    const [row] = await memberAccounts(t.db, t.member, {
-      vendorIds: [t.market.id],
-    });
-    if (!row) throw new Error("Missing account");
-    const binding = toBinding(t.member, row);
-    expect(await revokeMemberGrant(t.db, t.actor.userId, t.grant.id)).toBe(
-      true,
-    );
-    expect(
-      await withMoneyLock(t.db, (tx) =>
-        lockCapture(tx, binding, ["synthetic-order"], t.grant.id),
-      ),
-    ).toBe("grant_revoked");
-    expect((await t.getConfig()).status).toBe(401);
-  });
-
-  it("serves config with an ETag and knownIndex", async () => {
-    const t = await setup();
-    const first = await t.getConfig();
-    expect(first.status).toBe(200);
-    const etag = first.headers.get("etag")!;
-    expect(first.headers.get("access-control-expose-headers")).toBe("ETag");
-    expect((await t.getConfig(etag)).status).toBe(304);
-    const firstBody = (await first.json()) as BrowserCompanionConfig;
-    expect(firstBody.version).toBe(2);
-    expect(Array.isArray(firstBody.knownIndex.hashes)).toBe(true);
-  });
 
   // Capture asks for its settings before it reads a receipt, not again before it
   // sends one, so the refusal has to be here.

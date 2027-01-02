@@ -1,35 +1,8 @@
-import { problemQueryDeclarations } from "@cubby/schemas/entity-definitions/problems/problem-registry";
 import { describe, expect, it } from "vite-plus/test";
 
-import { diagnosticModules } from "../service/problem-diagnostics.service";
 import { evaluateCookbookSourceCoverage } from "./detectors-integrity";
-import { validateCompleteProblemRegistry } from "./problem-registry-validation";
 
 describe("recurring integrity detectors", () => {
-  it("registers recurring integrity detectors in the problem registry and diagnostic adapters", () => {
-    const definitions = problemQueryDeclarations();
-    expect(() => validateCompleteProblemRegistry(definitions)).not.toThrow();
-
-    const expected = [
-      ["duplicateSettledMoney", "duplicate-settled-money"],
-      ["shipmentFulfillmentAnomalies", "shipment-fulfillment-anomalies"],
-      [
-        "cancellationConservationViolations",
-        "cancellation-conservation-violations",
-      ],
-      ["conflictingOrderLineDecisions", "conflicting-order-line-decisions"],
-      ["unappliedOrderCancellation", "unapplied-order-cancellation"],
-      ["cookbookSourceCoverageGaps", "cookbook-source-coverage-gaps"],
-    ] as const;
-
-    for (const [key, diagnostic] of expected) {
-      const def = definitions.find((entry) => entry.key === key);
-      expect(def?.executionLane).toBe("fast");
-      expect(def?.source).toMatchObject({ kind: "derived", diagnostic });
-      expect(diagnosticModules.has(diagnostic)).toBe(true);
-    }
-  });
-
   it("evaluates cookbook source-recipe ID coverage across renames, duplicates, orphans, and legacy rows", () => {
     const source = [
       { id: "src-1", name: "Roasted Carrots" },

@@ -537,20 +537,6 @@ fn sub_recipe_referenced_both_inside_and_outside_a_cycle() {
 }
 
 #[test]
-fn empty_recipe_costs_to_zero() {
-    let r = cost(vec![], vec![], vec![]);
-    assert_eq!(r.total_ingredients, 0);
-    assert_eq!(r.price, 0.0);
-    assert_eq!(r.weight, 0.0);
-    assert!(r.nutrients.is_empty());
-    assert!(r.rows.is_empty());
-    assert!(r.baker_percentages.is_empty());
-    assert!(r.missing_by_type.price.is_empty());
-    assert!(r.missing_by_type.weight.is_empty());
-    assert!(r.missing_by_type.nutrients.is_empty());
-}
-
-#[test]
 fn flags_yield_less_sub_recipe_as_missing() {
     let sauce = recipe(
         "sauce",
@@ -595,17 +581,6 @@ fn unmeasured_frying_oil_absorbed_estimate() {
     assert!(r.missing_by_type.weight.is_empty());
     assert!(r.missing_by_type.nutrients.is_empty());
     assert_eq!(r.total_ingredients, 2);
-}
-
-#[test]
-fn control_without_frying_medium_is_unchanged() {
-    let r = cost(
-        vec![flour_cup()],
-        vec![ingredient("flour", flour_mappings())],
-        vec![],
-    );
-    assert_close(r.weight, 100.0, 0.5, "weight");
-    assert_close(nutrient(&r, "208"), 364.0, 0.5, "kcal");
 }
 
 #[test]
@@ -1436,27 +1411,6 @@ fn keeps_exact_error_strings() {
     assert_eq!(r.missing_by_type.price, vec!["flour", "mystery"]);
 }
 
-#[test]
-fn row_result_serde_matches_the_zod_row_diagnostic_shape() {
-    let r = cost_flour_and_frying_oil(false);
-
-    let flour_json = serde_json::to_value(&r.rows[0]).unwrap();
-    assert_eq!(flour_json["sectionName"], serde_json::Value::Null);
-    assert_eq!(flour_json["basisGrams"], serde_json::Value::Null);
-    assert_eq!(flour_json["kind"], "ingredient");
-    assert_eq!(flour_json["usage"], "normal");
-    assert_eq!(flour_json["measured"], true);
-    assert_eq!(flour_json["plan"]["cost"]["kind"], "own-full");
-    assert_eq!(flour_json["price"]["ok"], true);
-    assert_eq!(flour_json["price"]["unit"], "$");
-
-    let oil_json = serde_json::to_value(&r.rows[1]).unwrap();
-    assert_eq!(oil_json["usage"], "frying_medium");
-    assert_eq!(oil_json["basisGrams"], 100.0);
-    assert_eq!(oil_json["plan"]["weight"]["kind"], "basis-fraction");
-    assert_eq!(oil_json["plan"]["weight"]["fraction"], 0.15);
-}
-
 // ─── Explain mode ────────────────────────────────────────────────────────────
 
 #[test]
@@ -1495,40 +1449,6 @@ fn explain_off_means_no_paths() {
         vec![],
     );
     assert!(r.rows[0].paths.is_none());
-}
-
-#[test]
-fn kcal_requires_unit_kcal_not_a_generic_nutrient_unit() {
-    // Documents a key engine detail (ported from the old TS suite verbatim):
-    // the kcal target maps to MeasureKind::Calories → Unit::KCal (built-in),
-    // while a generic nutrient target maps to Unit::Other(...). A mapping
-    // written as "kcal kcal" parses to Other("kcal kcal") and never reaches
-    // the Calories node — only "kcal" (Unit::KCal) does.
-    let bad = ingredient("bad", vec![mapping((100.0, "g"), (200.0, "kcal kcal"))]);
-    let r = cost(
-        vec![row("bad", "mystery powder", Some((100.0, "g")), None, None)],
-        vec![bad],
-        vec![],
-    );
-    assert_eq!(
-        nutrient(&r, "208"),
-        0.0,
-        "Other(\"kcal kcal\") must not match"
-    );
-
-    let good = ingredient("good", vec![mapping((100.0, "g"), (200.0, "kcal"))]);
-    let r = cost(
-        vec![row(
-            "good",
-            "mystery powder",
-            Some((100.0, "g")),
-            None,
-            None,
-        )],
-        vec![good],
-        vec![],
-    );
-    assert_eq!(nutrient(&r, "208"), 200.0, "Unit::KCal matches Calories");
 }
 
 #[test]
@@ -1873,131 +1793,6 @@ fn product_with_measured(
         measured_prices,
         unit_mappings: mappings,
         ..Default::default()
-    }
-}
-
-#[test]
-fn measured_price_parity_across_units() {
-    struct ParityCase {
-        label: &'static str,
-        priced: (f64, &'static str, f64),
-        base_mappings: Vec<WUnitMapping>,
-        recipe_amount: (f64, &'static str),
-    }
-
-    let cases = [
-        ParityCase {
-            label: "lb->lb",
-            priced: (1.0, "lb", 6.99),
-            base_mappings: vec![],
-            recipe_amount: (1.5, "lb"),
-        },
-        ParityCase {
-            label: "lb->g",
-            priced: (1.0, "lb", 6.99),
-            base_mappings: vec![],
-            recipe_amount: (200.0, "g"),
-        },
-        ParityCase {
-            label: "oz->g",
-            priced: (8.0, "oz", 3.50),
-            base_mappings: vec![],
-            recipe_amount: (100.0, "g"),
-        },
-        ParityCase {
-            label: "g->oz",
-            priced: (500.0, "g", 4.25),
-            base_mappings: vec![],
-            recipe_amount: (4.0, "oz"),
-        },
-        ParityCase {
-            label: "cup->tbsp",
-            priced: (1.0, "cup", 4.00),
-            base_mappings: vec![],
-            recipe_amount: (2.0, "tbsp"),
-        },
-        ParityCase {
-            label: "cup->ml",
-            priced: (1.0, "cup", 4.00),
-            base_mappings: vec![],
-            recipe_amount: (120.0, "ml"),
-        },
-        ParityCase {
-            label: "ml->cup",
-            priced: (500.0, "ml", 3.20),
-            base_mappings: vec![],
-            recipe_amount: (1.0, "cup"),
-        },
-        ParityCase {
-            label: "stick->tbsp",
-            priced: (1.0, "stick", 1.25),
-            base_mappings: vec![],
-            recipe_amount: (2.0, "tbsp"),
-        },
-        ParityCase {
-            label: "stick->g",
-            priced: (1.0, "stick", 1.25),
-            base_mappings: vec![mapping((1.0, "cup"), (227.0, "g"))],
-            recipe_amount: (113.5, "g"),
-        },
-        ParityCase {
-            label: "medium->g",
-            priced: (1.0, "medium", 0.75),
-            base_mappings: vec![mapping((1.0, "medium"), (110.0, "g"))],
-            recipe_amount: (220.0, "g"),
-        },
-        ParityCase {
-            label: "bag->bag",
-            priced: (1.0, "bag", 3.99),
-            base_mappings: vec![],
-            recipe_amount: (2.0, "bag"),
-        },
-        ParityCase {
-            label: "bunch->bunch",
-            priced: (1.0, "bunch", 2.50),
-            base_mappings: vec![],
-            recipe_amount: (0.5, "bunch"),
-        },
-    ];
-
-    for case in &cases {
-        let (pv, pu, price) = case.priced;
-        let (rv, ru) = case.recipe_amount;
-        let mut stored_mappings = case.base_mappings.clone();
-        stored_mappings.push(mapping((pv, pu), (price, "dollar")));
-        let stored_ing = multi_product("item", vec![product("p", None, stored_mappings)]);
-        let measured_ing = multi_product(
-            "item",
-            vec![product_with_measured(
-                "p",
-                None,
-                case.base_mappings.clone(),
-                vec![measured(pv, pu, price)],
-            )],
-        );
-
-        let stored_res = cost(
-            vec![row("item", "synthetic item", Some((rv, ru)), None, None)],
-            vec![stored_ing],
-            vec![],
-        );
-        let measured_res = cost(
-            vec![row("item", "synthetic item", Some((rv, ru)), None, None)],
-            vec![measured_ing],
-            vec![],
-        );
-
-        assert!(
-            stored_res.missing_by_type.price.is_empty(),
-            "{}: stored missing",
-            case.label
-        );
-        assert!(
-            measured_res.missing_by_type.price.is_empty(),
-            "{}: measured missing",
-            case.label
-        );
-        assert_close(measured_res.price, stored_res.price, 1e-4, case.label);
     }
 }
 

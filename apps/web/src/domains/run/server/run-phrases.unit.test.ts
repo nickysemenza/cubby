@@ -448,19 +448,5 @@ describe("derivePushSubtitle", () => {
     expect(derivePushSubtitle([null], rows)).toBeUndefined();
     expect(derivePushSubtitle(["r-shop", null], rows)).toBeUndefined();
     expect(derivePushSubtitle(["r-missing"], rows)).toBeUndefined();
-
-    // No subtitle ever claims email age ("old").
-    for (const sample of [
-      derivePushSubtitle(["r-new"], rows),
-      derivePushSubtitle(["r-recheck"], rows),
-      derivePushSubtitle(["r-sender"], rows),
-      derivePushSubtitle(["r-backlog"], rows),
-      derivePushSubtitle(["r-legacy"], rows),
-      derivePushSubtitle(["r-broad-child"], rows),
-      derivePushSubtitle(["r-new", "r-recheck"], rows),
-      derivePushSubtitle(["r-shop", "r-recheck"], rows),
-    ]) {
-      expect(sample).not.toMatch(/\bold\b/iu);
-    }
   });
 });

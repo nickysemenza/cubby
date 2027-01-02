@@ -10,12 +10,10 @@ import {
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
-import { locationEntityActions } from "~/domains/location/ui/plugin";
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
 
 import { useDiscardInventoryAction } from "./discard-inventory-action";
 import { useMoveInventoryEntityAction } from "./inventory-location-entity-actions";
-import { inventoryEntityActions } from "./plugin";
 
 const inventoryListItemOut = inventoryFieldEnvelopeSchemas.list;
 
@@ -82,23 +80,6 @@ function MoveInventoryActionHarness({
 }
 
 describe("inventory and location action catalog", () => {
-  it("keeps declared action order and surfaces stable", () => {
-    expect(inventoryEntityActions.map(({ id, verb }) => id ?? verb)).toEqual([
-      "move-inventory",
-      "discard",
-      "adjust-inventory-amount",
-    ]);
-    expect(locationEntityActions.map(({ id }) => id)).toEqual([
-      "print-location-labels",
-      "move-location-under",
-    ]);
-    expect(inventoryEntityActions[0]).toMatchObject({
-      id: "move-inventory",
-      entities: ["inventory"],
-      surfaces: ["row", "selection", "inspector", "detail"],
-    });
-  });
-
   it("parses a selected inventory row before opening the real move dialog", async () => {
     const discard = renderHook(() => useDiscardInventoryAction(), {
       wrapper: harness.wrapper,

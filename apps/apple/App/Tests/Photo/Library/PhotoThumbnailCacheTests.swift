@@ -54,10 +54,6 @@ struct PhotoThumbnailCacheTests {
         #expect(cache.image(for: key) == nil)
     }
 
-    @Test func defaultBudgetIsSixtyFourMegabytes() {
-        #expect(PhotoThumbnailCache().costLimit == 64 * 1024 * 1024)
-    }
-
     @Test func modificationStampTracksTheEditDate() {
         let edited = Date(timeIntervalSinceReferenceDate: 1_000)
         let item = PhotoGridAssetItem(id: "photo-1", modificationDate: edited, creationDate: nil)

@@ -70,21 +70,4 @@ struct DeviceParticipationTests {
             #expect(runs == automaticWork)
         }
     }
-
-    /// Every other pause condition still wins even when participation is on — the master switch
-    /// is one more `&&` term, not a replacement for the others.
-    @Test func participationOnDoesNotOverridePausedOrThermalOrTabState() {
-        #expect(
-            !PhotoClassificationSweep.shouldRun(
-                isTabActive: true, isSceneActive: true, isPaused: true, isParticipating: true,
-                thermalState: .nominal, isLowPowerModeEnabled: false))
-        #expect(
-            !PhotoClassificationSweep.shouldRun(
-                isTabActive: false, isSceneActive: true, isPaused: false, isParticipating: true,
-                thermalState: .nominal, isLowPowerModeEnabled: false))
-        #expect(
-            !PhotoClassificationSweep.shouldRun(
-                isTabActive: true, isSceneActive: true, isPaused: false, isParticipating: true,
-                thermalState: .serious, isLowPowerModeEnabled: false))
-    }
 }

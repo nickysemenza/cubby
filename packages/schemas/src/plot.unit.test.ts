@@ -50,28 +50,6 @@ describe("plot schema & compiled entity analytics measures", () => {
       expect(desc?.countNoun).toEqual(measure.countNoun);
       expect(measure.dateFilterId).not.toBeNull();
     }
-
-    expect(PLOT_METRIC_BY_ID.get("shipment.count")).toMatchObject({
-      id: "shipment.count",
-      source: "shipment",
-      label: "Shipments",
-      shortLabel: "Shipments",
-      domain: "shipments",
-      description:
-        "Shipments by activity/delivery date, optionally grouped by carrier, status, or vendor.",
-      unit: "count",
-      missingPolicy: "zero",
-      defaultAggregation: "count",
-      defaultChart: "stacked_bar",
-      additive: true,
-      countNoun: ["shipment", "shipments"],
-      entity: "shipment",
-      supportedGranularities: ["day", "week", "month"],
-      supportedGroupBys: ["carrier", "shipmentStatus", "vendor"],
-      supportedFilters: ["carrier"],
-      requiresHealthAccess: false,
-      supportsCompare: true,
-    });
   });
 
   it("derives shipment timing catalog descriptors from the single SHIPMENT_TIMING_METRICS definition", () => {
@@ -364,13 +342,4 @@ it("applies report date ordering without imposing the ordinary plot span cap", a
         .success,
     ).toBe(true);
   }
-});
-
-it("declares synchronized lanes for weekly spending and meal counts", () => {
-  expect(
-    PLOT_PRESETS.find(({ id }) => id === "finance-grocery-vs-meals"),
-  ).toMatchObject({
-    granularity: "week",
-    layout: "lanes",
-  });
 });

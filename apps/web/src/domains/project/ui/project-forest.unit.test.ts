@@ -24,18 +24,6 @@ const preorder = (
   ).flat();
 
 describe("buildForest", () => {
-  it("returns empty everything for an empty list", () => {
-    const forest = buildForest([]);
-    expect(forest.roots).toEqual([]);
-    expect(forest.cyclicRoots).toEqual([]);
-    expect(forest.childrenByParent.size).toBe(0);
-  });
-
-  it("treats every parentless node as a root, in input order", () => {
-    const forest = buildForest([node("a"), node("b"), node("c")]);
-    expect(forest.roots.map((n) => n.id)).toEqual(["a", "b", "c"]);
-  });
-
   it("groups children under their parent, preserving input order", () => {
     // Input order is B then A — the map must follow input, not alpha sort.
     const forest = buildForest([

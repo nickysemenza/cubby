@@ -116,8 +116,9 @@ subscription or [select an included credit route](#real-inference-with-simulated
 Use only cases authorized for that provider.
 
 ```sh
-NODE_ENV=test CUBBY_BROWSER_SUBSCRIPTION_EVAL=1 pnpm --dir apps/web test:postgres \
-  src/domains/purchase-import/server/operations/agent-services.integration.test.ts \
+NODE_ENV=test CUBBY_BROWSER_SUBSCRIPTION_EVAL=1 pnpm --dir apps/web exec node tooling/dev-services/test-services.ts -- \
+  vp test run --project live-eval \
+  src/domains/purchase-import/server/operations/agent-services-eval.live-eval.test.ts \
   -t "reads a private captured order" --silent=false
 ```
 
@@ -607,7 +608,7 @@ J2 · In a separate PostgreSQL regression, Shop restored two removed items after
 
 J2 · Local subscription with PostgreSQL and the member MCP transport, based on `b6e3ac4b08`. Four fictional orders each had two shipments and two similar variants. Pi read the saved context once and requested one simulated order page per case. Missing, partial and conflicting packing slips produced no proposed write in 8.16, 8.25 and 8.23 seconds. A complete slip produced the exact shipment, expense, product and quantity in 7.92 seconds. A simulated member accepted only the expected result. Two identical submissions created one membership. The second parcel stayed unresolved and removal restored the original contents. The timings cover Pi’s turn through its answer. They exclude the member decision, persistence and verification.
 
-Run locally with `CUBBY_BROWSER_SUBSCRIPTION_EVAL=1 pnpm --dir apps/web test:postgres src/domains/purchase-import/server/operations/agent-services.integration.test.ts -t 'checks Pi parcel proposals' --silent=false`. The fixture checks Pi’s answer against the shipment input schema. Production proposal routing, installed Chrome timing, model cost and a matched Codex comparison remain open.
+Run locally with `CUBBY_BROWSER_SUBSCRIPTION_EVAL=1 pnpm --dir apps/web exec node tooling/dev-services/test-services.ts -- vp test run --project live-eval src/domains/purchase-import/server/operations/agent-services-eval.live-eval.test.ts -t 'checks Pi parcel proposals' --silent=false`. The fixture checks Pi’s answer against the shipment input schema. Production proposal routing, installed Chrome timing, model cost and a matched Codex comparison remain open.
 
 J2 and G3 · Local subscription on the review changes based on `b994376a79`. The same two-variant case now exercises the real Pi proposal tool, the saved member decision, the shipment writer, MCP readback and Undo in disposable PostgreSQL. One run took 19.70 seconds across three model turns. Applying the saved decision in the coordinator took 14.06 seconds across two turns, with one context read and one browser read in each run. The browser response and immediate member approval were simulated. The clock stops at tool completion before independent readback and Undo. One pair cannot establish a percentile or an installed speedup.
 
@@ -2522,7 +2523,10 @@ the synthetic PostgreSQL fixture. The regular integration suite skips these
 model calls.
 
 ```sh
-CUBBY_BROWSER_SUBSCRIPTION_EVAL=1 pnpm --dir apps/web run test:postgres src/domains/purchase-import/server/operations/agent-services.integration.test.ts --silent=false -t "locates printed order numbers"
+CUBBY_BROWSER_SUBSCRIPTION_EVAL=1 pnpm --dir apps/web exec node tooling/dev-services/test-services.ts -- \
+  vp test run --project live-eval \
+  src/domains/purchase-import/server/operations/agent-services-eval.live-eval.test.ts \
+  --silent=false -t "locates printed order numbers"
 ```
 
 Require one successful read per linked Email, exact numbers and citations,

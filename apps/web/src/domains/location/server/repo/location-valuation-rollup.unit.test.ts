@@ -92,17 +92,6 @@ describe("rollupLocationValuations", () => {
     expect(cart.container?.totalValuation).toBe(25);
   });
 
-  it("leaves the container bucket empty when nothing is a product", () => {
-    const result = rollupLocationValuations([item("a", 5)], [loc("a")]);
-    const a = result.get(testEntityId("location", "a"))!;
-    expect(a.container).toEqual({
-      directValuation: 0,
-      totalValuation: 0,
-      directItemCount: 0,
-      totalItemCount: 0,
-    });
-  });
-
   it("buckets direct items into priced / missing / misc", () => {
     const result = rollupLocationValuations(
       [

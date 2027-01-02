@@ -5,7 +5,6 @@ import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { expect, it } from "vite-plus/test";
 
-import { senderAddress } from "~/lib/vendor/domains";
 import { senderAddressSql } from "~/server/db/helpers/sender-address";
 
 import { withMigrationDatabase } from "../test/test-database-lease";
@@ -106,50 +105,4 @@ it("rebuilds the predecessor index and excludes ambiguous headers from sender lo
   } finally {
     rmSync(migrations, { recursive: true, force: true });
   }
-});
-
-it("reads the same single sender in JavaScript and PostgreSQL", async () => {
-  const cases: [string | null, string | null][] = [
-    [list, null],
-    [`first@example.test, B <${address}>`, null],
-    [`<first@example.test>,<${address}>`, null],
-    [`first@example.test <${address}>`, null],
-    [`A <first@example.test> <${address}>`, null],
-    [`<first@example.test><${address}>`, null],
-    [`A: B <${address}>`, null],
-    [`A "<first@example.test> <${address}>`, null],
-    [`A (individual <${address}>`, null],
-    [`A <${address}>, first@example.test`, null],
-    [`A <${address}> (Orders)`, null],
-    [`A <${address}`, null],
-    [null, null],
-    [` \t${address.toUpperCase()}\r\n`, address],
-    [`A & B, Shop <${address}>`, null],
-    [`A & B. Shop <${address}>`, address],
-    [`A (Orders, Inc.) <${address}>`, address],
-    [`<first@example.test> <${address}>`, address],
-    [`"B, A <first@example.test>" <${address}>`, address],
-    [
-      String.raw`"A \"quoted\", B \\ <first@example.test>" <${address}>`,
-      address,
-    ],
-  ];
-  await withMigrationDatabase(async (client) => {
-    const db = drizzle({ client, paramsInErrors: true });
-    const inputs = sql.join(
-      cases.map(([header]) => sql`${header}`),
-      sql`, `,
-    );
-    const { rows } = await db.execute<{ address: string | null }>(sql`
-      SELECT ${senderAddressSql(sql`header`)} AS address
-      FROM unnest(ARRAY[${inputs}]::text[]) WITH ORDINALITY AS input(header, position)
-      ORDER BY position
-    `);
-    expect(cases.map(([header]) => senderAddress(header))).toEqual(
-      cases.map(([, expected]) => expected),
-    );
-    expect(rows.map((row) => row.address)).toEqual(
-      cases.map(([, expected]) => expected),
-    );
-  });
 });

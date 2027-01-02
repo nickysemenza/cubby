@@ -10,6 +10,7 @@ import {
 import { useState } from "react";
 import {
   afterEach,
+  beforeAll,
   beforeEach,
   describe,
   expect,
@@ -29,6 +30,10 @@ import { entityBrowserMutationResultSchema } from "~/server/entity-kernel/contra
 import { SidePanel } from "~/ui/surfaces/side-panel";
 
 import {
+  loadDialogFieldSuggestionProvider,
+  loadEntityEditorImages,
+} from "./dialog-lazy-loaders";
+import {
   DockedEditorHostProvider,
   useCreateDockedEditorHost,
 } from "./docked-editor-guard";
@@ -40,6 +45,14 @@ const expenseOut = expenseFieldEnvelopeSchemas.output;
 const vendorOut = vendorFieldEnvelopeSchemas.output;
 
 installFeatures();
+
+beforeAll(async () => {
+  await Promise.all([
+    import("./entity-edit-dialog-content"),
+    loadEntityEditorImages(),
+    loadDialogFieldSuggestionProvider(),
+  ]);
+});
 
 const vendorRecord = mock(vendorOut, {
   seed: 19,
@@ -294,16 +307,22 @@ describe("docked responsive record editor", { timeout: 15_000 }, () => {
     const bannerText = await screen.findByText("Upstream timeout");
     expect(bannerText).toBeVisible();
     expect(name).toHaveValue("Retained supplier");
-    await waitFor(() => {
-      const editor = document.querySelector("[data-docked-editor]");
-      expect(editor?.contains(document.activeElement)).toBe(true);
-    });
+    await waitFor(
+      () => {
+        expect(
+          screen.getByRole("button", { name: "Save changes" }),
+        ).toBeEnabled();
+        const editor = document.querySelector("[data-docked-editor]");
+        expect(editor?.contains(document.activeElement)).toBe(true);
+      },
+      { timeout: 5_000 },
+    );
 
     // Field validation error keeps the draft and focuses the refused field.
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     expect(await screen.findByText("Name is already taken")).toBeVisible();
     expect(name).toHaveValue("Retained supplier");
-    expect(name).toHaveFocus();
+    await waitFor(() => expect(name).toHaveFocus(), { timeout: 5_000 });
 
     // Retry succeeds after correction.
     fireEvent.change(name, { target: { value: "Fixed supplier" } });

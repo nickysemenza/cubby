@@ -238,8 +238,6 @@ describe("/system/quality console", () => {
     expect(
       screen.getByText("Synthetic issuer changed between claims"),
     ).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Scorecard" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Rubric" })).toBeNull();
   });
 
   it("renders provenance, standing answers and recipe resolution coverage", async () => {

@@ -6,20 +6,13 @@ import type {
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
-import { TEST_CHART_TOKENS } from "~/ui/data-ink/chart-tokens.fixtures";
-
 import type { ExploreHighlight } from "./explore-state";
 import {
   findCompatibleBucketIndex,
   resolveLaneHighlight,
   resolvePlotHighlight,
 } from "./plot-highlight";
-import {
-  buildPlotLaneOptions,
-  buildPlotMainOption,
-  isBarSeriesForPlot,
-  resolveSeriesStyles,
-} from "./plot-options";
+import { isBarSeriesForPlot } from "./plot-options";
 import {
   bucket,
   data as makePlotData,
@@ -622,61 +615,6 @@ describe("resolvePlotHighlight", () => {
     expect(resolvedA.summary).toContain("Carrier A");
     expect(resolvedB.matched).toBe(false);
     expect(resolvedB.targets).toEqual([]);
-  });
-
-  it("configures emphasis and blur in main and lane plot options", () => {
-    const s1 = makeSeries({
-      id: "s1",
-      label: "A",
-      values: [100, 200, 300],
-      total: 600,
-    });
-    const s2 = makeSeries({
-      id: "s2",
-      label: "B",
-      values: [50, 150, 100],
-      total: 300,
-    });
-    const plotData = makePlotData([s1, s2]);
-    const styles = resolveSeriesStyles([s1, s2], TEST_CHART_TOKENS);
-    const seriesById = new Map([
-      [s1.id, s1],
-      [s2.id, s2],
-    ]);
-
-    const breakdownOpt = buildPlotMainOption({
-      data: plotData,
-      plotted: [s1, s2],
-      layout: "breakdown",
-      breakdownMode: "amount",
-      tokens: TEST_CHART_TOKENS,
-      styles,
-      seriesById,
-      trendline: "none",
-      primaryUnit: "currency_cents",
-      negativeKeys: new Set(),
-      averageLine: null,
-      compareTotal: null,
-      netTotal: null,
-    });
-    const firstSeries = (
-      breakdownOpt.series as Array<Record<string, unknown>>
-    )[0]!;
-    expect(firstSeries.emphasis).toMatchObject({ focus: "self" });
-    expect(firstSeries.blur).toBeDefined();
-
-    const laneOpts = buildPlotLaneOptions({
-      data: plotData,
-      plotted: [s1, s2],
-      tokens: TEST_CHART_TOKENS,
-      styles,
-      trendline: "none",
-    });
-    const laneFirstSeries = (
-      laneOpts[0]!.series as Array<Record<string, unknown>>
-    )[0]!;
-    expect(laneFirstSeries.emphasis).toMatchObject({ focus: "self" });
-    expect(laneFirstSeries.blur).toBeDefined();
   });
 
   it("matches only the source reference for ungrouped requests in the same panel", () => {

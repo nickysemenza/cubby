@@ -1,7 +1,7 @@
 import { locationId } from "@cubby/schemas/identifiers";
 import { eq, sql } from "drizzle-orm";
 import { TEST_HOME_ID, withTestDb } from "tooling/test/test-setup";
-import { describe, expect, expectTypeOf, it } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
@@ -86,20 +86,6 @@ describe("keyed updates", () => {
       returning: ["id"],
       changes: [{ keyValue: first.id, patch: {} }],
     });
-    expectTypeOf(unchanged).toEqualTypeOf<
-      Pick<typeof location.$inferSelect, "id">[]
-    >();
-    expectTypeOf(changed).toEqualTypeOf<
-      Pick<
-        typeof location.$inferSelect,
-        | "shortcode"
-        | "notes"
-        | "tags"
-        | "lastBulkInventory"
-        | "parentId"
-        | "updatedAt"
-      >[]
-    >();
     expect(unchanged).toEqual([]);
   });
 

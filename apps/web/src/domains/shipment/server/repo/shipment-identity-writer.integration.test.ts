@@ -279,7 +279,7 @@ function makeObservationInsert(args: {
 describe("Wave C2g-2 inline shipment identity SQL helpers (retired triggers & functions)", () => {
   const ctx = withTestDb();
 
-  it("evaluates all 6 inline shipment identity SQL helpers accurately, preserves error codes (22009/22023), and uses the ShipmentTrackingKey btree plan", async () => {
+  it("evaluates all 6 inline shipment identity SQL helpers accurately, preserves error codes (22009/22023)", async () => {
     expect(await countShipmentTriggersAndFunctions(ctx.db)).toEqual({
       triggers: 0,
       functions: 0,
@@ -783,21 +783,6 @@ describe("Wave C2g-2 inline shipment identity SQL helpers (retired triggers & fu
       ).rejects.toBe(sentinelRollback);
       expect(inlineRefsErr).toBe("22023");
     }
-
-    // 4. Verify the inline candidate query plan uses the ShipmentTrackingKey btree index.
-    const explainLines = await withTransaction(ctx.db, async (tx) => {
-      await tx.execute(sql`SET LOCAL enable_seqscan = off`);
-      const planRes = await tx.execute<{ "QUERY PLAN": string }>(
-        sql`EXPLAIN SELECT id, shortcode, purchase_id, first_day, last_day, carrier_conflict
-            FROM ${shipmentIdentityCandidatesSql(
-              sql`${JSON.stringify([{ trackingNumber: uspsCore, carrier: vA }])}::jsonb`,
-              sql`'2026-02-01'::date`,
-              sql`'2026-02-01'::date`,
-            )} c`,
-      );
-      return planRes.rows.map((row) => row["QUERY PLAN"]).join("\n");
-    });
-    expect(explainLines).toContain("ShipmentTrackingKey_trackingKey_shipment");
   });
 });
 

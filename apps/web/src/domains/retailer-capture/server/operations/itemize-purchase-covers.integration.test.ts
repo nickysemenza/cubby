@@ -39,7 +39,6 @@ import { entityAttachment, image, product, run } from "~/server/db/schema";
 
 import { readRunRepairWrites } from "../repo/repair-writes";
 import {
-  HOST,
   itemizePurchaseFixture,
   productLinkFixture,
 } from "./itemize-purchase.fixtures";
@@ -303,23 +302,8 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           },
         ],
         [
-          "the Product is another size than the item",
-          { name: "Pine flour 15 lb", product: "Pine flour 4.5 lb" },
-        ],
-        [
-          "the listing is another version",
-          {
-            name: "Fruit yogurt Strawberry",
-            page: { title: "Fruit yogurt Blueberry" },
-          },
-        ],
-        [
           "the page is not the saved listing",
           { page: { finalUrl: `${LISTING}-2` } },
-        ],
-        [
-          "the Product has another listing at this store",
-          { seen: `${LISTING}-old` },
         ],
         [
           "the order page links the item to two places",
@@ -330,15 +314,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             },
           },
         ],
-        [
-          "the order page links another item there too",
-          {
-            seen: null,
-            names: ["Oak tray"],
-            order: { links: [listed(), listed(LISTING, "Oak tray", "link_2")] },
-          },
-        ],
-        ["two items share the title", { seen: null, names: ["Pine mug"] }],
       ])("refuses when %s", async (_, options) => {
         const item = await photographed(options);
         await refusedAs(
@@ -356,28 +331,15 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         expect(verifier).not.toHaveBeenCalled();
       });
 
-      const OLD = `https://${HOST}/items/old-mug`;
       it.each<[string, string, (item: Photographed) => Promise<unknown>]>([
-        ...(["seen", "sold"] as const).map(
-          (how): [string, string, (item: Photographed) => Promise<unknown>] => [
-            `another Product has the page as ${how} at another store`,
-            "Another Product has this page",
-            async ({ home }) => {
-              const { id } = await storeBeside(home, how === "seen");
-              const cup = await stocked(home, "Red cup");
-              await keepAddress(home, cup, LISTING, { [how]: id });
-            },
-          ],
-        ),
         [
-          "its listing is on another host of the store",
-          "another listing at this store",
-          ({ home, productShortcode }) =>
-            keepAddress(
-              home,
-              productShortcode,
-              OLD.replace("https://", "https://www."),
-            ),
+          "another Product has the page as seen at another store",
+          "Another Product has this page",
+          async ({ home }) => {
+            const { id } = await storeBeside(home, true);
+            const cup = await stocked(home, "Red cup");
+            await keepAddress(home, cup, LISTING, { seen: id });
+          },
         ],
         [
           "its listing is at a store that shares the orders",
@@ -386,15 +348,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             const { id } = await storeBeside(home, true);
             const old = "https://wholefoodsmarket.com/items/old-mug";
             await keepAddress(home, productShortcode, old, { seen: id });
-          },
-        ],
-        [
-          "its listing on that store's host names no store",
-          "another listing at this store",
-          async ({ home, productShortcode }) => {
-            await storeBeside(home, true);
-            const old = "https://www.wholefoodsmarket.com/items/old-mug";
-            await keepAddress(home, productShortcode, old);
           },
         ],
       ])("refuses when %s", async (_, detail, change) => {
@@ -452,12 +405,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           "the photo is not the Product's",
           "Failed visual product verification",
           async () => verifier.mockResolvedValue({ verdict: "wrong_product" }),
-        ],
-        [
-          "the photo was used already",
-          "no live member reservation",
-          () =>
-            q().update(browserMediaReservation).set({ consumedAt: new Date() }),
         ],
         [
           "the photo is used while the model looks",

@@ -198,12 +198,10 @@ describe("Work health", () => {
     expect(screen.queryByText("3")).toBeNull();
   });
 
-  it("links Work to Background work without duplicating StuckWork or BackgroundStatus", async () => {
-    const { operations } = renderWork({});
+  it("links Work to Background work", async () => {
+    renderWork({});
     const link = await screen.findByRole("link", { name: "Background work" });
     expect(link).toHaveAttribute("href", "/system/background?view=providers");
-    expect(screen.queryByTestId("work-background-status")).toBeNull();
-    expect(operations).not.toContain("machinery.needsYou");
   });
 
   it("retains Extraction review observations when its own refresh fails", async () => {

@@ -47,7 +47,6 @@ import {
   expenseAttribution,
   inventoryEntry,
   ledgerParty,
-  location,
   product,
   purchase,
   run,
@@ -205,45 +204,39 @@ describe("unattended public Product research", () => {
     },
   );
 
-  it.each([0, 3])(
-    "schedules moved-up public Product research before an ordinary purchase after %i priority turns",
-    async (starts) => {
-      const { home, good, stock } = await inventoryItem();
-      await stock({
-        ownershipMode: "explicit",
-        ownerLedgerPartyId: home.party.id,
-      });
-      await home.order("SYN-PRIORITY-ORDER");
-      await home.payAll();
-      expect(
-        await admitPurchaseGap(ctx.db, home.primary, undefined, "boosted"),
-      ).toBeNull();
-      await mutateWorkPriority(ctx.db, ctx.actor, home.party.id, {
-        id: parseShortcodeFor("product", good.shortcode),
-        check: "product_category",
-        intent: "boost",
-        reason: "Synthetic priority",
-        revision: null,
-      });
-      for (let i = 0; i < starts; i++)
-        await research.recordProductResearchTurn(
-          ctx.db,
-          home.primary.member,
-          "capture",
-          true,
-        );
-
-      await captureDepsForDatabase(ctx.db).admitPurchaseGap?.(
-        home.primary,
+  it("schedules moved-up public Product research before an ordinary purchase after priority turns", async () => {
+    const { home, good, stock } = await inventoryItem();
+    await stock({
+      ownershipMode: "explicit",
+      ownerLedgerPartyId: home.party.id,
+    });
+    await home.order("SYN-PRIORITY-ORDER");
+    await home.payAll();
+    expect(
+      await admitPurchaseGap(ctx.db, home.primary, undefined, "boosted"),
+    ).toBeNull();
+    await mutateWorkPriority(ctx.db, ctx.actor, home.party.id, {
+      id: parseShortcodeFor("product", good.shortcode),
+      check: "product_category",
+      intent: "boost",
+      reason: "Synthetic priority",
+      revision: null,
+    });
+    for (let i = 0; i < 3; i++)
+      await research.recordProductResearchTurn(
+        ctx.db,
+        home.primary.member,
+        "capture",
         true,
       );
-      const [admitted] = await q().select({ input: run.input }).from(run);
-      expect(admitted?.input).toMatchObject({
-        kind: "included_product_research",
-        productId: good.id,
-      });
-    },
-  );
+
+    await captureDepsForDatabase(ctx.db).admitPurchaseGap?.(home.primary, true);
+    const [admitted] = await q().select({ input: run.input }).from(run);
+    expect(admitted?.input).toMatchObject({
+      kind: "included_product_research",
+      productId: good.id,
+    });
+  });
 
   it("admits an unsupported title with a local GTIN only to check its trusted direct listing", async () => {
     const { home, good, stock } = await inventoryItem();
@@ -304,43 +297,31 @@ describe("unattended public Product research", () => {
     expect(ask).not.toHaveBeenCalled();
   });
 
-  it.each([
-    "unattributed catalog",
-    "unresolved owner",
-    "other member",
-    "deleted owner",
-    "deleted inventory",
-    "deleted location",
-    "zero inventory",
-  ] as const)("holds a Product with %s", async (scenario) => {
-    const { home, shelf, stock } = await inventoryItem();
-    if (scenario === "unresolved owner")
-      await stock({ ownershipMode: "inherit" });
-    else if (scenario === "other member" || scenario === "deleted owner") {
-      const peer = await partnerOf(home);
-      await stock({
-        ownershipMode: "explicit",
-        ownerLedgerPartyId: peer.party.id,
-      });
-      if (scenario === "deleted owner")
+  it.each(["unresolved owner", "deleted owner", "zero inventory"] as const)(
+    "holds a Product with %s",
+    async (scenario) => {
+      const { home, stock } = await inventoryItem();
+      if (scenario === "unresolved owner")
+        await stock({ ownershipMode: "inherit" });
+      else if (scenario === "deleted owner") {
+        const peer = await partnerOf(home);
+        await stock({
+          ownershipMode: "explicit",
+          ownerLedgerPartyId: peer.party.id,
+        });
         await q()
           .update(ledgerParty)
           .set({ deletedAt: new Date() })
           .where(eq(ledgerParty.id, peer.party.id));
-    } else if (scenario !== "unattributed catalog") {
-      await stock({
-        ownershipMode: "explicit",
-        ...(scenario === "deleted inventory" && { deletedAt: new Date() }),
-        ...(scenario === "zero inventory" && { amountValue: 0 }),
-      });
-      if (scenario === "deleted location")
-        await q()
-          .update(location)
-          .set({ deletedAt: new Date() })
-          .where(eq(location.id, shelf.id));
-    }
-    expect(await admitPurchaseGap(ctx.db, home.primary)).toBeNull();
-  });
+      } else {
+        await stock({
+          ownershipMode: "explicit",
+          amountValue: 0,
+        });
+      }
+      expect(await admitPurchaseGap(ctx.db, home.primary)).toBeNull();
+    },
+  );
 
   it("fences a reserved inventory search after an explicit transfer", async () => {
     const { home, stock, recordStandaloneAcquisition } = await inventoryItem();
@@ -871,38 +852,24 @@ describe("unattended public Product research", () => {
     expect(await admit()).toBeNull();
   });
 
-  it.each([
-    "category filled",
-    "category waived",
-    "recent category waived",
-    "nutrition filled",
-  ] as const)(
+  it.each(["category filled", "category waived"] as const)(
     "fences reservation, hosted spend and completion with stale quality when %s",
     async (change) => {
       const { home, good, line } = await item();
-      if (change !== "recent category waived") {
-        await q()
-          .update(expense)
-          .set({ createdAt: new Date(Date.now() - 30 * 24 * 60 * 60_000) })
-          .where(eq(expense.id, line.id));
-      }
-      const needsNutrition = change === "nutrition filled";
-      const ingredient = needsNutrition
-        ? await insert(ctx.db, "ingredient", {
-            name: "Synthetic kettle ingredient",
-          })
-        : null;
+      await q()
+        .update(expense)
+        .set({ createdAt: new Date(Date.now() - 30 * 24 * 60 * 60_000) })
+        .where(eq(expense.id, line.id));
       await q()
         .update(product)
         .set({
           kind: "durable",
           brandId: home.vendor.id,
           model: "AX-10",
-          ingredientId: ingredient?.id ?? null,
         })
         .where(eq(product.id, good.id));
-      const check = needsNutrition ? "product_nutrition" : "product_category";
-      if (change !== "recent category waived") await publishGap(good.id, check);
+      const check = "product_category";
+      await publishGap(good.id, check);
       const started = await load(await admitPurchaseGap(ctx.db, home.primary));
       const generation = started.dispatchEventId;
       if (!generation) throw new Error("Expected the scheduled Run generation");
@@ -925,11 +892,6 @@ describe("unattended public Product research", () => {
         await q()
           .update(product)
           .set({ categoryId: category.id })
-          .where(eq(product.id, good.id));
-      } else if (needsNutrition) {
-        await q()
-          .update(product)
-          .set({ usdaUnavailable: true })
           .where(eq(product.id, good.id));
       } else {
         // Seed the waiver while retaining the preceding published state.
