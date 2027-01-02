@@ -3,6 +3,7 @@ import {
   parseEntityId,
   parseShortcodeFor,
   type EmailId,
+  type LedgerPartyId,
   type PurchaseId,
   type ShopOrderId,
   type ShortcodeFor,
@@ -424,8 +425,8 @@ async function captureExists(
 
 async function activeMemberLedgerPartyIds(
   db: Database,
-  actorUserId: string,
-): Promise<string[]> {
+  actorUserId: ActorContext["userId"],
+): Promise<LedgerPartyId[]> {
   const rows = await getDb(db)
     .select({ id: ledgerParty.id })
     .from(ledgerParty)
@@ -485,7 +486,7 @@ export async function prepareSourceCapture(
     (await captureExists(db, sourceKey, source.checksum));
   if (captured && message.keyed) return;
   const [original] = await readRetainedMail(db, {
-    ledgerPartyIds: parties.map((row) => row.id),
+    ledgerPartyIds,
     orderMailIds: [message.orderMailId],
   });
   if (

@@ -105,7 +105,7 @@ export const TRACE_FILTER_OPTIONS: ReadonlyArray<{
   { value: "errors", label: "Errors" },
 ];
 
-export function isTraceFilter(value: string): value is TraceFilter {
+export function isTraceFilter(value: string | null): value is TraceFilter {
   return (
     value === "all" ||
     value === "thinking" ||

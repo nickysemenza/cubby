@@ -468,11 +468,6 @@ const outingCrud = createEntityCrud({
 
 export const readOutingById = outingCrud.getByID;
 
-/**
- * Called by `deleteByPolicy` before deleting Outing rows:
- * soft-deletes OutingSetArtist and OutingSetAttendance grandchildren and voids
- * any active RankingComparison rows referencing the outing's sets.
- */
 async function softDeleteOutingSetChildren(
   tx: DrizzleTransaction,
   setIds: readonly OutingSetId[],
@@ -511,6 +506,11 @@ async function softDeleteOutingSetChildren(
     );
 }
 
+/**
+ * Called by `deleteByPolicy` before deleting Outing rows:
+ * soft-deletes OutingSetArtist and OutingSetAttendance grandchildren and voids
+ * any active RankingComparison rows referencing the outing's sets.
+ */
 export const removeOutingChildren = async (
   tx: DrizzleTransaction,
   ids: OutingId[],

@@ -64,7 +64,7 @@ type DirectSpendingCategoryCounts = {
 };
 
 /** Counts live direct assignment edges pointing at one or more SpendingCategories. */
-export async function countDirectSpendingCategoryAssignments(
+async function countDirectSpendingCategoryAssignments(
   db: Database | DrizzleTransaction,
   ids: readonly EntityId<"spendingCategory">[],
 ): Promise<DirectSpendingCategoryCounts> {

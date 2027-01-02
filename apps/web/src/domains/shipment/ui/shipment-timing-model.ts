@@ -1160,9 +1160,9 @@ export function buildShipmentListUrl(opts: {
 }
 
 /**
- * Clamp a selected calendar bucket (`start..end`) to its originating query
- * bounds (`from..to`) so selecting a partial boundary bucket never expands a
- * filtered date range. Returns `null` when disjoint.
+ * Clamp an applied sub-range filter (`from..to`) to the active outer window
+ * (`bounds`) so a report filter cannot silently widen the query beyond the
+ * selected window. Returns `null` if the filter is absent or disjoint.
  */
 export function clampAppliedDateRange(
   range: { from: string; to: string } | null,

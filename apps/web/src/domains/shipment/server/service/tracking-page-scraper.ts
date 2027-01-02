@@ -378,7 +378,7 @@ function trackingExcerpt(text: string, limit: number) {
 function extractMarkupRead(
   document: WebFetchDocument,
   today: string,
-): JudgedPageRead | null {
+): Extract<JudgedPageRead, { kind: "json_ld" }> | null {
   if (document.format !== "html") return null;
   const markup = readMarkupParcels(document.body, today);
   return markup.parcels.length
@@ -395,7 +395,7 @@ function extractPageTextRead(
   expectedNumbers: readonly string[],
   today: string,
   trackingless: boolean,
-): JudgedPageRead | null {
+): Extract<JudgedPageRead, { kind: "page_text" }> | null {
   const parsed = parseTrackingPageText(
     markdown,
     expectedNumbers,

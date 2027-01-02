@@ -79,6 +79,8 @@ type WorkOperation = {
   completedAt: Date | null;
 };
 
+type PassObservation = RunHealth["debug"]["passes"][number];
+
 type StepDurationSample = {
   key: string;
   label: string;

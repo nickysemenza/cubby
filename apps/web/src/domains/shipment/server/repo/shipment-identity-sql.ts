@@ -1,5 +1,8 @@
 import { entitySchema } from "@cubby/schemas/entity";
-import { shipmentTimeBasis } from "@cubby/schemas/shipment-evidence";
+import {
+  shipmentTimeBasis,
+  type ShipmentEvidenceSource,
+} from "@cubby/schemas/shipment-evidence";
 import {
   SHIPMENT_IDENTITY_PERIOD_DAYS,
   SHIPMENT_TRACKING_GRAMMAR,
@@ -36,6 +39,12 @@ const PG_ERR_INVALID_DATETIME_SQL = sql.raw("'22007'");
 const PG_ERR_DATETIME_OVERFLOW_SQL = sql.raw("'22008'");
 const VENDOR_ENTITY_KIND_SQL = sql.raw(`'${entitySchema.enum.vendor}'`);
 const SOURCE_KIND_EMAIL_SQL = sql.raw("'email'");
+
+export const SMS_KINDS_IN_SQL = sql.raw(
+  (["sms_export", "sms_message"] satisfies ShipmentEvidenceSource["kind"][])
+    .map((v) => `'${v.replaceAll("'", "''")}'`)
+    .join(","),
+);
 
 /**
  * Inline SQL equivalent of `shipment_event_day(event jsonb) RETURNS date`.

@@ -71,12 +71,10 @@ import { startBrowserInvestigateFromGrant } from "./browser-repair";
 import {
   BROWSER_GRANT_HEADER,
   BROWSER_INSTANCE_HEADER,
+  createCaptureHandlers,
   type ActiveGrant,
 } from "./capture-endpoint";
-import {
-  captureDepsForDatabase,
-  createCaptureHandlers,
-} from "./capture-routes";
+import { captureDepsForDatabase } from "./capture-routes";
 import {
   admitProductCaptureResearch,
   readProductCaptureStatus,

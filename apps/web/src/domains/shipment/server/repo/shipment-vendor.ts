@@ -12,6 +12,7 @@ import {
 import { sql, type SQL } from "drizzle-orm";
 
 import { carrierFamilyName } from "~/domains/shipment/server/repo/carrier-recognition";
+import { SMS_KINDS_IN_SQL } from "~/domains/shipment/server/repo/shipment-identity-sql";
 import { shipmentSellerPeers } from "~/domains/shipment/server/repo/shipment-seller-peers";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -42,10 +43,6 @@ const SHIPMENT_INCOMING_PURPOSE_SQL = sqlEnumConstant(
   "incoming",
 );
 
-export const SMS_KINDS_IN_SQL = sqlStringListLiteral([
-  "sms_export",
-  "sms_message",
-] satisfies ShipmentEvidenceSource["kind"][]);
 const GENERIC_SENDER_ADDRESSES_IN_SQL = sqlStringListLiteral([
   ...GENERIC_SENDER_ADDRESSES,
 ]);

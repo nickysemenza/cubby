@@ -311,6 +311,9 @@ function PhotoStatus({ result }: { result: PhotoResult }) {
       <span className="text-muted-foreground">Existing photo preserved</span>
     );
   }
+  if (result.status !== "missing-bytes" && result.status !== "error") {
+    return null;
+  }
   return (
     <span className="text-warning-ink">
       {result.message}

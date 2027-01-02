@@ -1079,7 +1079,10 @@ export function runStepsBlocks(report: RunStepsReport): ReportBlock[] {
           : [],
     });
   });
-  return [records(rows, { title: "Steps" }), ...runPlanBlocks(report)];
+  return [
+    records(rows, { title: "Steps" }),
+    ...runPlanBlocks({ ...report, input: report.input }),
+  ];
 }
 
 function workProgressBlocks(

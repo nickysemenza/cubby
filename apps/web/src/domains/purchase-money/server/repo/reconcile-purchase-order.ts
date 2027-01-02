@@ -9811,11 +9811,9 @@ async function loadOrderCharges(
   > &
     Pick<
       Parameters<typeof planOrderSettlementSet>[0]["order"],
-      | "accepted"
-      | "purchaserId"
-      | "remainingCapacityMinor"
-      | "existingAllocations"
+      "accepted" | "remainingCapacityMinor" | "existingAllocations"
     > & {
+      purchaserId: LedgerPartyId | null;
       candidate: ExtractedOrderCandidate | null;
       payments: AttachUnallocatedOrderPaymentsInput["payments"];
       requiredTransactionId?: string;

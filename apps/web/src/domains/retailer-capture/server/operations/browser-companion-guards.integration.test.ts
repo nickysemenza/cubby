@@ -111,11 +111,11 @@ import {
 } from "../repo/product-evidence";
 import { readPurchaseStates } from "../repo/purchase-state";
 import { resolveStoreVendor } from "../repo/store-resolver";
-import { BROWSER_INSTANCE_HEADER } from "./capture-endpoint";
 import {
-  captureDepsForDatabase,
+  BROWSER_INSTANCE_HEADER,
   createCaptureHandlers,
-} from "./capture-routes";
+} from "./capture-endpoint";
+import { captureDepsForDatabase } from "./capture-routes";
 import { bookingCaptureHandlers } from "./clip-booking.fixtures";
 import { replayAliases } from "./clip-handler";
 import { ledgerCorroborates } from "./clip-vendor";
@@ -496,7 +496,9 @@ describe("Browser Companion guards", () => {
       { files: [file] },
     );
     expect(out.status).toBe(200);
-    const [{ stagedMediaKey }] = (out.body as BrowserMediaUploadOut).uploads;
+    const [upload] = (out.body as BrowserMediaUploadOut).uploads;
+    if (!upload) throw new Error("Expected staged upload");
+    const { stagedMediaKey } = upload;
     if (objects) {
       const [row] = await repositoryQueries(t.db)
         .select({ key: image.key })
@@ -2300,7 +2302,7 @@ describe("Browser Companion guards", () => {
       );
     const moneySnapshot = async (
       db: Awaited<ReturnType<typeof setup>>["db"],
-      purchaseId: string,
+      purchaseId: PurchaseId,
     ) => ({
       purchase: await repositoryQueries(db)
         .select()

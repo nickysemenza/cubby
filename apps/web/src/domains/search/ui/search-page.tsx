@@ -3,6 +3,7 @@ import type {
   groupedSearchOutSchema,
   SearchableEntity,
   SearchDestination,
+  SearchHit,
   SearchResultGroup,
   SearchType,
 } from "@cubby/schemas/search";
@@ -11,6 +12,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { cn } from "cn";
 import { uniq } from "es-toolkit";
 import {
+  type ReactNode,
   useCallback,
   useEffect,
   useId,
@@ -1465,7 +1467,7 @@ function SearchResultRowShell({
   children,
 }: {
   group: SearchResultGroup;
-  matchHit: SearchResultGroup["primary"];
+  matchHit: SearchHit;
   regionId: string;
   hasChildren: boolean;
   subtitleParts: readonly string[];

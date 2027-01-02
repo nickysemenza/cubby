@@ -600,7 +600,7 @@ export async function browseWorkRecords(
       totalCount: summary.totalKnown,
       pageIndex,
       pageSize,
-      hasNextPage: pageEnd < summary.totalKnown,
+      hasNextPage: (pageIndex + 1) * pageSize < summary.totalKnown,
       partialWarnings,
     };
   }
@@ -757,7 +757,7 @@ export async function browseWorkRecords(
     totalCount,
     pageIndex,
     pageSize,
-    hasNextPage: pageEnd < totalCount,
+    hasNextPage: (pageIndex + 1) * pageSize < totalCount,
     partialWarnings,
   };
 }

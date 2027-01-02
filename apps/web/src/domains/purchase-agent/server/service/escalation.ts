@@ -50,7 +50,7 @@ const answeredQuestions = z.array(
  * The work item a claim returned: its Email, else that claim call. Per-Email
  * budgets key on it, so re-claiming the same Email keeps what it spent.
  */
-export function claimedWorkItem(
+function claimedWorkItem(
   call: Pick<ToolCall, "id">,
   result: ToolExecutionResult,
 ): string {

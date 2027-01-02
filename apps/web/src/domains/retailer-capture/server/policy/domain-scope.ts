@@ -101,6 +101,19 @@ export function ownStoreDomain(host: string): string | null {
   return domain;
 }
 
+/**
+ * The tenant scope of a host on a shared platform: the one label directly
+ * under the platform domain (`acme.square.site` for
+ * `shop.acme.square.site`), or null on the bare platform host.
+ */
+function tenantScope(host: string, platform: string): string | null {
+  if (host === platform || !browserHostMatchesDomain(host, platform))
+    return null;
+  const labels = host.slice(0, -(platform.length + 1)).split(".");
+  const tenant = labels.at(-1);
+  return tenant && tenant !== "www" ? `${tenant}.${platform}` : null;
+}
+
 /** The narrowest safe scope for `domain` on `host`, or null. */
 function safeScope(host: string, domain: string): string | null {
   if (HOSTING_PLATFORM_DOMAINS.has(domain)) return tenantScope(host, domain);

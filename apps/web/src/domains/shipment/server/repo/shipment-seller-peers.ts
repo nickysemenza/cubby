@@ -12,7 +12,7 @@ import { senderAddressSql } from "~/server/db/helpers/sender-address";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import type { DerivedWrite } from "~/server/generic/derived/repo/write-targets";
 
-import { SMS_KINDS_IN_SQL } from "./shipment-vendor";
+import { SMS_KINDS_IN_SQL } from "./shipment-identity-sql";
 
 /**
  * Whether a write dropped the only name of what it used to reach: capture
