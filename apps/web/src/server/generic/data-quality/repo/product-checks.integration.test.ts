@@ -1,9 +1,10 @@
 import { entitySummary } from "@cubby/schemas/entity-summary";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseShortcodeFor, type ProductId } from "@cubby/schemas/identifiers";
 import { productFiltersSchema } from "@cubby/schemas/product";
 import { workQueueInput } from "@cubby/schemas/work-queue";
 import { memberCanWork } from "@cubby/schemas/work-queue-policy";
 import { sql } from "drizzle-orm";
+import { taxonomyShortcode } from "tooling/test/product-category-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -774,5 +775,54 @@ describe("stored Product quality", () => {
       nextAction: "use_signed_in_chrome",
       attemptedUrls: [],
     });
+  });
+
+  it("flags product_image for unstocked durables, software, and subscriptions while exempting pure services", async () => {
+    const gapsOf = async (id: ProductId) => {
+      await refresh();
+      const map = await loadDataQualities(ctx.db, "product", [id]);
+      return (map.get(id)?.gaps ?? []).map((g) => g.check);
+    };
+
+    const durableNoInv = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Synthetic historical durable without inventory",
+        categoryId: taxonomyShortcode("electronics"),
+        kind: "durable",
+      }),
+      ctx.actor,
+    );
+    const activeSoftware = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Synthetic active desktop app",
+        categoryId: taxonomyShortcode("software"),
+      }),
+      ctx.actor,
+    );
+    const activeSubscription = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Synthetic recurring bundle subscription",
+        categoryId: taxonomyShortcode("subscriptions"),
+      }),
+      ctx.actor,
+    );
+    const pureService = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Synthetic battery replacement service",
+        categoryId: taxonomyShortcode("services"),
+      }),
+      ctx.actor,
+    );
+
+    expect(await gapsOf(durableNoInv.entityId)).toContain("product_image");
+    expect(await gapsOf(activeSoftware.entityId)).toContain("product_image");
+    expect(await gapsOf(activeSubscription.entityId)).toContain(
+      "product_image",
+    );
+    expect(await gapsOf(pureService.entityId)).not.toContain("product_image");
   });
 });

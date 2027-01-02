@@ -710,6 +710,7 @@ export const ICONS = {
     sameGlyphAs: "infrastructure",
   },
   software: { iconify: "ph:app-store-logo", sfSymbol: "app.badge.checkmark" },
+  subscriptions: { iconify: "ph:repeat", sfSymbol: "repeat" },
   supplies: {
     iconify: "ph:toolbox",
     sfSymbol: "shippingbox.and.arrow.backward",

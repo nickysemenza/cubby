@@ -53,6 +53,78 @@ const GIFT_CARD_TITLE = /\b(?:e-?gift|gift)[\s-]*cards?\b/iu;
 const SERVICE_TITLE =
   /\b(?:membership|subscription|protection\s+plan|extended\s+warranty|installation\s+service|delivery\s+fee|service\s+fee)\b/iu;
 /**
+ * Unresolved mail-template variables (e.g. `@@totalCurrentPaidAndFreeStorageWithUnit@@`,
+ * `{{plan_name}}`, `${tier}`) collapse distinct tiers onto one literal string.
+ */
+const UNRESOLVED_TEMPLATE_TOKEN =
+  /@@[a-zA-Z0-9_.-]+@@|\{\{[^}]+\}\}|\$\{[^}]+\}|%\([^)]+\)[sd]/u;
+/**
+ * Bare subscription tier words with no service/product name (e.g.
+ * `"Individual (Automatic Renewal)"`, `"Family (Monthly)"`, `"Premier (Monthly)"`).
+ */
+const TIER_QUALIFIER_WORDS = new Set([
+  "automatic",
+  "auto",
+  "renewal",
+  "renew",
+  "monthly",
+  "annual",
+  "annually",
+  "yearly",
+  "weekly",
+  "quarterly",
+  "plan",
+  "tier",
+  "billing",
+  "subscription",
+  "membership",
+  "month",
+  "year",
+  "1",
+]);
+const BARE_TIER_WORDS = new Set([
+  "individual",
+  "family",
+  "premier",
+  "standard",
+  "basic",
+  "plus",
+  "pro",
+  "premium",
+  "student",
+  "duo",
+  "team",
+  "enterprise",
+  "personal",
+  "starter",
+  "essential",
+]);
+
+/** Whether a receipt title contains an unresolved template placeholder. */
+export const hasUnresolvedTitlePlaceholder = (title: string): boolean =>
+  UNRESOLVED_TEMPLATE_TOKEN.test(title);
+
+/** Whether a receipt title names only a generic subscription tier without the service. */
+export function isBareGenericTierTitle(title: string): boolean {
+  const tokens = title
+    .toLowerCase()
+    .replace(/[()[\]{}]/g, " ")
+    .match(/[\p{L}\p{N}]+/gu);
+  if (!tokens?.length) return false;
+  const substantive = tokens.filter(
+    (token) => !TIER_QUALIFIER_WORDS.has(token),
+  );
+  return substantive.length === 1 && BARE_TIER_WORDS.has(substantive[0]!);
+}
+
+/**
+ * Receipt titles that cannot safely auto-create or title-match a Product on
+ * their own because they omit the underlying product/tier identity.
+ */
+export const isAmbiguousReceiptTitle = (title: string): boolean =>
+  hasUnresolvedTitlePlaceholder(title) || isBareGenericTierTitle(title);
+
+/**
  * A weighed produce item's fractional printed weight (e.g. `(0.53 lb)`), kept
  * on the Expense but stripped from the Product name. Whole-integer package
  * sizes like `(5 lb)` are preserved.
@@ -63,6 +135,8 @@ const WEIGHED_SUFFIX = /\s*\(\d+\.\d+\s*lbs?\)$/iu;
 export const lineProductName = (title: string) =>
   title.trim().replace(WEIGHED_SUFFIX, "").trim();
 
-/** Whether a title names something to stock, not a service or a gift card. */
+/** Whether a title names something to stock, not a service, gift card, or ambiguous placeholder. */
 export const namesStock = (title: string) =>
-  !SERVICE_TITLE.test(title) && !GIFT_CARD_TITLE.test(title);
+  !SERVICE_TITLE.test(title) &&
+  !GIFT_CARD_TITLE.test(title) &&
+  !isAmbiguousReceiptTitle(title);

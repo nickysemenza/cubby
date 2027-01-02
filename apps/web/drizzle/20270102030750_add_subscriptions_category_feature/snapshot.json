@@ -1,0 +1,38 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "567a62d3-76a8-412e-84b3-0411fcfc5fee",
+  "prevIds": [
+    "d99c6c68-ed6e-465b-bc66-7e1a79bfe4e4"
+  ],
+  "footprints": [
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "ProductCategory"
+      ],
+      "writes": [
+        "s|ck|public.ProductCategory.ProductCategory_feature_check"
+      ],
+      "reads": [
+        "n|tbl|public.ProductCategory",
+        "n|sch|public",
+        "n|col|public.ProductCategory.feature",
+        "e|col|public.ProductCategory.feature"
+      ],
+      "sqlHash": "4f80131bb3f09fe1"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"ProductCategory\",\"ProductCategory_feature_check\"]",
+      "set": {
+        "value": "\"feature\" IS NULL OR \"feature\" IN ('food', 'books', 'music', 'tools', 'tool-consumables', 'tool-accessories', 'storage', 'hardware', 'electronics', 'software', 'subscriptions', 'services', 'household', 'supplies', 'apparel', 'planting')"
+      }
+    }
+  ]
+}

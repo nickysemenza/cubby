@@ -21,6 +21,7 @@ export const productCategoryFeatureValues = [
   "hardware",
   "electronics",
   "software",
+  "subscriptions",
   "services",
   "household",
   "supplies",
@@ -41,8 +42,13 @@ export const inventoryTagPresetList = z
 /** Service charges buy access or usage; their quantities never accumulate stock. */
 export const SERVICE_PRODUCT_FEATURES: readonly ProductCategoryFeature[] = [
   "software",
+  "subscriptions",
   "services",
 ];
+
+/** Pure services (repairs, utilities, obligations) do not require a dedicated product image. */
+export const IMAGE_EXEMPT_PRODUCT_FEATURES: readonly ProductCategoryFeature[] =
+  ["services"];
 
 export const isServiceProductCategory = (
   category: { feature: ProductCategoryFeature | null } | null | undefined,

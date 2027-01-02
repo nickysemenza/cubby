@@ -42,6 +42,7 @@ import {
   productRows,
 } from "~/domains/product/server/repo/repair-products";
 import {
+  isAmbiguousReceiptTitle,
   lineProductName,
   namesStock,
 } from "~/domains/purchase-import/server/policy/receipt-product";
@@ -829,7 +830,13 @@ async function weighListing(
   const folded = (name: SQL) =>
     sql`regexp_replace(lower(${name}), '[^[:alnum:]]+', '', 'g')`;
   const title = item.name.trim().toLowerCase();
-  const named = sql`${folded(sql`item.name`)} = ${folded(sql`${lineProductName(item.name)}::text`)}`;
+  const titleAmbiguous = isAmbiguousReceiptTitle(item.name);
+  const named = titleAmbiguous
+    ? sql`false`
+    : sql`${folded(sql`item.name`)} = ${folded(sql`${lineProductName(item.name)}::text`)}`;
+  const rememberedExpr = titleAmbiguous
+    ? sql`false`
+    : sql`item.id::text IN (SELECT id FROM title)`;
   // Every code this store may have issued, and this member's own sightings.
   // A stored address may be spelled otherwise, so each is read as the page's.
   const { rows } = await repositoryQueries(tx).execute<{
@@ -914,7 +921,7 @@ async function weighListing(
         ${effectiveFieldSql("productCategory", "ratingProfile", { id: sql`item."categoryId"` })} AS "ratingProfile",
         held.url, held.barcode, held.issued,
         held.words, held.digits, ${named} AS named,
-        item.id::text IN (SELECT id FROM title) AS remembered,
+        ${rememberedExpr} AS remembered,
         coalesce(strpos(CASE WHEN held.issued OR held.words !~ '^[0-9 ]{1,5}$'
             THEN ${printed.words}::text ELSE ${labelled}::text END,
             ' ' || held.words || ' ') > 0
