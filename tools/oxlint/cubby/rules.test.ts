@@ -99,6 +99,7 @@ beforeAll(() => {
         file.endsWith(".txt") &&
         (scope === "global" ||
           file.startsWith("require-soft-delete-filter-") ||
+          file === "no-ordinary-dialog-relative.txt" ||
           file === "no-ad-hoc-order-key.txt" ||
           file === "no-inline-display-format.txt" ||
           file === "no-swallowed-catch.txt"),
@@ -356,6 +357,34 @@ test("a notDeleted() predicate inside the subquery satisfies the guard", () => {
   );
 
   assert.deepEqual(diagnostics, []);
+});
+
+// Primitive paths are checked for static imports and re-exports.
+test("ordinary dialogs cannot bypass Overlay but triggers and confirmations remain available", () => {
+  const diagnostics = lintFixture(
+    "no-restricted-imports",
+    "no-ordinary-dialog-bypass.txt",
+    "eslint",
+  );
+  assert.deepEqual(
+    [
+      ...new Set(diagnostics.map(({ labels }) => labels[0]?.span.line ?? 0)),
+    ].sort((left, right) => left - right),
+    [1, 2, 3, 4, 10],
+  );
+});
+
+// Reuse the scoped harness so parallel Fallow scans exclude the temporary file.
+test("relative dialog imports resolve against the caller", () => {
+  const diagnostics = lintScopedFixture(
+    "no-restricted-imports",
+    "no-ordinary-dialog-relative.txt",
+    "eslint",
+  );
+  assert.deepEqual(
+    diagnostics.map((diagnostic) => diagnostic.labels[0]?.span.line),
+    [1, 2],
+  );
 });
 
 test("ui and clipboard rules reject unmigrated patterns", () => {

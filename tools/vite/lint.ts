@@ -37,6 +37,15 @@ const DEEP_RELATIVE_IMPORTS: ImportPattern[] = [
       "Avoid 3+ level relative imports (../../../*); use a workspace package (@cubby/*, cubby/*), subpath import (#web/*), or ~/ alias instead.",
   },
 ];
+const OVERLAY_MESSAGE =
+  "Use Overlay for ordinary dialogs/panels. DialogTrigger remains available. Specialized low-level surfaces require an exact-path exception in tools/vite/lint.ts.";
+const DIALOG_IMPORTS: ImportPattern[] = [
+  {
+    regex: "(?:^|/)(?:ui/)?primitives/(?:dialog|sheet)(?:\\.[cm]?[jt]sx?)?$",
+    allowImportNames: ["DialogTrigger"],
+    message: OVERLAY_MESSAGE,
+  },
+];
 const MODULE_MOCK_MESSAGE =
   "Replace module mocking with dependency injection through a real interface, service layer, or faithful test implementation.";
 const WEB_IMPORTS: ImportPattern[] = [
@@ -56,7 +65,7 @@ const LIST_QUERY_IMPORTS: ImportPattern[] = [
 ];
 
 // Overrides replace the rule options. Spread the patterns each scope inherits.
-const SOURCE_IMPORTS = [...DEEP_RELATIVE_IMPORTS];
+const SOURCE_IMPORTS = [...DEEP_RELATIVE_IMPORTS, ...DIALOG_IMPORTS];
 const WEB_SOURCE_IMPORTS = [...SOURCE_IMPORTS, ...WEB_IMPORTS];
 const SERVER_IMPORTS = [...WEB_SOURCE_IMPORTS, ...LIST_QUERY_IMPORTS];
 
@@ -510,6 +519,27 @@ export const lint: NonNullable<UserConfig["lint"]> = {
       rules: { "cubby/strict-spacing-scale": "error" },
     },
     {
+      // These surfaces own the dialog and sheet primitives.
+      files: [
+        "apps/web/src/ui/surfaces/overlay.tsx",
+        "apps/web/src/ui/surfaces/floating-inspector.tsx",
+        "apps/web/src/entity/entity-media/photo-viewer.tsx",
+        "apps/web/src/entity/relationships/graph-explorer.tsx",
+        "apps/web/src/entity/hooks/use-entity-preview.tsx",
+        "apps/web/src/ui/primitives/dialog.tsx",
+        "apps/web/src/ui/primitives/sheet.tsx",
+        "apps/web/src/ui/primitives/command.tsx",
+      ],
+      rules: {
+        "no-restricted-imports": [
+          "error",
+          {
+            patterns: [...DEEP_RELATIVE_IMPORTS, ...WEB_IMPORTS],
+          },
+        ],
+      },
+    },
+    {
       files: [
         "apps/web/src/routes/**/*.ts",
         "apps/web/src/routes/**/*.tsx",
@@ -596,7 +626,7 @@ export const lint: NonNullable<UserConfig["lint"]> = {
       files: TEST_FILES,
       rules: {
         "cubby/no-pnpm-in-tests": "error",
-        "no-restricted-imports": ["error", { patterns: DEEP_RELATIVE_IMPORTS }],
+        "no-restricted-imports": ["error", { patterns: SOURCE_IMPORTS }],
       },
     },
     {

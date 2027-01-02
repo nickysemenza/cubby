@@ -453,13 +453,8 @@ test("enforces banned imports with the same owner exceptions as the source tree"
       ],
       [
         `${web}/ui/surfaces/overlay.tsx`,
-        'import { Dialog } from "@base-ui/react";\nexport { Dialog } from "@base-ui/react/dialog";\nexport { Dialog as PrimDialog } from "~/ui/primitives/dialog";\nexport { Sheet } from "~/ui/primitives/sheet";',
+        'import { Dialog } from "@base-ui/react";\nexport { Dialog } from "@base-ui/react/dialog";',
         [],
-      ],
-      [
-        `${web}/dialog-caller.tsx`,
-        'import { DialogTrigger } from "~/ui/primitives/dialog";\nimport { Dialog } from "~/ui/primitives/dialog";\nimport { Sheet } from "~/ui/primitives/sheet";\nexport const x = [DialogTrigger, Dialog, Sheet];',
-        ["2:dialog-primitive", "3:dialog-primitive"],
       ],
       [
         `${web}/field.tsx`,
@@ -494,7 +489,7 @@ test("enforces banned imports with the same owner exceptions as the source tree"
       [
         `${web}/server/pool.ts`,
         'import { Pool } from "pg";\nimport type { Pool as PoolType } from "pg";\nimport pg from "pg";\nexport const p = new pg.Pool();',
-        ["1:pool", "4:pool-call"],
+        ["1:pool", "3:pool", "4:pool-call"],
       ],
       [
         `${web}/server/db.ts`,

@@ -3,7 +3,7 @@ import {
   type RecordMaintenanceOccurrenceInput,
   maintenanceOccurrenceOut,
 } from "@cubby/schemas/household-maintenance";
-import { runEntityId, userId } from "@cubby/schemas/identifiers";
+import { userId } from "@cubby/schemas/identifiers";
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { eq } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
@@ -18,7 +18,6 @@ import {
   PURCHASE_AGENT_OAUTH_CLIENT_ID,
   findActivePurchaseAgentGrant,
 } from "~/domains/run/server/repo/agent-auth";
-import { loadRunScope } from "~/domains/run/server/repo/run-control";
 import { readTask } from "~/domains/task/server/repo/crud";
 import { MCP_RESOURCE, OAUTH_ISSUER } from "~/lib/auth-constants";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
@@ -27,9 +26,9 @@ import { getDb } from "~/server/db/helpers/core";
 import { auditLog, run, task } from "~/server/db/schema";
 import {
   createAuthenticator,
-  delegatedRunHolds,
   isChallenge,
   MCP_AUTH,
+  productionDelegationHolds,
   systemPrincipal,
 } from "~/server/http/authenticate";
 import {
@@ -464,27 +463,7 @@ describe("connected maintenance authority over MCP", () => {
               purchaseAgentModel: "synthetic-model",
             }
           : null,
-      delegationHolds: async (context, delegation, resolvedParty) => {
-        const actorUserId = context.actorContext.userId;
-        const activeGrant = await findActivePurchaseAgentGrant(
-          context.db,
-          actorUserId,
-          delegation.grantId,
-        );
-        if (!activeGrant) return false;
-        const [scope, resolved] = await Promise.all([
-          loadRunScope(context.db, runEntityId.parse(delegation.runId)),
-          resolvedParty !== undefined ? resolvedParty : context.currentParty(),
-        ]);
-        return (
-          scope.public.status === "running" &&
-          scope.deletedAt === null &&
-          scope.retiredAt === null &&
-          Boolean(delegation.generation) &&
-          scope.public.dispatchEventId === delegation.generation &&
-          delegatedRunHolds(scope, actorUserId, resolved)
-        );
-      },
+      delegationHolds: productionDelegationHolds,
     });
     const delegatedServe: McpServe = async (request, progress) => {
       const principal = await delegatedAuthenticate(request, MCP_AUTH, {

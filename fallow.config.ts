@@ -76,12 +76,14 @@ export const D_OPERATIONS_SQL_RATCHET = [
 // First matching zone wins. Keep role folders and composition roots above broader zones.
 const ZONES = [
   webZone("roots", "server/entity-kernel/{plugins,scaffolds}.ts"),
-  webZone(
-    "test-helpers",
-    "server/testing/**",
-    "lib/test/**",
-    "**/*.fixtures.{ts,tsx}",
-  ),
+  {
+    name: "test-helpers",
+    patterns: [
+      "apps/web/src/server/testing/**",
+      "apps/web/src/lib/test/**",
+      "**/*.fixtures.*",
+    ],
+  },
   webZone(
     "d-policy",
     "domains/*/server/policy.*",
@@ -704,15 +706,6 @@ const config: FallowConfig = {
           message: DIALOG_MESSAGE,
         },
         {
-          id: "dialog-primitive",
-          kind: "banned-import",
-          specifiers: ["~/ui/primitives/dialog", "~/ui/primitives/sheet"],
-          files: [],
-          exclude: DIALOG_EXCLUDES,
-          allowNames: ["DialogTrigger"],
-          message: DIALOG_MESSAGE,
-        },
-        {
           id: "tests",
           kind: "banned-import",
           specifiers: ["vitest", "vite-plus/test", "@cubby/schemas/testing"],
@@ -729,9 +722,11 @@ const config: FallowConfig = {
           exclude: [
             "**/*.{test,spec}.{ts,tsx}",
             "apps/web/src/server/db.ts",
+            "apps/web/src/server/db/db-pg-client.ts",
+            "apps/web/src/server/db/db-pg-tracing.ts",
             "apps/web/tooling/db/postgres-pool.ts",
           ],
-          denyNames: ["Pool"],
+          denyNames: ["Pool", "default"],
           ignoreTypeOnly: true,
           message:
             "Use the shared PostgreSQL pool/lease helpers (`tooling/db/postgres-pool.ts`, `tooling/test/test-database-lease.ts`, or `server/db.ts`) instead of a raw pg Pool.",

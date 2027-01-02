@@ -20,6 +20,8 @@ const GLOBALS = "eslint/no-restricted-globals";
 const importBans: Record<string, (options: Options) => boolean> = {
   deepRelative: (o) =>
     !!o.patterns?.some((p) => p.regex === "^(?:\\.\\./){2,}\\.\\.(?:/|$)"),
+  dialog: (o) =>
+    !!o.patterns?.some((p) => p.regex?.includes("primitives/(?:dialog")),
   web: (o) => !!o.patterns?.some((p) => p.regex?.startsWith("^d3")),
   listScaffold: (o) =>
     !!o.patterns?.some((p) => p.regex?.includes("db/helpers/query")),
@@ -51,7 +53,7 @@ function effective(path: string, rule: string) {
 
 const bans = <T>(checks: Record<string, (value: T) => boolean>, value: T) =>
   Object.keys(checks).filter((name) => checks[name]!(value));
-const always = ["deepRelative"];
+const always = ["deepRelative", "dialog"];
 const web = [...always, "web"];
 const server = [...web, "listScaffold"];
 
@@ -70,8 +72,8 @@ const importCases: Record<string, string[]> = {
     "agentAllowlist",
   ],
   "apps/web/src/ui/primitives/button.tsx": web,
-  "apps/web/src/ui/primitives/dialog.tsx": web,
-  "apps/web/src/ui/surfaces/overlay.tsx": web,
+  "apps/web/src/ui/primitives/dialog.tsx": ["deepRelative", "web"],
+  "apps/web/src/ui/surfaces/overlay.tsx": ["deepRelative", "web"],
   "apps/web/generator/icons.ts": always,
   "packages/schemas/src/entity-definitions/product.entity.ts": always,
   "apps/web/src/server/db/helpers/query.unit.test.ts": always,
@@ -127,7 +129,7 @@ test("every property scope keeps the shared bans it inherits", () => {
   );
 });
 
-test("every import override keeps deep-relative bans and places negated allowlists last", () => {
+test("only the owning modules drop the primitive dialog ban", () => {
   for (const { files, rules = {} } of [
     { files: [], rules: lint.rules },
     ...lint.overrides,
@@ -135,7 +137,12 @@ test("every import override keeps deep-relative bans and places negated allowlis
     if (!(IMPORTS in rules)) continue;
     const [, options] = rules[IMPORTS] as [string, Options];
     const missing = always.filter((name) => !importBans[name]!(options));
-    assert.deepEqual(missing, [], files.join(", "));
+    const owner =
+      files.includes("apps/web/src/ui/primitives/dialog.tsx") ||
+      files.includes("apps/web/src/ui/surfaces/overlay.tsx")
+        ? ["dialog"]
+        : [];
+    assert.deepEqual(missing, owner, files.join(", "));
     // A negated group ends Oxlint's pattern scan, so an allowlist goes last.
     const groupIndex = options.patterns!.findIndex((p) =>
       p.group?.some((glob) => glob.startsWith("!")),

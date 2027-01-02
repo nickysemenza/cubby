@@ -426,11 +426,10 @@ pub(crate) mod test_fixtures {
 }
 
 // Golden tests — drift tripwires for the ingredient crate's unit-conversion
-// surface (pinned by exact git rev). `detect_unit_mapping_islands` and
-// `is_valid_unit` take native types and run
-// `detect_unit_mapping_islands`, `is_valid_unit`, `amount_kind`, and
-// `conv_amount_*` all take native types now and run directly under `cargo test`.
-// Complementary to the food_mappings.rs graph tests, not duplicative.
+// surface (pinned by exact git rev). `detect_unit_mapping_islands`,
+// `is_valid_unit`, `amount_kind`, and `conv_amount_*` all take native types now
+// and run directly under `cargo test`. Complementary to the food_mappings.rs
+// graph tests, not duplicative.
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
