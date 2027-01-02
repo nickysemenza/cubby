@@ -295,7 +295,7 @@ export async function lockInventoryShelfProducts(
     .from(product)
     .where(inArray(product.id, ids))
     .orderBy(asc(product.id))
-    .for("no key update");
+    .for("update");
 }
 
 export async function lockInventoryShelfStock(
