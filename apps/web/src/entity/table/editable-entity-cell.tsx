@@ -226,6 +226,11 @@ function EditableEntityEditor<TId extends string>({
               items,
               onSearchChange,
               isLoading,
+              hasNextPage,
+              isFetchingNextPage,
+              onLoadMore,
+              error,
+              onRetry,
               onCreateNew,
               onOpenChange,
             }) => (
@@ -246,6 +251,11 @@ function EditableEntityEditor<TId extends string>({
                 }
                 onSearchChange={onSearchChange}
                 isLoading={isLoading}
+                hasNextPage={hasNextPage}
+                isFetchingNextPage={isFetchingNextPage}
+                onLoadMore={onLoadMore}
+                error={error}
+                onRetry={onRetry}
                 value={selected}
                 setValue={handlePick}
                 onCreateNew={onCreateNew}

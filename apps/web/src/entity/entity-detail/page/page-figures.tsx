@@ -43,7 +43,7 @@ function FigureRetry({
           event.stopPropagation();
           onRetry();
         }}
-        className="h-auto px-1 py-0 text-xs text-link underline underline-offset-2"
+        className="px-1 text-xs text-link underline underline-offset-2"
       >
         Retry
       </Button>

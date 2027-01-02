@@ -132,7 +132,14 @@ function AddRow({
         value={name}
         onChange={(event) => setName(event.target.value)}
         // The grid owns arrows and letters; typing here is the row's own.
-        onKeyDown={(event) => event.stopPropagation()}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            if (name) setName("");
+            else event.currentTarget.blur();
+          }
+          event.stopPropagation();
+        }}
         placeholder={`Add to ${label}… type a name, press Enter`}
         aria-label={`Add to ${label}`}
         className="h-full min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground"

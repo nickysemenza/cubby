@@ -14,6 +14,7 @@ import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { fieldExplanation } from "~/integrations/tanstack-query/generated/domains/fieldExplanation.gen";
 import { QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 
 import {
   isScored,
@@ -230,14 +231,16 @@ function ChecklistRow({
           {check.weight === 1 ? "point" : "points"}
         </span>
         {showDetail ? (
-          <WhyValue
-            entity={entity}
-            id={recordId}
-            field="dataQuality"
-            label={check.label}
-            focusCheck={check.check}
-            resolution={resolution}
-          />
+          <span className="ms-auto inline-flex shrink-0 items-center">
+            <WhyValue
+              entity={entity}
+              id={recordId}
+              field="dataQuality"
+              label={check.label}
+              focusCheck={check.check}
+              resolution={resolution}
+            />
+          </span>
         ) : null}
       </div>
       {showDetail && next ? (
@@ -276,7 +279,7 @@ export function RecordChecklistTab({
       </p>
     );
   }
-  if (query.isPending) return <output>Reading checklist…</output>;
+  if (query.isPending) return <LoadingLine label="Reading checklist…" />;
   if (query.isError) return <QueryError query={query} title="Checklist" />;
 
   const breakdown = query.data.qualityBreakdown;

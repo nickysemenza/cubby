@@ -255,7 +255,7 @@ export function listChromePage({
     const [density, setDensity] = useState<
       "cards" | "compact" | "contact-sheet"
     >("cards");
-    const cardDensity = { density, setDensity };
+    const cardDensity = useMemo(() => ({ density, setDensity }), [density]);
     const routedEntity =
       entity !== undefined && isBrowserRoutedEntity(entity) ? entity : null;
     const resolvedWorkbenchControls =

@@ -297,7 +297,7 @@ export function SpendFigure({
     <Popover>
       {suggested ? <span className="block">{suggested}</span> : null}
       <PopoverTrigger
-        className="text-link underline decoration-dotted underline-offset-2"
+        className="relative inline-flex min-h-6 items-center rounded-chip text-link underline decoration-dotted underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:top-1/2 [@media(pointer:coarse)]:after:left-1/2 [@media(pointer:coarse)]:after:h-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:w-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:-translate-x-1/2 [@media(pointer:coarse)]:after:-translate-y-1/2"
         aria-label="Inspect monthly spending"
       >
         {formatCurrency(total / 100 / months.length)} a month

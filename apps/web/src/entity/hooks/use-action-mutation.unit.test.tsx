@@ -138,7 +138,11 @@ it("routes loader and operation failures through the action error presentation",
     );
   });
   expect(toastError).toHaveBeenCalledWith(
-    "Could not run action: catalog load failed",
+    expect.objectContaining({
+      props: expect.objectContaining({
+        children: "Could not run action: catalog load failed",
+      }),
+    }),
     expect.anything(),
   );
 
@@ -163,7 +167,11 @@ it("routes loader and operation failures through the action error presentation",
   });
   expect(toastError).toHaveBeenCalledTimes(1);
   expect(toastError).toHaveBeenCalledWith(
-    "Could not run action: operation failed",
+    expect.objectContaining({
+      props: expect.objectContaining({
+        children: "Could not run action: operation failed",
+      }),
+    }),
     expect.anything(),
   );
   toastError.mockRestore();

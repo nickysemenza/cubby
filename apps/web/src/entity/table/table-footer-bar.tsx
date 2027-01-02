@@ -1,6 +1,11 @@
 import type { RowData } from "@tanstack/react-table";
+import { cn } from "cn";
 import { memo, type ReactNode, useMemo, useRef } from "react";
 
+import {
+  OVERFLOW_FADE_X,
+  useOverflowFade,
+} from "~/lib/hooks/use-overflow-fade";
 import { formatCount } from "~/lib/number-format";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import {
@@ -122,6 +127,8 @@ function TableFooterBarImpl<TItem extends RowData>({
     more: hasMore,
     noun,
   });
+  const footerRef = useRef<HTMLDivElement>(null);
+  useOverflowFade(footerRef);
   const shownCount = useRef<string | null>(null);
   if (!loading && !failed) shownCount.current = count;
   const known = totals?.totalCount;
@@ -129,8 +136,12 @@ function TableFooterBarImpl<TItem extends RowData>({
     !loading && !failed && known !== undefined && loadedRows < known;
   return (
     <div
+      ref={footerRef}
       data-table-footer=""
-      className="flex min-h-(--table-row-height) shrink-0 [scrollbar-width:none] items-center gap-x-3.5 overflow-x-auto border-t border-border bg-well py-1.5 ps-3 pe-[calc(0.75rem+var(--floating-inspector-inset,0px))] text-xs whitespace-nowrap text-muted-foreground tabular-nums"
+      className={cn(
+        "flex min-h-(--table-row-height) shrink-0 [scrollbar-width:none] items-center gap-x-3.5 overflow-x-auto border-t border-border bg-well py-1.5 ps-3 pe-[calc(0.75rem+var(--floating-inspector-inset,0px))] text-xs whitespace-nowrap text-muted-foreground tabular-nums",
+        OVERFLOW_FADE_X,
+      )}
     >
       <div
         data-table-pending={pending || loading || failed ? "" : undefined}
@@ -162,7 +173,14 @@ function TableFooterBarImpl<TItem extends RowData>({
           </span>
         ))}
       </div>
-      {children}
+      {children ? (
+        <>
+          <span aria-hidden="true" className="has-[+_:empty]:hidden">
+            ·
+          </span>
+          {children}
+        </>
+      ) : null}
       <div className="ml-auto flex shrink-0 items-center gap-x-3">
         {pagination}
       </div>

@@ -26,6 +26,7 @@ import { formatInstant } from "~/lib/date-format";
 import { formatCurrency } from "~/lib/number-format";
 import { hasNoPaymentFound, NO_PAYMENT_FOUND } from "~/lib/settlement-summary";
 import { RecordPillHost } from "~/ui/domain/record-pill";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { Badge, type BadgeVariant } from "~/ui/primitives/badge";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
@@ -35,7 +36,7 @@ const instant = z.union([z.string(), z.date()]).nullish();
 const text = z.string().nullish();
 const number = z.number().nullish();
 const proofLink =
-  "inline-flex min-h-11 items-center rounded-sm text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring md:min-h-7";
+  "relative inline-flex items-center rounded-sm text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:top-1/2 [@media(pointer:coarse)]:after:left-1/2 [@media(pointer:coarse)]:after:h-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:w-[max(100%,2.75rem)] [@media(pointer:coarse)]:after:-translate-x-1/2 [@media(pointer:coarse)]:after:-translate-y-1/2";
 
 const paymentLabels = {
   unknown: { label: "Payment status unknown", variant: "secondary" },
@@ -84,32 +85,40 @@ export function PurchaseReceiptStatus({
     : hasShipments === false
       ? "No shipment linked"
       : "Linked shipments";
-  const deliveryBadge = (
-    <Badge
-      variant={
-        deliveryOption?.color === "neutral-status"
-          ? "secondary"
-          : (deliveryOption?.color ?? "secondary")
-      }
-    >
-      {deliveryLabel}
-    </Badge>
-  );
+  const deliveryVariant: BadgeVariant =
+    deliveryOption?.color === "neutral-status"
+      ? "secondary"
+      : (deliveryOption?.color ?? "secondary");
   const created = readRecordField(record, "createdAt", instant);
   return (
     <div className="purchase-receipt-status">
-      <div className="flex min-w-0 flex-wrap items-center gap-x-3">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
         <PageTargetLink target="financial-settlement" className={proofLink}>
-          <Badge variant={noPayment ? "secondary" : settlement.variant}>
+          <Badge
+            variant={noPayment ? "secondary" : settlement.variant}
+            className="gap-1"
+          >
             {settlementLabel}
+            <ChevronRightIcon aria-hidden="true" className="size-3 shrink-0" />
           </Badge>
         </PageTargetLink>
         {hasShipments === true ? (
           <PageTargetLink target="shipments" className={proofLink}>
-            {deliveryBadge}
+            <Badge variant={deliveryVariant} className="gap-1">
+              {deliveryLabel}
+              <ChevronRightIcon
+                aria-hidden="true"
+                className="size-3 shrink-0"
+              />
+            </Badge>
           </PageTargetLink>
         ) : deliveryOption || hasShipments === false ? (
-          deliveryBadge
+          <Badge
+            variant={deliveryOption ? deliveryVariant : "outline"}
+            className={deliveryOption ? undefined : "text-muted-foreground"}
+          >
+            {deliveryLabel}
+          </Badge>
         ) : null}
       </div>
       <PageTargetLink target="provenance" className={proofLink}>

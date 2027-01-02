@@ -213,6 +213,7 @@ function ListPageShell(props: PageListProps) {
   const loadingLabel = isTextTitle(title)
     ? `Loading ${title.toLocaleLowerCase()} records…`
     : "Loading records…";
+  const skeletonClassName = layout === "full" ? "mx-2 my-2 md:mx-4" : undefined;
   const actions = props.actions;
   const page = (
     <div className="scroll-pt-[calc(var(--app-chrome-top)+3rem)]">
@@ -236,11 +237,17 @@ function ListPageShell(props: PageListProps) {
             bodyGutter={bodyGutter}
             workbench={listChrome === "workbench"}
             loadingLabel={loadingLabel}
+            skeletonClassName={skeletonClassName}
             setCount={setCount}
           >
             {props.deferredBody ? (
               <ClientOnly
-                fallback={<ListLoadingSkeleton label={loadingLabel} />}
+                fallback={
+                  <ListLoadingSkeleton
+                    label={loadingLabel}
+                    className={skeletonClassName}
+                  />
+                }
               >
                 {children}
               </ClientOnly>
@@ -279,18 +286,27 @@ function ListPageBody({
   workbench,
   children,
   loadingLabel,
+  skeletonClassName,
   setCount,
 }: {
   bodyGutter: PageListProps["bodyGutter"];
   workbench: boolean;
   children: ReactNode;
   loadingLabel: string;
+  skeletonClassName?: string;
   setCount: React.Dispatch<React.SetStateAction<number | undefined>>;
 }) {
   return (
     <PageDetailContext.Provider value={undefined}>
       <PageCountContext.Provider value={setCount}>
-        <Suspense fallback={<ListLoadingSkeleton label={loadingLabel} />}>
+        <Suspense
+          fallback={
+            <ListLoadingSkeleton
+              label={loadingLabel}
+              className={skeletonClassName}
+            />
+          }
+        >
           <div
             className={cn(
               workbench ? "space-y-0" : "space-y-3",
@@ -357,8 +373,11 @@ function DetailPageShell(props: PageDetailProps) {
     }),
     [entity, rawData, workspace, header],
   );
+  const effectiveLayout = props.workspace ? "full" : props.layout;
+  const skeletonClassName =
+    effectiveLayout === "full" ? "mx-2 my-2 md:mx-4" : undefined;
   return (
-    <PageWrapper layout={props.workspace ? "full" : props.layout}>
+    <PageWrapper layout={effectiveLayout}>
       <div
         data-record-page
         className={cn(
@@ -370,7 +389,14 @@ function DetailPageShell(props: PageDetailProps) {
         <PageWorkbenchContext.Provider value={false}>
           <PageDetailContext.Provider value={detail}>
             <PageCountContext.Provider value={null}>
-              <Suspense fallback={<ListLoadingSkeleton label={loadingLabel} />}>
+              <Suspense
+                fallback={
+                  <ListLoadingSkeleton
+                    label={loadingLabel}
+                    className={skeletonClassName}
+                  />
+                }
+              >
                 {props.children}
               </Suspense>
             </PageCountContext.Provider>

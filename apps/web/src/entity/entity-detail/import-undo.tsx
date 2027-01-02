@@ -208,10 +208,17 @@ function ReceiptImportUndo({
   const undo = useMutation(run.undoPrepared.mutationOptions());
   if (undo.isError)
     return (
-      <p role="alert">
-        Couldn’t confirm the undo. Refresh the purchase to review its current
-        records.
-      </p>
+      <ActionFailureNotice
+        title="Couldn’t undo receipt import"
+        error={undo.error}
+        messages={
+          undo.error
+            ? undefined
+            : [
+                "Couldn’t confirm the undo. Refresh the purchase to review its current records.",
+              ]
+        }
+      />
     );
   if (undo.isSuccess) return null;
   if (!confirm)
@@ -247,7 +254,7 @@ function ReceiptImportUndo({
   return (
     <Stack gap="sm">
       <p className="text-sm">{words.effect}</p>
-      <Row>
+      <Row gap="xs" align="center" wrap>
         <Button
           size="sm"
           disabled={undo.isPending}

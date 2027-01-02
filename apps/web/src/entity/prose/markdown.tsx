@@ -37,7 +37,7 @@ function clean<T extends keyof React.JSX.IntrinsicElements>({
 }
 
 const markdownAnchorClass =
-  "text-primary underline underline-offset-2 hover:text-primary/80";
+  "text-link underline underline-offset-2 hover:text-link/80";
 
 const linkifyTextChildren = (children: ReactNode) =>
   Children.map(children, (child) => {

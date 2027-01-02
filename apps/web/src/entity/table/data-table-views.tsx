@@ -261,7 +261,7 @@ function ViewTabs({
             data-indicator-active={tab.active ? "" : undefined}
             onClick={tab.onSelect}
             className={cn(
-              "-mb-px flex min-h-8 shrink-0 items-center gap-1.5 border-b-2 px-2.5 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:h-11",
+              "-mb-px flex min-h-8 shrink-0 items-center gap-1.5 border-b-2 px-2.5 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset max-md:h-11",
               tab.active
                 ? "border-transparent text-foreground"
                 : "border-transparent text-muted-foreground hover:text-foreground",
@@ -301,7 +301,7 @@ function ViewTabs({
                 variant="ghost"
                 size="xs"
                 aria-label={`All ${label.toLowerCase()}`}
-                className="shrink-0 gap-1 self-center text-xs text-muted-foreground hover:text-foreground"
+                className="shrink-0 gap-1 self-center text-xs text-muted-foreground hover:text-foreground max-md:h-11"
               />
             }
           >
@@ -458,7 +458,7 @@ export function SavedViewsMenu(props: SavedViewsMenuProps) {
         <SavedViewIcon className="size-3.5" />
         Saved views
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-[240px]">
+      <DropdownMenuContent align="start" className="w-60">
         <SavedViewsMenuItems {...props} />
       </DropdownMenuContent>
     </DropdownMenu>

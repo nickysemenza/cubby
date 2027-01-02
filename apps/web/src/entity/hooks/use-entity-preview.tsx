@@ -35,6 +35,7 @@ import {
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { SidebarIcon } from "~/ui/icons/sidebar.gen";
 import { Button } from "~/ui/primitives/button";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Sheet, SheetContent, SheetTitle } from "~/ui/primitives/sheet";
 import { INSPECTOR_FLOAT_QUERY } from "~/ui/surfaces/floating-inspector";
 import { NestedSheet } from "~/ui/surfaces/overlay";
@@ -214,7 +215,7 @@ function PreviewSheetView({
       <SheetContent
         side="right"
         showCloseButton={false}
-        className="!w-[25rem] !max-w-[calc(100vw-2rem)] overflow-y-auto p-0"
+        className="!w-[25rem] !max-w-[calc(100dvw-2rem)] overflow-y-auto overscroll-contain p-0"
       >
         {preview && (
           <>
@@ -264,7 +265,7 @@ function DeferredInspector({ preview, onClose }: EntityPreviewRendererProps) {
         onClose={onClose}
         closeLabel="Close inspector"
       >
-        <output>Loading inspector…</output>
+        <LoadingLine label="Loading inspector…" />
       </SidePanel>
     );
   const EntityWorkbenchInspector = state.Component;

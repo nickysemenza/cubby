@@ -72,6 +72,7 @@ import { EnumPill } from "~/ui/primitives/enum-pill";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { countedProgress, ProgressMeter } from "~/ui/primitives/progress-meter";
 import { LazyMoreMenu } from "~/ui/surfaces/more-menu-trigger";
 import { Row } from "~/ui/surfaces/row";
@@ -99,11 +100,7 @@ type RecordReportInput = Omit<EntityReportInput, "scope"> & { id: string };
 
 /** A report on its way: one quiet line in its section, never a grey box. */
 function ReportPending() {
-  return (
-    <output className="flex h-(--table-row-height) items-center text-xs text-muted-foreground">
-      Loading…
-    </output>
-  );
+  return <LoadingLine className="h-(--table-row-height)" />;
 }
 
 const TONE_COLOR = {
@@ -211,12 +208,15 @@ function StackChart({ block }: { block: ChartBlock }) {
         {parts.map(({ entry, id, color }) => (
           <li
             key={id}
+            tabIndex={entry.ref ? undefined : 0}
             className={cn(
-              "flex min-h-7 items-center gap-2 rounded-chip",
+              "flex min-h-7 items-center gap-2 rounded-chip outline-none focus-visible:ring-2 focus-visible:ring-ring",
               active === id && "bg-well",
             )}
             onPointerEnter={() => setActive(id)}
             onPointerLeave={() => setActive(null)}
+            onFocusCapture={() => setActive(id)}
+            onBlurCapture={() => setActive(null)}
           >
             <ChartSwatch color={color} />
             <span className="min-w-0 flex-1 truncate">
@@ -408,7 +408,7 @@ function TableCellValue({
             <a
               key={link.href}
               href={link.href}
-              className="text-primary underline-offset-2 hover:underline"
+              className="text-link underline-offset-2 hover:underline"
             >
               {link.label}
             </a>
@@ -877,6 +877,14 @@ const CHECKLIST_STATE_TONE = {
   exempt: "muted",
 } as const;
 
+const CHECKLIST_STATE_LABEL = {
+  pass: "Passed",
+  fail: "Failed",
+  warning: "Warning",
+  pending: "Pending",
+  exempt: "Exempt",
+} as const;
+
 function ChecklistBlock({
   block,
 }: {
@@ -944,7 +952,7 @@ function ChecklistBlock({
                     <span
                       className={cn("text-xs font-medium", TONE_TEXT[tone])}
                     >
-                      {item.stateLabel ?? item.state}
+                      {item.stateLabel ?? CHECKLIST_STATE_LABEL[item.state]}
                     </span>
                   </Row>
                 </Row>
@@ -1420,7 +1428,9 @@ export function EntityReportSlot({
             />
           ) : null}
           {!query.isError && query.blocks.length === 0 ? (
-            <EmptyState size="inline">No items.</EmptyState>
+            <EmptyState size="inline">
+              Nothing recorded for this section yet.
+            </EmptyState>
           ) : null}
           {query.blocks.length > 0 ? (
             <ReportBlocks

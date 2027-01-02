@@ -524,15 +524,30 @@ export function RecordScoreHeaderButton({
   score,
   reason,
   summary,
+  problems: problemsProp,
+  missing: missingProp,
   quality,
   onOpen,
 }: {
   score: number | null | undefined;
   reason: string | null;
   summary: string;
+  problems?: number;
+  missing?: number;
   quality?: DataQuality | null;
   onOpen: () => void;
 }) {
+  const problems =
+    problemsProp ??
+    quality?.gaps.filter(({ kind }) => kind === "defect").length ??
+    0;
+  const missing = missingProp ?? quality?.missing ?? 0;
+  const summaryTone =
+    problems > 0
+      ? "text-destructive"
+      : missing > 0
+        ? "text-warning-ink"
+        : "text-link";
   const segments =
     quality && score != null
       ? segmentsFromQuality({
@@ -555,7 +570,12 @@ export function RecordScoreHeaderButton({
       ) : (
         <span>{reason}</span>
       )}
-      <span className="text-link underline decoration-transparent hover:decoration-current">
+      <span
+        className={cn(
+          summaryTone,
+          "underline decoration-transparent hover:decoration-current",
+        )}
+      >
         {summary}
       </span>
       {score != null && segments.length > 0 ? (
@@ -638,6 +658,8 @@ export function RecordHeaderScore({
       score={score}
       reason={reason}
       summary={summary}
+      problems={problems}
+      missing={missing}
       quality={quality}
       onOpen={onOpen}
     />

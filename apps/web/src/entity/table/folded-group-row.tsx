@@ -102,6 +102,7 @@ export function FoldedGroupRow<TItem extends RowData>({
   );
   const endCells = row
     .getEndVisibleCells()
+    .filter((cell) => !unpaintedColumns.has(cell.column.id))
     .map((cell) => ({ cell, node: renderCell(cell) }));
 
   const identityIdx = visibleCells.findIndex(
@@ -155,7 +156,13 @@ export function FoldedGroupRow<TItem extends RowData>({
       style={{ height }}
       onClick={toggle}
       onKeyDown={(event) => {
-        if (event.key === "ArrowRight" && !expanded) {
+        if (
+          event.target === event.currentTarget &&
+          (event.key === "Enter" || event.key === " ")
+        ) {
+          event.preventDefault();
+          toggle();
+        } else if (event.key === "ArrowRight" && !expanded) {
           event.preventDefault();
           row.toggleExpanded(true);
         } else if (event.key === "ArrowLeft" && expanded) {

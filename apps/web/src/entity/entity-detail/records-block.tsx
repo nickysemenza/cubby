@@ -63,7 +63,6 @@ function RecordFilmstrip({
           <Button
             key={row.key ?? start + index}
             variant={row === selected ? "secondary" : "outline"}
-            aria-label={`View ${row.title}`}
             aria-pressed={row === selected}
             onClick={() => setSelectedIndex(start + index)}
           >
@@ -172,7 +171,7 @@ function RecordsRows({
           label={
             recipes
               ? "Search recipes and lines"
-              : "Search " + (block.title ?? "records")
+              : `Search ${block.title ?? "records"}`
           }
           value={search}
           onChange={setSearch}

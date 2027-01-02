@@ -12,6 +12,7 @@ import {
   machineryListFields,
   type RecordActor as KernelActor,
 } from "@cubby/schemas/field-provenance";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQueryClient } from "@tanstack/react-query";
 import type { CellData } from "@tanstack/react-table";
 import { cn } from "cn";
@@ -51,6 +52,7 @@ import {
 } from "~/entity/table/photo-columns";
 import { formatInstant } from "~/lib/date-format";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
+import { formatCount } from "~/lib/number-format";
 import { useRowDensity } from "~/ui/data-ink/table/density";
 import { buildSelectColumn } from "~/ui/data-ink/table/row-selection";
 import {
@@ -142,9 +144,7 @@ function MachineryStageCell({ work }: { work: MachinerySummary }) {
           {(work.attempts > 0 || etaText) && (
             <div className="tabular-nums opacity-70">
               {[
-                work.attempts > 0
-                  ? `${work.attempts} ${work.attempts === 1 ? "attempt" : "attempts"}`
-                  : null,
+                work.attempts > 0 ? countLabel(work.attempts, "attempt") : null,
                 etaText,
               ]
                 .filter(Boolean)
@@ -356,6 +356,7 @@ export function useStandardColumns<TData extends BaseListRow>({
       (key) => metadata.fields.fields.filter((field) => field.key === key),
     );
     return {
+      kindField: kind?.field,
       kindTag: kind
         ? (row: TData) => {
             const value = readRecordField(row, kind.field, titleValueSchema);
@@ -416,6 +417,7 @@ export function useStandardColumns<TData extends BaseListRow>({
         namePrefix,
         expandable,
         rowLink,
+        kindField: identityLines.kindField,
         kindTag: identityLines.kindTag,
         secondLine: identityLines.secondLine,
         getValue: (row: TData) =>
@@ -525,7 +527,7 @@ export function useStandardColumns<TData extends BaseListRow>({
           );
           if (!filterDef) return undefined;
           if (typeof filterDef === "string") {
-            return { placeholder: `Filter by ${filterDef}...` };
+            return { placeholder: `Filter by ${filterDef}…` };
           }
           return {
             placeholder: filterDef.placeholder,
@@ -655,13 +657,11 @@ export function useStandardColumns<TData extends BaseListRow>({
                     if (!work) return null;
                     if (key === "eta") {
                       if (!isQueueActor(work.nextActor))
-                        return (
-                          <span className="text-muted-foreground/50">—</span>
-                        );
+                        return <span className="text-muted-foreground">—</span>;
                       if (!work.eta)
                         return (
                           <span
-                            className="text-muted-foreground/60"
+                            className="text-muted-foreground"
                             title={machineryEtaLabel(null)}
                           >
                             —
@@ -685,7 +685,7 @@ export function useStandardColumns<TData extends BaseListRow>({
                             ? compactActorLabel(work.nextActor)
                             : null
                           : key === "attempts"
-                            ? String(work.attempts)
+                            ? formatCount(work.attempts)
                             : machineryCostLabel(work.costMicros);
                     return (
                       <span

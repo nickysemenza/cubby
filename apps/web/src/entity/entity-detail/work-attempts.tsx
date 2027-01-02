@@ -6,6 +6,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { formatInstant } from "~/lib/date-format";
 import { QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 
 const at = (value: string) => formatInstant(value, "dateShortTime");
 
@@ -59,11 +60,7 @@ function RecordAttempts({
       <h4 className="text-sm font-medium text-foreground-strong">
         Run attempts
       </h4>
-      {read.isPending && (
-        <output className="text-sm text-muted-foreground">
-          Reading attempts…
-        </output>
-      )}
+      {read.isPending && <LoadingLine label="Reading attempts…" />}
       {read.isError && <QueryError query={read} title="Run attempts" />}
       {read.data?.items.length === 0 && (
         <p className="text-sm text-muted-foreground">

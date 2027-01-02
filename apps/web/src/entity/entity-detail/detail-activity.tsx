@@ -23,6 +23,7 @@ import {
   RecordMore,
   RecordRow,
 } from "~/ui/domain/record-list";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 
 import { AuditLogList } from "../audit-log/audit-log-list";
 
@@ -186,7 +187,7 @@ export function DetailActivity({ entity, id }: { entity: Entity; id: string }) {
       state={{ status: "error", error: activity.error, title: "activity" }}
     />
   ) : activity.isPending ? (
-    <output className="text-xs text-muted-foreground">Loading activity…</output>
+    <LoadingLine label="Loading activity…" />
   ) : records.length === 0 ? (
     <RecordList aria-label="Activity" empty="No activity yet." />
   ) : (

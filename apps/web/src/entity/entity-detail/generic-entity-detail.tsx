@@ -312,12 +312,7 @@ export function ProvisionalEntityDetail<E extends GenericDetailEntity>({
               emoji={emoji}
             />
           )}
-          <span
-            className={
-              entity === "product" ? "line-clamp-2 min-w-0" : "min-w-0"
-            }
-            title={title}
-          >
+          <span className="min-w-0" title={title}>
             {title}
           </span>
         </span>
@@ -457,12 +452,7 @@ export function GenericEntityDetail<E extends GenericDetailEntity>({
                   emoji={emoji}
                 />
               )}
-              <span
-                className={
-                  entity === "product" ? "line-clamp-2 min-w-0" : "min-w-0"
-                }
-                title={title}
-              >
+              <span className="min-w-0" title={title}>
                 {title}
               </span>
             </span>
