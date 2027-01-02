@@ -4,7 +4,7 @@ import { installFeatures } from "#web/route-registry";
 import { ledgerParty } from "~/integrations/tanstack-query/generated/domains/ledgerParty.gen";
 
 export const Route = createFileRoute("/_authenticated")({
-  beforeLoad: ({ context, search }) => {
+  beforeLoad: ({ context, location, search }) => {
     // The root reads the signed session cookie server-side (see __root
     // beforeLoad / getGuardSession), so a direct load to a protected route is
     // gated during SSR — before any protected markup or chunks ship — and we
@@ -15,6 +15,24 @@ export const Route = createFileRoute("/_authenticated")({
         to: "/auth/$authView",
         params: { authView: "sign-in" },
         search: { nativeWorkspace: search.nativeWorkspace },
+      });
+    }
+
+    if (location.pathname !== "/inventory") return;
+    // Old saved-view links encode Wardrobe as Inventory filters.
+    const params = new URLSearchParams(location.searchStr);
+    if (
+      params.get("view") === "shelf" &&
+      params.get("categoryFeature") === "apparel" &&
+      params.get("placement") === "stock" &&
+      params.get("owner") === "@me"
+    ) {
+      const text = params.get("searchQuery");
+      // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
+      throw redirect({
+        to: "/wardrobe",
+        search: text ? { q: text } : {},
+        replace: true,
       });
     }
   },
