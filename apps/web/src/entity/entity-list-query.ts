@@ -60,7 +60,10 @@ export function entityListFor<E extends ListEntity>(
       throw new Error(
         "Selected list fields require the selected list query plan",
       );
-    const result = await operation.call(input, options);
+    const result = await operation.call(
+      entityListInputFor(entity, input),
+      options,
+    );
     if ("selectedFields" in result)
       throw new Error("A complete list returned a selected projection");
     return correlateEntityList(entity, result);
@@ -69,7 +72,10 @@ export function entityListFor<E extends ListEntity>(
     input: EntityListInputByEntity[E],
     options?: OperationCallOptions,
   ): Promise<EntitySelectedListResultByEntity[ListEntity]> => {
-    const result = await operation.call(input, options);
+    const result = await operation.call(
+      entityListInputFor(entity, input),
+      options,
+    );
     if (!("selectedFields" in result))
       throw new Error("A selected list returned no projection witness");
     if (
