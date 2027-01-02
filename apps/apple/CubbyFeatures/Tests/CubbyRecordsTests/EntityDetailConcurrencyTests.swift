@@ -51,6 +51,7 @@ struct EntityDetailConcurrencyTests {
               "evaluatedAt":"2026-04-01T12:00:00.000Z",
               "qualityBreakdown":{
                 "passed":3,"missing":1,"exempt":0,"score":75,"status":"needs_data",
+                "earnedWeight":3,"totalWeight":4,
                 "weightedScore":75,"scoreCap":null,"expectedWeight":4,"satisfiedWeight":3,
                 "summary":"1 gap","checks":[]
               },
@@ -77,6 +78,7 @@ struct EntityDetailConcurrencyTests {
               "qualityBreakdown":{
                 "passed":0,"missing":0,"exempt":0,"score":null,"blankReason":"\(blankReason)",
                 "status":"not_assessed","weightedScore":null,"scoreCap":null,
+                "earnedWeight":0,"totalWeight":0,
                 "expectedWeight":0,"satisfiedWeight":0,"summary":"Waiting to finish before scoring.",
                 "checks":[]
               },

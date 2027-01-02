@@ -7,7 +7,6 @@ import type { EntityActionHandles } from "~/entity/actions/entity-actions";
 import { useStagedMerge } from "~/entity/actions/merge-entity-actions";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { defineEntityWebPlugin } from "~/entity/plugin-types";
-import { implemented } from "~/entity/presentation-coverage";
 import { ingredient } from "~/integrations/tanstack-query/generated/domains/ingredient.gen";
 import { savedWithBackgroundWork } from "~/lib/recompute-summary";
 
@@ -32,17 +31,6 @@ export const plugin = defineEntityWebPlugin("ingredient")({
       undefined,
       () => named(slots(), "IngredientFoodHistory"),
     ),
-    "recipe-usages": implemented({
-      component: lazy(() => named(slots(), "IngredientRecipeUsages")),
-      // A recipe that makes this ingredient, not one that uses it.
-      createLabel: "Add homemade version",
-      create: ({ id }) => ({
-        entity: "recipe",
-        operation: "create",
-        intent: "full",
-        seed: { defaultSubstituteIngredientId: id },
-      }),
-    }),
   },
   unitMappingsColumn: createUnitMappingsColumn,
   entityActions: [

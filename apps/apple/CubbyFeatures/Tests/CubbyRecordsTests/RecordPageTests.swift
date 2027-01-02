@@ -340,17 +340,6 @@ struct RecordPageTests {
 
     @Test("Run Work excludes results, execution IDs, loose stop buttons, empty lines, and unknown ETA noise")
     func runWorkFiltersOutNoiseAndDuplicates() throws {
-        let slots = RunWorkPresentation.orderedWorkSlots(
-            declaredDraws: [
-                "report:run.results",
-                "report:run.open-work",
-                "report:run.live-progress",
-                "report:run.steps",
-            ]
-        )
-        #expect(!slots.contains(.runResults))
-        #expect(slots.first == .runOpenWork)
-
         let livePayload = Data(
             """
             {
@@ -441,13 +430,6 @@ struct RecordPageTests {
         let filteredFinished = RunWorkPresentation.filterWorkReport(
             slot: .runLiveProgress, report: finishedReport, isLive: false, isEnded: true)
         #expect(filteredFinished.blocks.isEmpty)
-
-        let finishedRow: JSONValue = [
-            "id": "RUN-DONE1",
-            "status": "completed",
-            "outcomeLine": "3 orders imported · 1 updated",
-        ]
-        #expect(RunWorkPresentation.emptyWorkOutcome(in: finishedRow) == "3 orders imported · 1 updated")
     }
 
     @Test("Run Work consumes server RunSnapshotPresentation notices, handoffs, slots, and command placement")
@@ -486,7 +468,7 @@ struct RecordPageTests {
                 {"id": "run.evaluations", "label": "Open evaluation progress on web", "section": "work"}
               ],
               "orderedWorkSlots": ["run.open-work", "run.import-stats", "run.results"],
-              "emptyWorkOutcome": null,
+              "emptyWorkOutcome": "3 orders imported · 1 updated",
               "emptyPhotoBatchMessage": "No photos have been uploaded for this batch.",
               "shouldShowPhotoProgress": false,
               "awaitsPhotoReview": true,
@@ -527,6 +509,13 @@ struct RecordPageTests {
             RunWorkPresentation.orderedWorkSlots(declaredDraws: [], presentation: presentation)
                 == [.runOpenWork, .runImportStats])
         #expect(
+            RunWorkPresentation.orderedWorkSlots(
+                declaredDraws: ["report:run.open-work", "report:run.results"], presentation: nil)
+                == [.runOpenWork])
+        #expect(
+            RunWorkPresentation.emptyWorkOutcome(in: [:], presentation: presentation)
+                == "3 orders imported · 1 updated")
+        #expect(
             RunWorkPresentation.workHandoffs(runID: "RUN-1", presentation: presentation).map(\.id)
                 == ["run.evaluations"])
 
@@ -542,7 +531,9 @@ struct RecordPageTests {
         #expect(partition.menu.map(\.id) == ["cancel"])
     }
 
-    @Test("Run commands appear in exactly one place: action bar first, overflow and cancel in More")
+    @Test(
+        "Run commands appear in one place from server commandPlacement and append unplaced to More"
+    )
     func runCommandPlacementPartitionsWithoutDuplicates() throws {
         let commands: [RunCommand] = [
             RunCommand(
@@ -561,9 +552,29 @@ struct RecordPageTests {
                 id: "cancel", label: "Stop run", description: "Stop", tone: .destructive,
                 confirm: true, revision: "r1"),
         ]
-        let partition = RunCommandPlacement.partition(commands, barLimit: 3)
+        let presentation = try JSONDecoder().decode(
+            RunSnapshotPresentation.self,
+            from: Data(
+                """
+                {
+                  "isEnded": false, "isFailedOrStopped": false, "isLive": true,
+                  "stageLabel": "Running", "failureNotice": null, "notices": [], "handoffs": [],
+                  "orderedWorkSlots": [], "emptyWorkOutcome": null, "emptyPhotoBatchMessage": null,
+                  "shouldShowPhotoProgress": false, "awaitsPhotoReview": false,
+                  "commandPlacement": {
+                    "barIds": ["pause", "wake_now", "retry_dispatch"],
+                    "menuIds": ["pause", "restart"]
+                  },
+                  "blocks": []
+                }
+                """.utf8))
+        let partition = RunCommandPlacement.partition(commands, presentation: presentation)
         #expect(partition.bar.map(\.id) == ["pause", "wake_now", "retry_dispatch"])
         #expect(partition.menu.map(\.id) == ["restart", "cancel"])
+
+        let withoutPresentation = RunCommandPlacement.partition(commands, presentation: nil)
+        #expect(withoutPresentation.bar.isEmpty)
+        #expect(withoutPresentation.menu.map(\.id) == commands.map(\.id))
     }
 
     @Test("Active in_progress run does not show a Waiting warning notice")
@@ -611,7 +622,8 @@ struct RecordPageTests {
     func lateRelationSectionsRestartLoad() throws {
         let client = CubbyClient(
             baseURL: try #require(URL(string: "https://example.invalid")),
-            credentials: CredentialProvider(host: "example.invalid", store: InMemorySessionTokenStore()))
+            credentials: CredentialProvider(
+                host: "example.invalid", store: InMemorySessionTokenStore()))
         let sections = RelationSectionModel.pageSections(
             of: EntityCatalog[.run], recordID: "RUN-LATE1", client: client)
         #expect(!sections.isEmpty)
@@ -708,6 +720,23 @@ struct RecordPageTests {
     )
     func pageNoticesPlacementActionsAndHeaderDeduplication() throws {
         let descriptor = EntityCatalog[.run]
+        func noticePresentation(noticesJSON: String) throws -> RunSnapshotPresentation {
+            try JSONDecoder().decode(
+                RunSnapshotPresentation.self,
+                from: Data(
+                    """
+                    {
+                      "isEnded": false, "isFailedOrStopped": false, "isLive": false,
+                      "stageLabel": "Failed", "failureNotice": null,
+                      "notices": [\(noticesJSON)],
+                      "handoffs": [], "orderedWorkSlots": [], "emptyWorkOutcome": null,
+                      "emptyPhotoBatchMessage": null, "shouldShowPhotoProgress": false,
+                      "awaitsPhotoReview": false, "commandPlacement": {"barIds": [], "menuIds": []},
+                      "blocks": []
+                    }
+                    """.utf8))
+        }
+
         let failedRaw: JSONValue = [
             "id": "RUN-FAIL1",
             "purpose": "photo_inventory",
@@ -717,7 +746,16 @@ struct RecordPageTests {
             "dispatchError": "Synthetic failure: processing stopped.",
             "stateReason": "Synthetic failure: processing stopped.",
         ]
-        let failedNotices = RunWorkPresentation.pageNotices(runID: "RUN-FAIL1", in: failedRaw)
+        let failedPresentation = try noticePresentation(
+            noticesJSON: """
+                {
+                  "id": "run.failure", "tone": "destructive", "title": "Run failed",
+                  "message": "Synthetic failure: processing stopped.", "footnote": null,
+                  "commandIds": [], "webHandoff": null
+                }
+                """)
+        let failedNotices = RunWorkPresentation.pageNotices(
+            runID: "RUN-FAIL1", in: failedRaw, presentation: failedPresentation)
         #expect(failedNotices.count == 1)
         #expect(failedNotices[0].title == "Run failed")
         #expect(failedNotices[0].message == "Synthetic failure: processing stopped.")
@@ -736,8 +774,16 @@ struct RecordPageTests {
             "dispatchError": "Detailed error body",
             "stateReason": "Short summary",
         ]
+        let differentPresentation = try noticePresentation(
+            noticesJSON: """
+                {
+                  "id": "run.failure", "tone": "destructive", "title": "Run failed",
+                  "message": "Detailed error body", "footnote": null,
+                  "commandIds": [], "webHandoff": null
+                }
+                """)
         let differentNotices = RunWorkPresentation.pageNotices(
-            runID: "RUN-FAIL2", in: differentReasonRaw)
+            runID: "RUN-FAIL2", in: differentReasonRaw, presentation: differentPresentation)
         #expect(
             RecordPageNotice.suppressesHeaderReason(
                 notices: differentNotices,
@@ -772,10 +818,19 @@ struct RecordPageTests {
         ]
         let stuckState = try #require(descriptor.recordState(in: stuckRaw))
         #expect(stuckState.label == "Stuck")
+        let stuckPresentation = try noticePresentation(
+            noticesJSON: """
+                {
+                  "id": "run.stall", "tone": "warning", "title": "Run is stuck",
+                  "message": "No progress for 20 minutes.", "footnote": null,
+                  "commandIds": ["wake_now"], "webHandoff": null
+                }
+                """)
         var triggeredID: String?
         let stuckNotices = RunWorkPresentation.pageNotices(
             runID: "RUN-STUCK1",
             in: stuckRaw,
+            presentation: stuckPresentation,
             commands: RunCommand.decodeList(from: stuckRaw),
             onCommand: { triggeredID = $0.id })
         #expect(stuckNotices.count == 1)
@@ -795,25 +850,15 @@ struct RecordPageTests {
             "displayStatus": "needs_review",
             "stateReason": "Confirm the merchant sign-in prompt.",
         ]
-        let repairPresentation = try JSONDecoder().decode(
-            RunSnapshotPresentation.self,
-            from: Data(
-                """
+        let repairPresentation = try noticePresentation(
+            noticesJSON: """
                 {
-                  "isEnded": false, "isFailedOrStopped": false, "isLive": false,
-                  "stageLabel": "Needs review", "failureNotice": null,
-                  "notices": [{
-                    "id": "run.repair", "tone": "warning", "title": "Repair needs your input",
-                    "message": "Confirm the merchant sign-in prompt.", "footnote": null,
-                    "commandIds": [],
-                    "webHandoff": {"label": "Open browser repair on web", "section": "work"}
-                  }],
-                  "handoffs": [], "orderedWorkSlots": [], "emptyWorkOutcome": null,
-                  "emptyPhotoBatchMessage": null, "shouldShowPhotoProgress": false,
-                  "awaitsPhotoReview": false, "commandPlacement": {"barIds": [], "menuIds": []},
-                  "blocks": []
+                  "id": "run.repair", "tone": "warning", "title": "Repair needs your input",
+                  "message": "Confirm the merchant sign-in prompt.", "footnote": null,
+                  "commandIds": [],
+                  "webHandoff": {"label": "Open browser repair on web", "section": "work"}
                 }
-                """.utf8))
+                """)
         let repairNotices = RunWorkPresentation.pageNotices(
             runID: "RUN-REP1", in: repairRaw, presentation: repairPresentation)
         #expect(repairNotices.count == 1)
@@ -1034,23 +1079,29 @@ struct RecordPageTests {
                 reportBatch: nil) == .ready())
     }
 
-    @Test("Custom sections with create seeds resolve to prefilled drafts")
+    @Test("Custom, report, and relation sections with create seeds resolve to prefilled drafts")
     func customAddSeedsResolveDrafts() throws {
-        let placePage = EntityCatalog[.place].presentation.page
-        let placeOutings = try #require(placePage.sections.first { $0.id == "place-outings" })
+        let client = CubbyClient(
+            baseURL: try #require(URL(string: "https://example.invalid")),
+            credentials: CredentialProvider(
+                host: "example.invalid", store: InMemorySessionTokenStore()))
+        let placeDescriptor = EntityCatalog[.place]
+        let placeRelations = RelationSectionModel.pageSections(
+            of: placeDescriptor, recordID: "PLC-1001", client: client)
+        let placeOutings = try #require(
+            placeDescriptor.presentation.page.sections.first { $0.id == "place-outings" })
         let placeDraft = RecordPageAdd.resolve(
             actions: ["create:outing"],
             section: placeOutings,
             recordID: "PLC-1001",
-            relationSections: [])
-        #expect(
-            placeDraft
-                == .create(
-                    RecordPageCreate(
-                        sectionID: "place-outings",
-                        target: .outing,
-                        prefill: ["placeId": .string("PLC-1001")],
-                        createFields: nil)))
+            relationSections: placeRelations)
+        if case .create(let create) = placeDraft {
+            #expect(create.sectionID == "place-outings")
+            #expect(create.target == .outing)
+            #expect(create.prefill["placeId"] == .string("PLC-1001"))
+        } else {
+            Issue.record("Expected prefilled outing draft from place.place-outings")
+        }
 
         let productPage = EntityCatalog[.product].presentation.page
         let prices = try #require(productPage.sections.first { $0.id == "prices" })
@@ -1161,7 +1212,6 @@ struct RecordPageTests {
         #expect(NativePresentationCoverage.detailSlot("deviceInstall.notifications").handoff != nil)
         #expect(NativePresentationCoverage.detailSlot("email.diagnostics").handoff != nil)
         #expect(NativePresentationCoverage.detailSlot("artist.artist-activity").handoff != nil)
-        #expect(NativePresentationCoverage.detailSlot("place.place-outings").handoff != nil)
         #expect(NativePresentationCoverage.detailSlot("outing.outing-sets-attendance").handoff != nil)
 
         // Task with blockers plans the dependencies section; Task without blockers hides it.
@@ -1221,7 +1271,8 @@ struct RecordPageTests {
     func groupTwoHomeAndGardenPlanning() throws {
         let client = CubbyClient(
             baseURL: try #require(URL(string: "https://example.invalid")),
-            credentials: CredentialProvider(host: "example.invalid", store: InMemorySessionTokenStore()))
+            credentials: CredentialProvider(
+                host: "example.invalid", store: InMemorySessionTokenStore()))
 
         // Empty Location keeps inventory and children when server grants create verdicts, hides
         // them when absent.
@@ -1456,10 +1507,10 @@ struct RecordPageTests {
         #expect(VendorMailCoverageHandoff.target(for: .purchase, rowID: "PUR-1001") == nil)
 
         // Money custom sections match native-coverage classifications; collapsed report sections
-        // (purchase.reconciliation, product.prices, product.recipe-appearances) render as generic reports.
+        // (purchase.reconciliation, purchase.project-allocation, product.prices,
+        // product.recipe-appearances) render as generic reports.
         #expect(NativePresentationCoverage.detailSlot("purchase.receiving").handoff == nil)
         #expect(NativePresentationCoverage.detailSlot("purchase.financial-settlement").handoff == nil)
-        #expect(NativePresentationCoverage.detailSlot("purchase.project-allocation").handoff == nil)
         #expect(NativePresentationCoverage.detailSlot("shipment.tracking").handoff == nil)
         #expect(RecordPageNotice.raisesWarnings(for: .purchaseReconciliation))
         #expect(NativePresentationCoverage.detailSlot("expense.settlement").handoff != nil)
@@ -1549,10 +1600,30 @@ struct RecordPageTests {
         let rev2 = RunCommand(
             id: "resume", label: "Resume", description: "Resume run",
             tone: .primary, confirm: false, revision: "rev-2")
+        let stuckPresentation = try JSONDecoder().decode(
+            RunSnapshotPresentation.self,
+            from: Data(
+                """
+                {
+                  "isEnded": false, "isFailedOrStopped": false, "isLive": true,
+                  "stageLabel": "Stalled", "failureNotice": null,
+                  "notices": [{
+                    "id": "run.stall", "tone": "warning", "title": "Run is stuck",
+                    "message": "Worker missed heartbeat", "footnote": null,
+                    "commandIds": ["resume"], "webHandoff": null
+                  }],
+                  "handoffs": [], "orderedWorkSlots": [], "emptyWorkOutcome": null,
+                  "emptyPhotoBatchMessage": null, "shouldShowPhotoProgress": false,
+                  "awaitsPhotoReview": false, "commandPlacement": {"barIds": [], "menuIds": []},
+                  "blocks": []
+                }
+                """.utf8))
         let notices1 = RecordPageNotice.pageLevelNotices(
-            descriptor: EntityCatalog[.run], row: stuckRow, reportBatch: nil, runCommands: [rev1])
+            descriptor: EntityCatalog[.run], row: stuckRow, reportBatch: nil,
+            runPresentation: stuckPresentation, runCommands: [rev1])
         let notices2 = RecordPageNotice.pageLevelNotices(
-            descriptor: EntityCatalog[.run], row: stuckRow, reportBatch: nil, runCommands: [rev2])
+            descriptor: EntityCatalog[.run], row: stuckRow, reportBatch: nil,
+            runPresentation: stuckPresentation, runCommands: [rev2])
         #expect(notices1.count == 1)
         #expect(notices1.first?.actions.first?.revision == "rev-1")
         #expect(notices2.first?.actions.first?.revision == "rev-2")

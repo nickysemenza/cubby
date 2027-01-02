@@ -4,8 +4,6 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   classifyWardrobeSlot,
-  computeAvailableWardrobeQuantity,
-  isPieceExcludedByPrompt,
   matchWardrobeOutfits,
   outfitAlternativesFor,
   selectHostedOutfitCandidates,
@@ -71,24 +69,26 @@ describe("wardrobe-outfit-matching", () => {
     }),
   ];
 
-  it("subtracts needs-tailoring and to-discard stock groups from availability", () => {
-    expect(
-      computeAvailableWardrobeQuantity(3, [
-        { quantity: 1, tags: ["Needs Tailoring"] },
-        { quantity: 1, tags: ["To discard"] },
-        { quantity: 1, tags: ["Winter"] },
-      ]),
-    ).toBe(1);
-  });
-
   it("excludes negated terms including comma-continued lists and honors flat cues", () => {
-    const heels = pieces[3]!;
-    expect(isPieceExcludedByPrompt(heels, "casual dinner, no heels")).toBe(
-      true,
+    const commaResult = matchWardrobeOutfits({
+      pieces,
+      prompt: "without green, heels",
+    });
+    expect(commaResult.eligible.map((p) => p.title)).not.toContain(
+      "Black heels",
     );
-    expect(isPieceExcludedByPrompt(heels, "without green, heels")).toBe(true);
-    expect(isPieceExcludedByPrompt(pieces[4]!, "flat shoes only")).toBe(false);
-    expect(isPieceExcludedByPrompt(heels, "flat shoes only")).toBe(true);
+    expect(commaResult.eligible.map((p) => p.title)).not.toContain(
+      "Green cotton tee",
+    );
+
+    const flatResult = matchWardrobeOutfits({
+      pieces,
+      prompt: "flat shoes only",
+    });
+    expect(flatResult.eligible.map((p) => p.title)).toContain("White sneakers");
+    expect(flatResult.eligible.map((p) => p.title)).not.toContain(
+      "Black heels",
+    );
   });
 
   it("ranks outfits by color cue and returns alternatives and hosted candidates", () => {

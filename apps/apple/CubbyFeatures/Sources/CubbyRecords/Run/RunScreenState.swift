@@ -176,18 +176,22 @@ final class RunScreenState {
     // MARK: Polling
 
     /// Follows one completed poll without a full record refresh: photo processing on photo runs,
-    /// and the lightweight Run row when the commands it carries could have moved. Once the Run is
-    /// no longer active nothing polls again, so what it left behind is read then.
+    /// and the lightweight Run row plus work snapshot when commands or status move (or when a
+    /// non-photo Run ends). Once the Run is no longer active nothing polls again, so what it left
+    /// behind is read then.
     func handlePollTick(
         refreshPhoto: () async -> Void,
         refreshRowOnly: () async -> Void,
+        refreshSnapshot: () async -> Void = {},
         refreshFinished: () async -> Void = {}
     ) async {
         guard let batch else { return }
         let state = RunCommandState(batch)
         let requestedSession = session
+        var refreshedSnapshot = false
         if session.snapshot?.purpose == .photoInventory {
             await refreshPhoto()
+            refreshedSnapshot = true
         }
         guard !Task.isCancelled, session === requestedSession, self.batch === batch else { return }
         // The first poll has nothing to compare with: the row it follows was read earlier, so a live
@@ -196,7 +200,16 @@ final class RunScreenState {
             seenCommandState.map { $0 != state }
             ?? (batch.live || state.status != detail?.raw["status"]?.stringValue)
         let readAt = detailReadAt
-        if moved { await refreshRowOnly() }
+        if moved {
+            await refreshRowOnly()
+            guard !Task.isCancelled, session === requestedSession, self.batch === batch else {
+                return
+            }
+            if !refreshedSnapshot {
+                refreshedSnapshot = true
+                await refreshSnapshot()
+            }
+        }
         guard !Task.isCancelled, session === requestedSession, self.batch === batch else { return }
         // A failed read leaves the state unseen, so the next poll asks again.
         if !moved || detailReadAt != readAt {
@@ -204,14 +217,19 @@ final class RunScreenState {
             batch.shownStatus = status
         }
         recordOpeningIfKnown()
-        await finishIfEnded(refreshFinished)
-    }
-
-    private func finishIfEnded(_ refreshFinished: () async -> Void) async {
         let active = isActive
         let ended = wasActive && !active
         wasActive = active
-        if ended { await refreshFinished() }
+        if ended {
+            if !refreshedSnapshot {
+                refreshedSnapshot = true
+                await refreshSnapshot()
+                guard !Task.isCancelled, session === requestedSession, self.batch === batch else {
+                    return
+                }
+            }
+            await refreshFinished()
+        }
     }
 
     /// The button may be from a prior render or a prior visit to this Run.

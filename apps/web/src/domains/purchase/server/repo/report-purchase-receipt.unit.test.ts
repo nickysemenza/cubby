@@ -32,7 +32,6 @@ describe("report-purchase-receipt", () => {
       },
       effectiveDeliveryStatus: "delivered",
       hasShipments: true,
-      singleShopOrderDeliveryStatus: null,
       expenses: [
         {
           id: "EXP-2A3B",
@@ -137,7 +136,6 @@ describe("report-purchase-receipt", () => {
       },
       effectiveDeliveryStatus: null,
       hasShipments: false,
-      singleShopOrderDeliveryStatus: null,
       expenses: [],
     });
 
@@ -155,5 +153,83 @@ describe("report-purchase-receipt", () => {
         { missingFact: null, message: "Custom gap." },
       ]),
     ).toBe("Missing brand · +1");
+  });
+
+  it("leaves defect checks out of missing-fact labels so they format as record gaps", () => {
+    const receipt = buildPurchaseReceiptPresentation({
+      purchaseId: parseShortcodeFor("purchase", "PUR-4K7P"),
+      purchaseDate: "2026-09-20",
+      statedTotal: 15,
+      expenseTotal: 15,
+      expenseCount: 2,
+      unpricedExpenseCount: 0,
+      incurredExpenseCount: 2,
+      unpricedIncurredExpenseCount: 0,
+      reconciliation: "match",
+      financialReconciliation: null,
+      effectiveDeliveryStatus: null,
+      hasShipments: false,
+      expenses: [
+        {
+          id: "EXP-5A6B",
+          name: "Orphaned widget",
+          cost: 10,
+          lineKind: "principal",
+          date: "2026-09-20",
+          future: false,
+          printedQuantity: 1,
+          productQuantity: null,
+          productQuantityUnit: null,
+          product: { id: "PRD-7K2M", name: "Orphaned widget" },
+          project: null,
+          spendingCategoryName: null,
+          spendingCategorySuggested: false,
+          spendingCategoryAllocations: [],
+          expenseGaps: [],
+          productGaps: [
+            {
+              check: "product_orphaned",
+              facet: "linkage",
+              kind: "defect",
+              message: "Product is not used anywhere.",
+              targetType: "product",
+              targetId: "PRD-7K2M",
+            },
+          ],
+        },
+        {
+          id: "EXP-6A7B",
+          name: "Mislabeled line",
+          cost: 5,
+          lineKind: "principal",
+          date: "2026-09-20",
+          future: false,
+          printedQuantity: 1,
+          productQuantity: null,
+          productQuantityUnit: null,
+          product: null,
+          project: null,
+          spendingCategoryName: null,
+          spendingCategorySuggested: false,
+          spendingCategoryAllocations: [],
+          expenseGaps: [
+            {
+              check: "expense_label",
+              facet: "identity",
+              kind: "defect",
+              message: "Line description needs review.",
+              targetType: "expense",
+              targetId: "EXP-6A7B",
+            },
+          ],
+          productGaps: [],
+        },
+      ],
+    });
+
+    expect(receipt.items[0]?.productGaps[0]?.missingFact).toBeNull();
+    expect(receipt.items[0]?.gapSummary).toBe("1 record gap");
+    expect(receipt.items[1]?.expenseGaps[0]?.missingFact).toBeNull();
+    expect(receipt.items[1]?.gapSummary).toBe("1 record gap");
   });
 });

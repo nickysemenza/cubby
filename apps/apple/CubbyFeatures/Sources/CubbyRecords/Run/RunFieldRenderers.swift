@@ -181,7 +181,8 @@ package struct RunLiveWallTimeText: View {
     }
 }
 
-/// Compact Child runs list (`run.children`): status dot, Run pill, progress/outcome line, and state badge.
+/// Compact Child runs list (`run.children`): status dot, Run pill, progress/outcome line,
+/// and state badge.
 struct RunChildrenListView: View {
     let rows: [EntityRow]
 

@@ -3,6 +3,7 @@ import type { RunCommand } from "@cubby/schemas/run-commands";
 import {
   isStepRunPurpose,
   OWNED_AI_WORK_PURPOSES,
+  runStatusLabel,
   type RunPurpose,
   type runStatus,
 } from "@cubby/schemas/run-fields";
@@ -12,80 +13,47 @@ import type {
   RunWorkNotice,
   RunWorkPresentation,
 } from "@cubby/schemas/run-presentation";
+import { ENDED_RUN_STATUSES } from "@cubby/schemas/run-work-progress";
 import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
-import { sentenceCase } from "@cubby/schemas/values/text-case";
 import type { z } from "zod";
 
+import { failureCodeTitle } from "~/domains/run/run-failure-label";
+
 type RunStatus = z.infer<typeof runStatus>;
+
 const OWNED_AI_WORK_PURPOSE_SET = new Set<string>(OWNED_AI_WORK_PURPOSES);
-
-const TERMINAL_STATUSES = new Set<string>([
-  "completed",
-  "failed",
-  "cancelled",
-  "dispatch_failed",
-  "retried",
-]);
-
+const ENDED_STATUSES = new Set<string>(ENDED_RUN_STATUSES);
 const FAILED_STATUSES = new Set<string>([
   "failed",
   "dispatch_failed",
   "cancelled",
   "retried",
 ]);
-
 const LIVE_STATUSES = new Set<string>(ACTIVE_RUN_STATUSES);
-
-const FAILURE_CODE_LABELS: Record<string, string> = {
-  agent_failed: "Agent stopped with an error",
-  agent_aborted: "Agent was interrupted",
-  dispatch_failed: "Could not start the agent",
-  dispatch_aborted: "Dispatch was aborted",
-  execution_limit: "AI funding limit reached",
-  job_failed: "Background work failed",
-  user_cancelled: "Stopped by member",
-  run_cancelled: "Run cancelled",
-  stale_run_reaped: "Stopped after timing out",
-  auth_required: "Account needs re-authorization",
-};
-
-const STAGE_LABELS: Record<string, string> = {
-  queued: "Queued",
-  running: "Running",
-  paused: "Paused",
-  needs_review: "Needs review",
-  completed: "Completed",
-  failed: "Failed",
-  cancelled: "Cancelled",
-  dispatch_failed: "Dispatch failed",
-  retried: "Retried",
-};
 
 const TELEMETRY_SOURCE_LABELS: Record<string, string> = {
   run: "Run log",
   server: "Server log",
   mac: "Mac log",
 };
-
 const LOG_ACRONYMS = new Set(["AI", "URL", "HTTP", "API", "MCP", "ID"]);
 
-const LIVE_PREFERRED_WORK_SLOTS: readonly ReportSlot[] = [
-  "run.open-work",
-  "run.live-progress",
-  "run.import-progress-live",
-  "run.steps",
+const IMPORT_WORK_SLOTS: readonly ReportSlot[] = [
   "run.import-stats",
   "run.import-purchases",
   "run.import-prepared-orders",
   "run.import-targets",
 ];
-
+const LIVE_PREFERRED_WORK_SLOTS: readonly ReportSlot[] = [
+  "run.open-work",
+  "run.live-progress",
+  "run.import-progress-live",
+  "run.steps",
+  ...IMPORT_WORK_SLOTS,
+];
 const ENDED_PREFERRED_WORK_SLOTS: readonly ReportSlot[] = [
   "run.open-work",
-  "run.import-stats",
-  "run.import-purchases",
-  "run.import-prepared-orders",
-  "run.import-targets",
+  ...IMPORT_WORK_SLOTS,
   "run.import-progress-stopped",
   "run.steps",
   "run.live-progress",
@@ -101,20 +69,15 @@ export function humanizeRunLogSource(raw: string): string {
 export function humanizeRunLogEvent(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed.includes(".") && !trimmed.includes("_")) return trimmed;
-  const words = trimmed
-    .replaceAll(".", " ")
-    .replaceAll("_", " ")
-    .split(/\s+/)
-    .filter(Boolean);
+  const words = trimmed.split(/[._\s]+/).filter(Boolean);
   if (words.length === 0) return trimmed;
   return words
     .map((word, index) => {
       const upper = word.toUpperCase();
       if (LOG_ACRONYMS.has(upper)) return upper;
-      if (index === 0) {
-        return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
-      }
-      return word.toLowerCase();
+      return index === 0
+        ? word.charAt(0).toUpperCase() + word.slice(1).toLowerCase()
+        : word.toLowerCase();
     })
     .join(" ");
 }
@@ -127,26 +90,12 @@ export function partitionRunCommands(
   const barIds: string[] = [];
   const menuIds: string[] = [];
   for (const command of commands) {
-    if (command.tone !== "destructive" && barIds.length < barLimit) {
-      barIds.push(command.id);
-    } else {
-      menuIds.push(command.id);
-    }
+    (command.tone !== "destructive" && barIds.length < barLimit
+      ? barIds
+      : menuIds
+    ).push(command.id);
   }
   return { barIds, menuIds };
-}
-
-function buildRunFailureNotice(params: {
-  failureCode?: string | null;
-  dispatchError?: string | null;
-}): RunFailureNotice | null {
-  const code = params.failureCode?.trim() || null;
-  const detail = params.dispatchError?.trim() || null;
-  if (!code && !detail) return null;
-  const title = code
-    ? (FAILURE_CODE_LABELS[code] ?? sentenceCase(code))
-    : "Run failed";
-  return { title, detail };
 }
 
 export function orderedRunWorkSlots(
@@ -159,10 +108,7 @@ export function orderedRunWorkSlots(
     : ENDED_PREFERRED_WORK_SLOTS;
   const declaredSet = new Set<ReportSlot>(filtered);
   const ordered = preferred.filter((slot) => declaredSet.has(slot));
-  for (const slot of filtered) {
-    if (!ordered.includes(slot)) ordered.push(slot);
-  }
-  return ordered;
+  return [...ordered, ...filtered.filter((slot) => !ordered.includes(slot))];
 }
 
 interface RunWorkPresentationInput {
@@ -212,13 +158,12 @@ function buildRunWorkNotices(
     });
   }
   if (input.purpose === "purchase_repair" && input.status === "needs_review") {
-    const trimmedReason = input.stateReason?.trim() || null;
     notices.push({
       id: "run.repair",
       tone: "warning",
       title: "Repair needs your input",
       message:
-        trimmedReason ??
+        input.stateReason?.trim() ||
         "Review the staged evidence and answer the repair question on web.",
       footnote: null,
       commandIds: [],
@@ -229,22 +174,34 @@ function buildRunWorkNotices(
 }
 
 function buildRunWorkHandoffs(purpose: RunPurpose): RunWorkHandoff[] {
-  const handoffs: RunWorkHandoff[] = [];
-  if (OWNED_AI_WORK_PURPOSE_SET.has(purpose)) {
-    handoffs.push({
-      id: "run.evaluations",
-      label: "Open evaluation progress on web",
-      section: "work",
-    });
-  }
-  if (isStepRunPurpose(purpose)) {
-    handoffs.push({
-      id: "run.decisions",
-      label: "Open decisions on web",
-      section: "work",
-    });
-  }
-  return handoffs;
+  return [
+    ...(OWNED_AI_WORK_PURPOSE_SET.has(purpose)
+      ? [
+          {
+            id: "run.evaluations",
+            label: "Open evaluation progress on web",
+            section: "work" as const,
+          },
+        ]
+      : []),
+    ...(isStepRunPurpose(purpose)
+      ? [
+          {
+            id: "run.decisions",
+            label: "Open decisions on web",
+            section: "work" as const,
+          },
+        ]
+      : []),
+  ];
+}
+
+function buildFailureNotice(
+  input: Pick<RunWorkPresentationInput, "failureCode" | "dispatchError">,
+): RunFailureNotice | null {
+  const code = input.failureCode?.trim() || null;
+  const detail = input.dispatchError?.trim() || null;
+  return code || detail ? { title: failureCodeTitle(code), detail } : null;
 }
 
 function resolveEmptyWorkOutcome(
@@ -253,10 +210,8 @@ function resolveEmptyWorkOutcome(
   isFailedOrStopped: boolean,
 ): string | null {
   if (!isEnded || isFailedOrStopped) return null;
-  const outcome = input.outcomeLine?.trim();
-  if (outcome) return outcome;
-  const notes = input.notes?.trim();
-  if (notes) return notes;
+  const text = input.outcomeLine?.trim() || input.notes?.trim();
+  if (text) return text;
   return input.status === "completed"
     ? "Completed with no recorded changes."
     : null;
@@ -264,19 +219,16 @@ function resolveEmptyWorkOutcome(
 
 function buildRunWorkBlocks(
   notices: readonly RunWorkNotice[],
-  emptyPhotoBatchMessage: string | null,
-  emptyWorkOutcome: string | null,
+  fallbackNote: string | null,
 ): ReportBlock[] {
-  const blocks: ReportBlock[] = notices.map((notice) => ({
+  const blocks: ReportBlock[] = notices.map((n) => ({
     kind: "note",
     strong: true,
-    tone: notice.tone,
-    text: [notice.title, notice.message, notice.footnote]
-      .filter(Boolean)
-      .join(" — "),
+    tone: n.tone,
+    text: [n.title, n.message, n.footnote].filter(Boolean).join(" — "),
   }));
-  const fallback = emptyPhotoBatchMessage ?? emptyWorkOutcome;
-  if (fallback) blocks.push({ kind: "note", tone: "muted", text: fallback });
+  if (fallbackNote)
+    blocks.push({ kind: "note", tone: "muted", text: fallbackNote });
   return blocks;
 }
 
@@ -287,19 +239,14 @@ function buildRunWorkBlocks(
 export function buildRunWorkPresentation(
   input: RunWorkPresentationInput,
 ): RunWorkPresentation {
-  const isEnded = input.endedAt !== null || TERMINAL_STATUSES.has(input.status);
-  const failureNotice = buildRunFailureNotice({
-    failureCode: input.failureCode,
-    dispatchError: input.dispatchError,
-  });
+  const isEnded = input.endedAt !== null || ENDED_STATUSES.has(input.status);
+  const failureNotice = buildFailureNotice(input);
   const isFailedOrStopped =
     FAILED_STATUSES.has(input.status) || failureNotice !== null;
   const isLive = LIVE_STATUSES.has(input.status) && !isEnded;
   const notices = buildRunWorkNotices(input, failureNotice);
   const isPhotoRun = input.purpose === "photo_inventory";
   const awaitsPhotoReview = isPhotoRun && (isFailedOrStopped || isEnded);
-  const shouldShowPhotoProgress =
-    isPhotoRun && (!awaitsPhotoReview || input.hasPhotosOrProposals === true);
   const emptyPhotoBatchMessage =
     awaitsPhotoReview && input.hasPhotosOrProposals === false
       ? "No photos have been uploaded for this batch."
@@ -309,7 +256,7 @@ export function buildRunWorkPresentation(
     isEnded,
     isFailedOrStopped,
   );
-  const defaultSlots: readonly ReportSlot[] =
+  const defaultSlots =
     input.declaredWorkSlots ??
     (isLive ? LIVE_PREFERRED_WORK_SLOTS : ENDED_PREFERRED_WORK_SLOTS);
 
@@ -317,20 +264,20 @@ export function buildRunWorkPresentation(
     isEnded,
     isFailedOrStopped,
     isLive,
-    stageLabel: STAGE_LABELS[input.status] ?? sentenceCase(input.status),
+    stageLabel: runStatusLabel(input.status),
     failureNotice,
     notices,
     handoffs: buildRunWorkHandoffs(input.purpose),
     orderedWorkSlots: orderedRunWorkSlots(defaultSlots, isLive),
     emptyWorkOutcome,
     emptyPhotoBatchMessage,
-    shouldShowPhotoProgress,
+    shouldShowPhotoProgress:
+      isPhotoRun && (!awaitsPhotoReview || input.hasPhotosOrProposals === true),
     awaitsPhotoReview,
     commandPlacement: partitionRunCommands(input.availableCommands ?? []),
     blocks: buildRunWorkBlocks(
       notices,
-      emptyPhotoBatchMessage,
-      emptyWorkOutcome,
+      emptyPhotoBatchMessage ?? emptyWorkOutcome,
     ),
   };
 }

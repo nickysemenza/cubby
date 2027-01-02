@@ -13,7 +13,7 @@ import {
   storedParseQualitySchema,
 } from "./recipe-shared";
 
-const ingredientProvenance = {
+export const ingredientProvenance = {
   rawLine: z.string().nullish(),
   modifier: z.string().nullish(),
   parserVersion: z.string().nullish(),
@@ -273,7 +273,6 @@ export const recipeUsageOut = z.object({
   rawLine: z.string().nullish(),
   modifier: z.string().nullish(),
 });
-export type RecipeUsage = z.infer<typeof recipeUsageOut>;
 
 /** Public entity-tool projection; the usage row has no public shortcode. */
 export const recipeUsageMcpEntityOut = recipeUsageOut.omit({ id: true });

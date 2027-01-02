@@ -282,14 +282,19 @@ const entity = defineEntity(
         },
         {
           // One row per recipe line: amounts as saved, and what a fresh parse says.
-          kind: "custom",
+          kind: "report",
           id: "recipe-usages",
           title: "Recipes",
           weight: "answer",
           rows: 10,
-          draws: ["relation:recipes"],
-          reads: ["view:recipe-usages"],
+          report: "ingredient.recipe-usages",
           whenEmpty: "create:recipe",
+          create: {
+            entity: "recipe",
+            intent: "full",
+            label: "Add homemade version",
+            seed: { defaultSubstituteIngredientId: { from: "id" } },
+          },
         },
         {
           kind: "custom",

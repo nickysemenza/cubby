@@ -51,11 +51,6 @@ export const recipeTopLevel = withFieldEnvelopes(
   recipePublicReadFields,
 );
 
-// One row per RecipeSectionIngredient — the same recipe repeats when it uses the
-// ingredient in multiple sections. Carries the per-usage provenance (raw imported
-// line, parser-derived modifier) and amounts so ingredient/product detail pages
-// can show usage and surface parser drift.
-export { type RecipeUsage } from "./recipe-fields";
 type SectionIngredientValue = z.output<
   typeof recipeFieldEnvelopeSchemas.output
 >["sections"][number]["ingredients"][number];

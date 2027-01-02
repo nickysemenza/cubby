@@ -5,14 +5,20 @@ import {
 } from "@cubby/schemas/coaching";
 
 import { BODY_WEIGHT_UNIT, kgToLb } from "~/lib/body-weight";
-import { formatCount } from "~/lib/number-format";
+import { formatCount, formatDecimal } from "~/lib/number-format";
 
 export function formatWeight(
   kg: number | null | undefined,
   decimals = 1,
+  options: { fixed?: boolean; signed?: boolean; suffix?: string } = {},
 ): string {
   if (kg == null || !Number.isFinite(kg)) return "—";
-  return `${formatCount(kgToLb(kg), decimals)} ${BODY_WEIGHT_UNIT}`;
+  const lb = kgToLb(kg);
+  const scale = 10 ** decimals;
+  const val = options.fixed ? Math.round(lb * scale) / scale : lb;
+  const fmt = options.fixed ? formatDecimal : formatCount;
+  const prefix = options.signed && val > 0 ? "+" : "";
+  return `${prefix}${fmt(val, decimals)} ${BODY_WEIGHT_UNIT}${options.suffix ?? ""}`;
 }
 
 export function formatKcal(
@@ -28,9 +34,12 @@ export function formatKcal(
     : `${prefix}${absText} kcal`;
 }
 
-export function weekdayLabelFromIndex(index: number): string {
+export function weekdayLabelFromIndex(
+  index: number,
+  fallback = "Monday",
+): string {
   const key = DAY_OF_WEEK_ORDER[index];
-  return key ? DAY_OF_WEEK_FULL_LABELS[key] : "Monday";
+  return key ? DAY_OF_WEEK_FULL_LABELS[key] : fallback;
 }
 
 const MAX_BOUND_CRITERION_CODES = new Set<CoachingResumeCriterion["code"]>([
@@ -38,6 +47,15 @@ const MAX_BOUND_CRITERION_CODES = new Set<CoachingResumeCriterion["code"]>([
   "intake_recency",
   "weigh_in_recency",
 ]);
+
+export function formatResumeCriterionCounts(
+  criterion: CoachingResumeCriterion,
+): string {
+  const bound = MAX_BOUND_CRITERION_CODES.has(criterion.code)
+    ? "maximum"
+    : "minimum";
+  return `${criterion.current} / ${criterion.required} ${bound}`;
+}
 
 export function formatResumeCriterion(
   criterion: CoachingResumeCriterion,

@@ -113,14 +113,10 @@ struct HealthArchiveSummary: Equatable, Sendable {
             }
         let server = status.presentation?.summary
         self.connected = server?.connected ?? status.connected
-        self.totalSamples =
-            server?.totalSamples
-            ?? status.coverage.reduce(0) { $0 + max(0, Int($1.count.rounded())) }
-        self.measurementsWithSamples =
-            server?.measurementsWithSamples
-            ?? status.coverage.filter { $0.count > 0 }.count
-        self.oldestSample = server?.oldestSample ?? status.coverage.compactMap(\.earliest).min()
-        self.lastCheckedAt = server?.lastCheckedAt ?? status.coverage.map(\.checkedAt).max()
+        self.totalSamples = server?.totalSamples ?? 0
+        self.measurementsWithSamples = server?.measurementsWithSamples ?? 0
+        self.oldestSample = server?.oldestSample
+        self.lastCheckedAt = server?.lastCheckedAt
 
         guard let matchedLive else {
             self.isUsingLiveSession = false
@@ -456,7 +452,8 @@ struct HealthMeasurementRowState: Equatable, Sendable {
 nonisolated enum HealthPresentation {
     static let activitySummaryIdentifier = "HKActivitySummaryTypeIdentifier"
 
-    /// Fallback capability check when server `HealthMeasurementPresentation` has not loaded yet.
+    /// Retained solely for `HealthMeasurementDetailView.swift:37` until that call site reads
+    /// `presentation?.supportsSeriesChart == true` directly.
     static func supportsSeriesChart(_ identifier: String) -> Bool {
         identifier.hasPrefix("HKQuantityTypeIdentifier") || identifier == activitySummaryIdentifier
     }

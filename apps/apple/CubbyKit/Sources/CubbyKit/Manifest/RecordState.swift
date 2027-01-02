@@ -102,14 +102,14 @@ extension FieldDescriptor {
 }
 
 extension EntityDescriptor {
-    /// Prefers the server-computed `RecordStatePresentation` on the row's `DetailPresentation` or
-    /// the page's `ListPresentation.recordStates`, falling back to raw field derivation only for
-    /// older responses without server state presentation.
+    /// Uses the server-computed `RecordStatePresentation` authoritatively when `nativePresentation`
+    /// is present, or when `listPresentation.recordStates` has an entry for `row.id`. Rows on
+    /// page 2+ or expanded tree branches not in page 1's map fall back to raw field derivation.
     public func recordState(
         for row: EntityRow, listPresentation: NativeListPresentation? = nil
     ) -> RecordState? {
-        if let server = row.nativePresentation?.recordState {
-            return RecordState(server)
+        if let presentation = row.nativePresentation {
+            return presentation.recordState.map(RecordState.init)
         }
         if let server = listPresentation?.recordStates?[row.id] {
             return RecordState(server)
@@ -117,11 +117,11 @@ extension EntityDescriptor {
         return recordState(in: row.raw)
     }
 
-    /// Prefers the server-computed `ProgressPresentation` on the row's `DetailPresentation`,
-    /// falling back to raw field derivation only for older responses.
+    /// Uses server-computed `ProgressPresentation` authoritatively when `nativePresentation` is
+    /// present. Only list/table rows without attached detail presentation fall back to raw fields.
     public func recordProgress(for row: EntityRow) -> ProgressValue? {
-        if let server = row.nativePresentation?.recordProgress {
-            return ProgressValue(server)
+        if let presentation = row.nativePresentation {
+            return presentation.recordProgress.map(ProgressValue.init)
         }
         return recordProgress(in: row.raw)
     }

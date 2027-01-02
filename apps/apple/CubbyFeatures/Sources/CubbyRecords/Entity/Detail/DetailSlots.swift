@@ -59,11 +59,6 @@ enum DetailSlotRegistry {
                     IngredientNutritionProductSlot(row: row)
                     RelatedRecipes(row: row).id(row.id)
                 })
-        case .ingredientRecipeUsages:
-            return AnyView(
-                ReportDetailSlot(
-                    slot: .ingredientRecipeUsages, id: row.id,
-                    host: ReportHost(entity: .ingredient, row: row, onChanged: onChanged)))
         case .cookbookImportProgress:
             return AnyView(CookbookImportProgressSlot(row: row))
         case .shipmentTracking:

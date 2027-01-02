@@ -6,7 +6,6 @@ import {
   deleteOutingSet,
   getArtistActivity,
   getOutingExpenses,
-  getPlaceOutings,
   setOutingExpenses,
   setProductArtists,
   upsertOutingAttendance,
@@ -29,7 +28,6 @@ export const outingHandlers = implementOperationDomain(outingContract, {
     setOutingExpenses(context.db, input, context.actorContext),
   setProductArtists: (context, input) =>
     setProductArtists(context.db, input, context.actorContext),
-  placeOutings: (context, input) => getPlaceOutings(context.db, input),
   artistActivity: (context, input) => getArtistActivity(context.db, input),
   expenses: (context, input) => getOutingExpenses(context.db, input),
 });

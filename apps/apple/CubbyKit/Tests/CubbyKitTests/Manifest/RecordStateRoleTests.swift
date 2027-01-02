@@ -139,5 +139,25 @@ struct RecordStateRoleTests {
         #expect(listState.role == .paused)
         #expect(listState.label == "Paused")
         #expect(listState.trailing == "Paused by member")
+
+        // When nativePresentation is present, nil recordState/recordProgress stays authoritative.
+        let emptyDetail = NativeDetailPresentation(actions: ["edit"], sections: [])
+        let emptyDetailRow = EntityRow(
+            id: "RUN-EMPTY", title: "Synthetic run", subtitle: nil, imageURL: nil,
+            raw: ["displayStatus": "completed", "status": "completed"],
+            nativePresentation: emptyDetail)
+        #expect(run.recordState(in: emptyDetailRow.raw)?.label == "Completed")
+        #expect(run.recordState(for: emptyDetailRow) == nil)
+        #expect(run.recordProgress(for: emptyDetailRow) == nil)
+
+        // Rows absent from page 1's listPresentation.recordStates (page 2+, tree children) fall
+        // back to raw field derivation instead of dropping status pills.
+        let unlistedListRow = EntityRow(
+            id: "RUN-MISSING", title: "Synthetic run", subtitle: nil, imageURL: nil,
+            raw: ["displayStatus": "completed", "status": "completed"])
+        let fallbackState = try #require(
+            run.recordState(for: unlistedListRow, listPresentation: list))
+        #expect(fallbackState.role == .done)
+        #expect(fallbackState.label == "Completed")
     }
 }

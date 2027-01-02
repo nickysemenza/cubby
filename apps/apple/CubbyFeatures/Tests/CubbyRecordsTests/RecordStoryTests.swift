@@ -73,6 +73,7 @@ struct RecordStoryTests {
                 """
                 {
                   "passed":0,"missing":0,"exempt":0,"score":100,"status":"complete",
+                  "earnedWeight":0,"totalWeight":0,
                   "weightedScore":null,"scoreCap":null,"expectedWeight":0,"satisfiedWeight":0,
                   "summary":"Verified","checks":[]
                 }
@@ -151,6 +152,7 @@ struct RecordStoryTests {
                 """
                 {
                   "passed":0,"missing":1,"exempt":0,"score":null,"status":"defect",
+                  "earnedWeight":0,"totalWeight":0,
                   "weightedScore":null,"scoreCap":null,"expectedWeight":0,"satisfiedWeight":0,
                   "summary":"Failed · 4 of 5 saved","checks":[]
                 }
@@ -389,7 +391,8 @@ struct RecordStoryTests {
     func purchaseSideProseCardsOnlyAppearOnOverviewTab() {
         let page = EntityCatalog[.purchase].presentation.page
         let plan = DetailPagePlanner.plan(
-            page: page, actions: [], loadOf: { _ in .ready() }, can: { _ in true })
+            page: page, actions: [], loadOf: { _ in .ready() }, can: { _ in true },
+            presentation: .testProjection(for: page, actions: [], can: { _ in true }))
         for tab in RecordPageTabs.Purchase.allCases {
             #expect(
                 RecordPageContent.showsSideProseCards(
