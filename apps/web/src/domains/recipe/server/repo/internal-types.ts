@@ -25,25 +25,14 @@ type LineTargetDB = {
   subRecipe: RecipeWithRefsDB | null;
 };
 
-/**
- * Type for one alternative option row attached to a recipe section line.
- */
 export type SectionIngredientOptionDB =
   typeof recipeSectionIngredientOption.$inferSelect & LineTargetDB;
 
-/**
- * Type for recipe section ingredient with relations.
- * Also the element type of a deeply-nested section's `ingredients` array.
- */
 export type SectionIngredientDB = typeof recipeSectionIngredient.$inferSelect &
   LineTargetDB & {
     options?: Array<SectionIngredientOptionDB>;
   };
 
-/**
- * Type for deeply nested recipe query results.
- * Used when fetching recipes with full relations.
- */
 export type RecipeDeepDB = RecipeWithRefsDB & {
   sections: Array<
     typeof recipeSection.$inferSelect & {
@@ -60,9 +49,6 @@ export type RecipeDeepDB = RecipeWithRefsDB & {
 // costing/sub-recipe fetches that need recipe structure without media.
 export type RecipeGraphDB = Omit<RecipeDeepDB, "images">;
 
-/**
- * Type for existing recipe with sections (used in update operations).
- */
 export type ExistingRecipeWithSections = typeof recipe.$inferSelect & {
   sections: Array<
     typeof recipeSection.$inferSelect & {
@@ -71,9 +57,6 @@ export type ExistingRecipeWithSections = typeof recipe.$inferSelect & {
   >;
 };
 
-/**
- * Filters for recipe list queries.
- */
 export interface RecipeFilters {
   createdFrom?: string;
   createdTo?: string;
@@ -83,7 +66,7 @@ export interface RecipeFilters {
   tagFilters?: string | string[];
   // The tag column's "(none)" / "Has tags" sentinel. "none" is untagged —
   // null OR an empty array — and it ORs with `tagFilters` rather than
-  // narrowing it. See TAGS_ARE_EMPTY in ./crud.ts.
+  // narrowing it.
   tagsPresenceFilter?: PresenceFilter;
   // Scope the list to one or more cookbooks. Powers the cookbook detail page;
   // a code naming no live cookbook narrows to nothing.

@@ -82,6 +82,7 @@ import { CopyCorpusButton } from "./copy-corpus-button";
 import { EstimateMarker } from "./estimate-marker";
 import { FloorGlyph, FloorLegend } from "./floor-glyph";
 import { MissingMeasureCell } from "./recipe-costing-coverage";
+import { ScalingPill } from "./recipe-formula-view";
 import { RecipeLineChoiceControls } from "./recipe-line-choice-controls";
 import { scaleAmountList } from "./recipe-scaling";
 import {
@@ -820,27 +821,13 @@ export const RecipeIngredientList: React.FC<{
               );
             }
             return (
-              <button
-                type="button"
-                onClick={() => setPickedBaseId(row.id)}
-                aria-pressed={row.isScalingBase}
-                aria-label={
-                  row.isScalingBase
-                    ? `${row.resolved.name} is the 100% scaling base`
-                    : `Set ${row.resolved.name} as the 100% scaling base (now ${formatScalingPct(pct)})`
-                }
-                title={
-                  row.isScalingBase ? "100% scaling base" : "Set as 100% base"
-                }
-                className={cn(
-                  "cursor-pointer rounded-chip border px-1.5 font-mono text-xs tabular-nums transition-colors duration-(--brand-motion-fast) ease-cozy",
-                  row.isScalingBase
-                    ? "border-primary/40 bg-primary/10 font-medium text-primary"
-                    : "border-transparent hover:border-hairline-strong hover:text-primary",
-                )}
-              >
-                {formatScalingPct(pct)}
-              </button>
+              <ScalingPill
+                pct={pct}
+                isBase={row.isScalingBase}
+                name={row.resolved.name}
+                onPick={() => setPickedBaseId(row.id)}
+                displayText={formatScalingPct(pct)}
+              />
             );
           },
         },

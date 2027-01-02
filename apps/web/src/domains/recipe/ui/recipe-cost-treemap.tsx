@@ -90,10 +90,7 @@ export default function RecipeCostTreemap({
     };
   }, [ingredients, totalCost]);
 
-  if (
-    treemapData.children?.length === 0 ||
-    treemapData.children?.every((c) => !c.hasPrice)
-  ) {
+  if (treemapData.children.every((c) => !c.hasPrice)) {
     return (
       <Visualization
         state={{ status: "empty" }}
@@ -254,22 +251,18 @@ function Treemap({
           option={option}
           ariaLabel="Recipe cost by ingredient. Unpriced ingredients are listed separately and excluded from tile areas."
           ariaDescription={`Treemap of ${formatCount(pricedItems.length)} priced ingredients totaling ${formatCurrency(totalCost)}. Use arrow keys to step through priced ingredients by cost, or expand Ingredient costs and links below.`}
-          keyboardNavigation={
-            pricedItems.length > 0
-              ? {
-                  bucketCount: pricedItems.length,
-                  label: "Priced recipe ingredients by cost",
-                  describeBucket: (index) => {
-                    const item = pricedItems[index];
-                    if (!item) return "";
-                    const pct = formatPercent(item.percentage / 100, {
-                      maximumFractionDigits: 1,
-                    });
-                    return `${item.name}: ${formatCurrency(item.value)} (${pct})`;
-                  },
-                }
-              : undefined
-          }
+          keyboardNavigation={{
+            bucketCount: pricedItems.length,
+            label: "Priced recipe ingredients by cost",
+            describeBucket: (index) => {
+              const item = pricedItems[index];
+              if (!item) return "";
+              const pct = formatPercent(item.percentage / 100, {
+                maximumFractionDigits: 1,
+              });
+              return `${item.name}: ${formatCurrency(item.value)} (${pct})`;
+            },
+          }}
         />
       </div>
     </ChartCard>

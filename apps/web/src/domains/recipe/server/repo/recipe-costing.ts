@@ -111,15 +111,6 @@ const dryRunRecomputeCursor = jsonCursor(
 const toRecipeTotals = (totals: CalculateTotalsResult): RecipeTotals =>
   totals.estimates;
 
-/**
- * Collect primary ingredient IDs, option ingredient IDs, and recipe default
- * substitute IDs across a recipe closure so all candidate ingredients' products
- * are serialized into WASM.
- */
-export const collectCostingIngredientIds = (
-  recipes: readonly RecipeCostingInput[],
-): IngredientShortcode[] => collectIngredientIds(recipes);
-
 interface RecipeRecomputeDispatchMetadata {
   source?: string;
   entity?: EntityRef;
@@ -243,7 +234,7 @@ export class RecipeCostingService {
     const recipeMap = await getSubRecipeClosure(this.db, recipes);
     const closure = [...recipes, ...Object.values(recipeMap)];
     const ingredients = await this.loadIngredientsWithDerivedSources(
-      collectCostingIngredientIds(closure),
+      collectIngredientIds(closure),
       (ids) => getCostingIngredientsByIDsLean(this.db, ids),
     );
     const fingerprint = await sha256Hex(
@@ -306,10 +297,7 @@ export class RecipeCostingService {
         const recipeMap = await getSubRecipeClosure(this.db, recipes, known);
 
         const ingredientIds = uniq([
-          ...collectCostingIngredientIds([
-            ...recipes,
-            ...Object.values(recipeMap),
-          ]),
+          ...collectIngredientIds([...recipes, ...Object.values(recipeMap)]),
           ...extraDecisions.flatMap(collectDecisionSubstituteIds),
         ]);
         span.setAttribute(
@@ -555,18 +543,10 @@ export class RecipeCostingService {
     const recipeTotalsDecl = rebuildDeclarations().find(
       (decl) => decl.compute === "recipe.totals",
     );
-    const contributingTables = recipeTotalsDecl
-      ? contributingCaptureTables(recipeTotalsDecl)
-      : [
-          "EntityExternalId",
-          "Ingredient",
-          "Product",
-          "ProductUnitMapping",
-          "Recipe",
-          "RecipeSection",
-          "RecipeSectionIngredient",
-          "RecipeSectionIngredientOption",
-        ];
+    if (!recipeTotalsDecl) {
+      throw new Error("Rebuild compute missing: recipe.totals");
+    }
+    const contributingTables = contributingCaptureTables(recipeTotalsDecl);
     const fence = await captureSourceRevisionFence(
       this.db,
       contributingTables,

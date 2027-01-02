@@ -14,11 +14,9 @@ type DraftAmount = {
 type DraftAmountCandidate = Pick<Amount, "value" | "unit" | "upperValue">;
 
 /**
- * Drop fully-blank amounts (an amount-less ingredient like frying oil) and narrow
- * the survivors to the strict Amount shape, carrying the range upper bound when
- * present. The form's draftAmount refine guarantees a non-blank amount has both
- * parts (and a valid upper > value), so the assertions are safe here. Including
- * upperValue also makes a range edit register as a change in the comparison below.
+ * Drop fully-blank amounts (an amount-less ingredient like frying oil) and
+ * validate survivors against `amountSchema`, carrying `upperValue` when present
+ * so range edits register as changes in ingredient comparisons.
  */
 export const normalizeAmounts = (amounts: DraftAmount[]): Amount[] =>
   amounts.flatMap((draft) => {

@@ -491,8 +491,6 @@ export const recipeHandlers = implementOperationDomain(recipeContract, {
   },
 });
 
-export const effectiveRecipeServings = recipeServingsForRead;
-
 export const buildRecipeNutrition = (input: {
   recipe: { id: string; name: string };
   recipeServings: number;
@@ -551,7 +549,7 @@ async function recipeNutrition(
   if (!detail.item)
     throw createAppError("RECIPE_NOT_FOUND", "Recipe not found");
   const recipe = recipeServingBasis.parse(detail.item);
-  const recipeServings = effectiveRecipeServings(recipe);
+  const recipeServings = recipeServingsForRead(recipe);
   if (!recipeServings || recipeServings <= 0)
     throw createAppError(
       "CONSTRAINT_VIOLATION",

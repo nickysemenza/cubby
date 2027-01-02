@@ -282,6 +282,16 @@ const validateWalkthroughInstructionGrouping = (
   }
 };
 
+const collectCoveredInstructions = (plan: RecipeFlowPlan): Set<string> => {
+  const covered = new Set<string>();
+  for (const node of [...plan.setup, ...plan.operations]) {
+    for (const ref of node.instructionRefs) {
+      covered.add(instructionRefKey(ref));
+    }
+  }
+  return covered;
+};
+
 const validateWalkthroughInstructionCoverage = (
   recipe: RecipeOut,
   plan: RecipeFlowPlan,
@@ -289,12 +299,7 @@ const validateWalkthroughInstructionCoverage = (
 ) => {
   if (!plan.walkthrough) return;
 
-  const coveredInstructions = new Set<string>();
-  for (const node of [...plan.setup, ...plan.operations]) {
-    for (const ref of node.instructionRefs) {
-      coveredInstructions.add(instructionRefKey(ref));
-    }
-  }
+  const coveredInstructions = collectCoveredInstructions(plan);
   for (const section of recipe.sections) {
     section.instructions.forEach((instruction, instructionIndex) => {
       if (!instruction.instruction.trim()) return;
@@ -347,12 +352,7 @@ const appendCoverageWarnings = (
   plan: RecipeFlowPlan,
   warnings: RecipeFlowWarning[],
 ) => {
-  const coveredInstructions = new Set<string>();
-  for (const node of [...plan.setup, ...plan.operations]) {
-    for (const ref of node.instructionRefs) {
-      coveredInstructions.add(instructionRefKey(ref));
-    }
-  }
+  const coveredInstructions = collectCoveredInstructions(plan);
   for (const source of plan.sources) {
     if (source.kind !== "unlisted") continue;
     for (const ref of source.instructionRefs) {
