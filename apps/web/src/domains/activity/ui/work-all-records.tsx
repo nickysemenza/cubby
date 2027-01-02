@@ -11,7 +11,7 @@ import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import { type RefObject, useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 
 import type {
   WorkRecordBrowseItem,
@@ -24,7 +24,6 @@ import {
   browserEntityDetailLink,
   EntityIcon,
   entityLabel,
-  entityPluralLabel,
 } from "~/entity/entity-identity";
 import { entityListFor } from "~/entity/entity-list-query";
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
@@ -34,12 +33,16 @@ import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQ
 import { workRecords } from "~/integrations/tanstack-query/generated/domains/workRecords.gen";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { formatCount } from "~/lib/number-format";
+import { FilterBar } from "~/ui/data-ink/table/filter-bar";
+import type {
+  Filter,
+  FilterBarField,
+} from "~/ui/data-ink/table/filter-bar-core";
 import {
   StaticTable,
   type StaticTableColumn,
 } from "~/ui/data-ink/table/static-table";
 import { DomainDot } from "~/ui/domain/icon-tile";
-import { Picker } from "~/ui/forms/picker";
 import { SearchField } from "~/ui/forms/search-field";
 import { BackIcon } from "~/ui/icons/back.gen";
 import { CheckIcon } from "~/ui/icons/check.gen";
@@ -55,7 +58,6 @@ import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Button } from "~/ui/primitives/button";
 import { QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { FilterSidebar } from "~/ui/surfaces/filter-sidebar";
 
 import {
   browseItemFromEntityRow,
@@ -198,95 +200,6 @@ function TypeChecklistTable({ entity }: { entity: WorkAllRecordsEntity }) {
       rowKey={(row) => row.check}
       containerClassName="rounded-well border border-hairline-soft bg-sheet"
       className="text-xs"
-    />
-  );
-}
-
-function TypeSidebar({
-  counts,
-  countsLoading,
-  selectedType,
-  onSelectType,
-}: {
-  counts: WorkRecordCountsOut | undefined;
-  countsLoading: boolean;
-  selectedType: WorkAllRecordsEntity | undefined;
-  onSelectType: (type: WorkAllRecordsEntity | undefined) => void;
-}) {
-  return (
-    <FilterSidebar
-      label="Record types"
-      className="hidden lg:block"
-      allItem={{
-        key: "all",
-        label: "All types",
-        active: !selectedType,
-        onSelect: () => onSelectType(undefined),
-        count: counts
-          ? formatCount(counts.totalKnown)
-          : countsLoading
-            ? "…"
-            : "—",
-      }}
-      groups={WORK_RECORD_GROUPS.map((group) => ({
-        key: group.id,
-        label: (
-          <>
-            {group.domain ? (
-              <DomainDot domain={group.domain} className="size-[6px]" />
-            ) : null}
-            <span>{group.label}</span>
-          </>
-        ),
-        items: group.entities.map((entity) => {
-          const usdaUnavailable =
-            entity === "usda-food" &&
-            counts !== undefined &&
-            !counts.usdaLinked.available;
-          const count =
-            entity === "usda-food"
-              ? counts?.usdaLinked.available
-                ? counts.usdaLinked.count
-                : null
-              : counts?.counts[entity];
-          return {
-            key: entity,
-            label: workRecordTypeLabel(entity),
-            active: selectedType === entity,
-            onSelect: () => onSelectType(entity),
-            leading: (
-              <EntityIcon
-                entity={entity}
-                className="size-3.5 shrink-0"
-                aria-hidden
-              />
-            ),
-            ...(usdaUnavailable
-              ? {
-                  trailing: (
-                    <span
-                      title={
-                        counts.usdaLinked.error ??
-                        "Linked USDA foods unavailable"
-                      }
-                      className="inline-flex items-center text-warning-ink"
-                    >
-                      <WarningIcon aria-hidden className="size-3.5" />
-                      <span className="sr-only">Unavailable</span>
-                    </span>
-                  ),
-                }
-              : {
-                  count:
-                    count !== undefined && count !== null
-                      ? formatCount(count)
-                      : countsLoading
-                        ? "…"
-                        : "—",
-                }),
-          };
-        }),
-      }))}
     />
   );
 }
@@ -1148,155 +1061,6 @@ function useWorkAllRecordsData({
   };
 }
 
-function buildRecordTypeOptions(countsData: WorkRecordCountsOut | undefined) {
-  return [
-    {
-      value: "all",
-      label: countsData
-        ? `All types (${formatCount(countsData.totalKnown)})`
-        : "All types",
-    },
-    ...WORK_RECORD_ORDER.map((entity) => {
-      const count =
-        entity === "usda-food"
-          ? countsData?.usdaLinked.available
-            ? countsData.usdaLinked.count
-            : null
-          : countsData?.counts[entity];
-      const suffix =
-        entity === "usda-food" && countsData && !countsData.usdaLinked.available
-          ? " (unavailable)"
-          : count !== undefined && count !== null
-            ? ` (${formatCount(count)})`
-            : "";
-      return {
-        value: entity,
-        label: `${workRecordTypeLabel(entity)}${suffix}`,
-      };
-    }),
-  ];
-}
-
-function WorkAllRecordsToolbar({
-  selectedType,
-  query,
-  draftQuery,
-  setDraftQuery,
-  checklistCount,
-  checklistOpen,
-  setChecklistOpen,
-  countsData,
-  selectType,
-  onSearch,
-}: {
-  selectedType: WorkAllRecordsEntity | undefined;
-  query: string | undefined;
-  draftQuery: string;
-  setDraftQuery: (next: string) => void;
-  checklistCount: number;
-  checklistOpen: boolean;
-  setChecklistOpen: (next: (open: boolean) => boolean) => void;
-  countsData: WorkRecordCountsOut | undefined;
-  selectType: (nextType: WorkAllRecordsEntity | undefined) => void;
-  onSearch: SearchPatch;
-}) {
-  const pickerOptions = buildRecordTypeOptions(countsData);
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      <WorkRecordsSearchForm
-        ariaLabel="Search All records"
-        searchClassName="min-w-0 flex-auto basis-56 sm:max-w-xs"
-        formClassName="flex min-w-0 items-center gap-2"
-        fieldLabel="Find a record"
-        placeholder={
-          selectedType
-            ? `Find ${workRecordTypeLabel(selectedType).toLowerCase()}`
-            : "Find a record"
-        }
-        value={draftQuery}
-        onChange={setDraftQuery}
-        onSearch={onSearch}
-      />
-
-      <div className="w-full sm:w-52 lg:hidden">
-        <Picker
-          mode="choose"
-          label="Record type"
-          options={pickerOptions}
-          value={selectedType ?? "all"}
-          onValueChange={(value) => {
-            if (!value || value === "all") {
-              selectType(undefined);
-              return;
-            }
-            const next = WORK_RECORD_ORDER.find(
-              (candidate) => candidate === value,
-            );
-            if (next) selectType(next);
-          }}
-        />
-      </div>
-
-      {selectedType && checklistCount > 0 && (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          aria-expanded={checklistOpen}
-          onClick={() => setChecklistOpen((open) => !open)}
-          className="max-sm:min-h-11"
-        >
-          {checklistOpen ? (
-            <ChevronDownIcon aria-hidden className="size-3.5" />
-          ) : (
-            <ChevronRightIcon aria-hidden className="size-3.5" />
-          )}
-          {entityPluralLabel(selectedType)} checklist,{" "}
-          {countLabel(checklistCount, "check")}
-        </Button>
-      )}
-
-      {(selectedType || query) && (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={() => {
-            setDraftQuery("");
-            onSearch({
-              recordType: undefined,
-              recordQuery: undefined,
-              recordPage: undefined,
-              peekRecord: undefined,
-            });
-          }}
-          className="text-link max-sm:min-h-11"
-        >
-          Clear
-        </Button>
-      )}
-
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        onClick={() =>
-          onSearch({
-            recordsView: "usda",
-            recordQuery: undefined,
-            recordPage: undefined,
-            peekRecord: undefined,
-          })
-        }
-        className="max-sm:min-h-11 sm:ml-auto"
-      >
-        <UsdaFoodIcon aria-hidden className="size-3.5 text-domain-cook" />
-        USDA catalog
-      </Button>
-    </div>
-  );
-}
-
 function WorkRecordMark({ item }: { item: WorkRecordBrowseItem }) {
   const roster = entityRoster[item.entity];
   const resolvedImage = useEntityDisplayImage(
@@ -1341,7 +1105,6 @@ function WorkAllRecordsTable({
   hasNextPage,
   rowRefs,
   setActiveIndex,
-  setDraftQuery,
   onSearch,
 }: {
   items: readonly WorkRecordBrowseItem[];
@@ -1354,7 +1117,6 @@ function WorkAllRecordsTable({
   hasNextPage: boolean;
   rowRefs: RefObject<Array<HTMLButtonElement | null>>;
   setActiveIndex: (index: number) => void;
-  setDraftQuery: (next: string) => void;
   onSearch: SearchPatch;
 }) {
   if (isLoading) {
@@ -1380,20 +1142,37 @@ function WorkAllRecordsTable({
                 : "No records yet."}
         </p>
         <div className="flex flex-wrap gap-2">
+          {selectedType && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                onSearch({
+                  recordType: undefined,
+                  recordPage: undefined,
+                  peekRecord: undefined,
+                })
+              }
+            >
+              Show all types
+            </Button>
+          )}
           {query && (
             <Button
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => {
-                setDraftQuery("");
+              onClick={() =>
                 onSearch({
+                  recordType: undefined,
                   recordQuery: undefined,
                   recordPage: undefined,
-                });
-              }}
+                  peekRecord: undefined,
+                })
+              }
             >
-              Clear search
+              {selectedType ? "Clear filters" : "Clear search"}
             </Button>
           )}
           {selectedType === "usda-food" && (
@@ -1549,14 +1328,9 @@ export function WorkAllRecords({
     search.recordsView === "usda" ? "usda" : "records";
   const peek = parsePeekRecord(search.peekRecord);
 
-  const [draftQuery, setDraftQuery] = useState(query ?? "");
   const [checklistOpen, setChecklistOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
   const rowRefs = useRef<Array<HTMLButtonElement | null>>([]);
-
-  useEffect(() => {
-    setDraftQuery(query ?? "");
-  }, [query]);
 
   useEffect(() => {
     setChecklistOpen(false);
@@ -1564,10 +1338,110 @@ export function WorkAllRecords({
   }, [selectedType, subView]);
 
   const countsQuery = useQuery(workRecords.counts.queryOptions({}));
-  const totalKnown = countsQuery.data?.totalKnown;
+  const counts = countsQuery.data;
+  const countsLoading = countsQuery.isLoading;
+  const totalKnown = counts?.totalKnown;
   useEffect(() => {
     onTotalCountChange?.(totalKnown);
   }, [onTotalCountChange, totalKnown]);
+
+  const filterFields = useMemo<FilterBarField[]>(
+    () => [
+      {
+        key: "recordQuery",
+        label: "records",
+        type: "text",
+        valueType: "text",
+        placeholder: "Search all records or paste a shortcode…",
+      },
+      {
+        key: "recordType",
+        label: "Type",
+        type: "select",
+        valueType: "enum",
+        shelf: "index",
+        omnibarScopeLabel: "Type",
+        shelfLabel: "Record types",
+        allOption: {
+          label: "All types",
+          count: counts
+            ? formatCount(counts.totalKnown)
+            : countsLoading
+              ? "…"
+              : "—",
+        },
+        options: WORK_RECORD_GROUPS.flatMap((group, groupIndex) =>
+          group.entities.map((entity) => {
+            const usdaUnavailable =
+              entity === "usda-food" &&
+              counts !== undefined &&
+              !counts.usdaLinked.available;
+            const count =
+              entity === "usda-food"
+                ? counts?.usdaLinked.available
+                  ? counts.usdaLinked.count
+                  : null
+                : counts?.counts[entity];
+            return {
+              value: entity,
+              label: workRecordTypeLabel(entity),
+              group: { id: group.id, label: group.label, order: groupIndex },
+              groupLeading: group.domain ? (
+                <DomainDot domain={group.domain} className="size-[6px]" />
+              ) : undefined,
+              icon: (
+                <EntityIcon
+                  entity={entity}
+                  className="size-3.5 shrink-0"
+                  aria-hidden
+                />
+              ),
+              ...(usdaUnavailable
+                ? {
+                    status: {
+                      tone: "warning" as const,
+                      label: "Unavailable",
+                      tooltip:
+                        counts.usdaLinked.error ??
+                        "Linked USDA foods unavailable",
+                    },
+                  }
+                : {
+                    hint:
+                      count !== undefined && count !== null
+                        ? formatCount(count)
+                        : countsLoading
+                          ? "…"
+                          : "—",
+                  }),
+            };
+          }),
+        ),
+      },
+    ],
+    [counts, countsLoading],
+  );
+
+  const barFilters = useMemo<Filter[]>(() => {
+    const next: Filter[] = [];
+    if (selectedType) {
+      next.push({
+        id: "filter-recordType",
+        field: "recordType",
+        operator: "is",
+        values: [selectedType],
+      });
+    }
+    if (query) {
+      next.push({
+        id: "filter-recordQuery",
+        field: "recordQuery",
+        operator: "contains",
+        values: [query],
+      });
+    }
+    return next;
+  }, [query, selectedType]);
 
   const { activeQuery, items, totalCount, hasNextPage, partialWarnings } =
     useWorkAllRecordsData({
@@ -1575,7 +1449,7 @@ export function WorkAllRecords({
       query,
       pageIndex,
       subView,
-      countsData: countsQuery.data,
+      countsData: counts,
     });
 
   const peekedItem = peek
@@ -1610,7 +1484,6 @@ export function WorkAllRecords({
           return true;
         }
         if (query) {
-          setDraftQuery("");
           onSearch({ recordQuery: undefined, recordPage: undefined }, true);
           return true;
         }
@@ -1636,104 +1509,155 @@ export function WorkAllRecords({
       ? dataChecksByEntity[selectedType].options.length
       : 0;
 
-  const selectType = (nextType: WorkAllRecordsEntity | undefined) => {
+  const handleFiltersChange = (nextFilters: Filter[]) => {
+    const nextTypeRaw = nextFilters.find(
+      (filter) => filter.field === "recordType",
+    )?.values[0];
+    const nextType = nextTypeRaw
+      ? WORK_RECORD_ORDER.find((candidate) => candidate === nextTypeRaw)
+      : undefined;
+    const nextQueryRaw = nextFilters.find(
+      (filter) => filter.field === "recordQuery",
+    )?.values[0];
+    const nextQuery = nextQueryRaw?.trim().slice(0, 200) || undefined;
+    const typeChanged = nextType !== selectedType;
+    const queryChanged = nextQuery !== query;
+    onSearch(
+      {
+        recordType: nextType,
+        recordQuery: nextQuery,
+        recordPage: undefined,
+        peekRecord: undefined,
+      },
+      !typeChanged && queryChanged,
+    );
+  };
+
+  const handleClearAll = () => {
     onSearch({
-      recordType: nextType,
+      recordType: undefined,
+      recordQuery: undefined,
       recordPage: undefined,
       peekRecord: undefined,
     });
   };
 
   return (
-    <div className="grid gap-4 lg:grid-cols-[13.5rem_minmax(0,1fr)]">
-      <TypeSidebar
-        counts={countsQuery.data}
-        countsLoading={countsQuery.isLoading}
-        selectedType={selectedType}
-        onSelectType={selectType}
+    <div className="grid min-w-0 content-start gap-3">
+      <FilterBar
+        fields={filterFields}
+        filters={barFilters}
+        onChange={handleFiltersChange}
+        onClearAll={handleClearAll}
+        searchKey="recordQuery"
+        searchSubmitMode="submit"
+        defaultShelfOpen
+        trailingSlot={
+          <>
+            {selectedType && checklistCount > 0 && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                aria-expanded={checklistOpen}
+                onClick={() => setChecklistOpen((open) => !open)}
+                className="h-(--input-height) shrink-0 max-sm:min-h-11"
+              >
+                {checklistOpen ? (
+                  <ChevronDownIcon aria-hidden className="size-3.5" />
+                ) : (
+                  <ChevronRightIcon aria-hidden className="size-3.5" />
+                )}
+                {workRecordTypeLabel(selectedType)} checklist,{" "}
+                {countLabel(checklistCount, "check")}
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                onSearch({
+                  recordsView: "usda",
+                  recordQuery: undefined,
+                  recordPage: undefined,
+                  peekRecord: undefined,
+                })
+              }
+              className="h-(--input-height) shrink-0 max-sm:min-h-11"
+            >
+              <UsdaFoodIcon aria-hidden className="size-3.5 text-domain-cook" />
+              USDA catalog
+            </Button>
+          </>
+        }
       />
 
-      <div className="grid min-w-0 content-start gap-3">
-        <WorkAllRecordsToolbar
-          selectedType={selectedType}
-          query={query}
-          draftQuery={draftQuery}
-          setDraftQuery={setDraftQuery}
-          checklistCount={checklistCount}
-          checklistOpen={checklistOpen}
-          setChecklistOpen={setChecklistOpen}
-          countsData={countsQuery.data}
-          selectType={selectType}
-          onSearch={onSearch}
+      {countsQuery.isError && (
+        <QueryError query={countsQuery} title="Record counts" />
+      )}
+
+      {partialWarnings.length > 0 && (
+        <output className="flex items-start gap-2 rounded-well border border-warning/30 bg-warning-surface px-3 py-2 text-xs text-warning-ink">
+          <WarningIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+          <div className="grid gap-0.5">
+            {partialWarnings.map((warning) => (
+              <p key={warning}>{warning}</p>
+            ))}
+          </div>
+        </output>
+      )}
+
+      {selectedType && checklistOpen && (
+        <TypeChecklistTable entity={selectedType} />
+      )}
+
+      {activeQuery.isError ? (
+        <QueryError
+          query={activeQuery}
+          title={
+            selectedType ? workRecordTypeLabel(selectedType) : "All records"
+          }
         />
-
-        {countsQuery.isError && (
-          <QueryError query={countsQuery} title="Record counts" />
-        )}
-
-        {partialWarnings.length > 0 && (
-          <output className="border-warning-border flex items-start gap-2 rounded-well border bg-warning-surface px-3 py-2 text-xs text-warning-ink">
-            <WarningIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-            <div className="grid gap-0.5">
-              {partialWarnings.map((warning) => (
-                <p key={warning}>{warning}</p>
-              ))}
-            </div>
-          </output>
-        )}
-
-        {selectedType && checklistOpen && (
-          <TypeChecklistTable entity={selectedType} />
-        )}
-
-        {activeQuery.isError ? (
-          <QueryError
-            query={activeQuery}
-            title={
-              selectedType ? workRecordTypeLabel(selectedType) : "All records"
-            }
-          />
-        ) : (
+      ) : (
+        <div
+          className={cn(
+            "grid items-start gap-4",
+            peek ? "lg:grid-cols-[minmax(0,1fr)_23.5rem]" : "grid-cols-1",
+          )}
+        >
           <div
             className={cn(
-              "grid items-start gap-4",
-              peek ? "lg:grid-cols-[minmax(0,1fr)_23.5rem]" : "grid-cols-1",
+              "min-w-0 overflow-hidden rounded-well border border-hairline-soft bg-sheet",
+              peek && "max-sm:hidden",
             )}
           >
-            <div
-              className={cn(
-                "min-w-0 overflow-hidden rounded-well border border-hairline-soft bg-sheet",
-                peek && "max-sm:hidden",
-              )}
-            >
-              <WorkAllRecordsTable
-                items={items}
-                isLoading={activeQuery.isLoading}
-                query={query}
-                selectedType={selectedType}
-                peek={peek}
-                pageIndex={pageIndex}
-                totalCount={totalCount}
-                hasNextPage={hasNextPage}
-                rowRefs={rowRefs}
-                setActiveIndex={setActiveIndex}
-                setDraftQuery={setDraftQuery}
-                onSearch={onSearch}
-              />
-            </div>
-
-            {peek && (
-              <RecordPeekPanel
-                entity={peek.entity}
-                id={peek.id}
-                rowItem={peekedItem}
-                onClose={() => onSearch({ peekRecord: undefined })}
-                onOpenInQueue={onOpenInQueue}
-              />
-            )}
+            <WorkAllRecordsTable
+              items={items}
+              isLoading={activeQuery.isLoading}
+              query={query}
+              selectedType={selectedType}
+              peek={peek}
+              pageIndex={pageIndex}
+              totalCount={totalCount}
+              hasNextPage={hasNextPage}
+              rowRefs={rowRefs}
+              setActiveIndex={setActiveIndex}
+              onSearch={onSearch}
+            />
           </div>
-        )}
-      </div>
+
+          {peek && (
+            <RecordPeekPanel
+              entity={peek.entity}
+              id={peek.id}
+              rowItem={peekedItem}
+              onClose={() => onSearch({ peekRecord: undefined })}
+              onOpenInQueue={onOpenInQueue}
+            />
+          )}
+        </div>
+      )}
     </div>
   );
 }

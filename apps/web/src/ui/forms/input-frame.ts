@@ -8,7 +8,7 @@
  * focused field draws one ring (the frame's) instead of two.
  */
 export const inputFrameClassName =
-  "rounded-control border border-input-border bg-sheet transition-colors duration-150 hover:border-input-border-hover focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30 max-sm:min-h-11 max-sm:text-lg disabled:bg-well has-disabled:bg-well aria-invalid:border-destructive has-aria-invalid:border-destructive";
+  "rounded-control border border-input-border bg-sheet transition-colors duration-(--brand-motion-fast) ease-cozy hover:border-input-border-hover focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30 max-sm:min-h-11 max-sm:text-lg disabled:bg-well has-disabled:bg-well aria-invalid:border-destructive has-aria-invalid:border-destructive";
 
 /** Spread on the element that carries `inputFrameClassName`. */
 export const compositeInputProps = { "data-composite-input": "" } as const;

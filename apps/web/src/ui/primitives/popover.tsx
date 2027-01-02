@@ -24,7 +24,7 @@ function PopoverTrigger<Payload = unknown>({
 }
 
 const POPUP_DIRECTIONAL_MOTION =
-  "transition-[opacity,transform,scale,translate] duration-(--brand-motion-standard) ease-cozy data-ending-style:duration-(--brand-motion-exit) data-starting-style:opacity-0 data-starting-style:scale-[0.98] data-ending-style:opacity-0 data-ending-style:scale-[0.98] data-[side=bottom]:data-starting-style:-translate-y-1 data-[side=bottom]:data-ending-style:-translate-y-1 data-[side=top]:data-starting-style:translate-y-1 data-[side=top]:data-ending-style:translate-y-1 data-[side=left]:data-starting-style:translate-x-1 data-[side=left]:data-ending-style:translate-x-1 data-[side=right]:data-starting-style:-translate-x-1 data-[side=right]:data-ending-style:-translate-x-1";
+  "transition-[opacity,scale,translate] duration-(--brand-motion-standard) ease-cozy data-ending-style:duration-(--brand-motion-exit) data-starting-style:opacity-0 data-ending-style:opacity-0 motion-safe:data-starting-style:scale-[0.98] motion-safe:data-ending-style:scale-[0.98] motion-safe:data-[side=bottom]:data-starting-style:-translate-y-1 motion-safe:data-[side=bottom]:data-ending-style:-translate-y-1 motion-safe:data-[side=top]:data-starting-style:translate-y-1 motion-safe:data-[side=top]:data-ending-style:translate-y-1 motion-safe:data-[side=left]:data-starting-style:translate-x-1 motion-safe:data-[side=left]:data-ending-style:translate-x-1 motion-safe:data-[side=right]:data-starting-style:-translate-x-1 motion-safe:data-[side=right]:data-ending-style:-translate-x-1 motion-reduce:transition-opacity motion-reduce:duration-(--brand-motion-fast) motion-reduce:data-starting-style:scale-100 motion-reduce:data-ending-style:scale-100 motion-reduce:data-starting-style:translate-x-0 motion-reduce:data-starting-style:translate-y-0 motion-reduce:data-ending-style:translate-x-0 motion-reduce:data-ending-style:translate-y-0";
 
 function PopoverContent({
   className,
@@ -57,8 +57,10 @@ function PopoverContent({
           data-slot="popover-content"
           className={cn(
             popoverElevationClassName,
-            "bg-sheet text-foreground border-border z-50 flex w-72 flex-col gap-2 rounded-sheet border p-3 text-sm outline-hidden origin-(--transform-origin)",
+            "bg-sheet text-foreground border-border z-50 flex w-72 max-w-[calc(100vw-1rem)] flex-col gap-2 rounded-sheet border p-3 text-sm outline-hidden origin-(--transform-origin)",
             POPUP_DIRECTIONAL_MOTION,
+            keepMounted &&
+              "data-closed:invisible data-closed:pointer-events-none transition-[opacity,scale,translate,visibility] transition-discrete motion-reduce:transition-[opacity,visibility]",
             className
           )}
           {...props}
@@ -184,7 +186,7 @@ function HoverCardContent({
           data-slot="hover-card-content"
           className={cn(
             popoverElevationClassName,
-            "z-50 w-80 max-h-96 overflow-y-auto overscroll-contain rounded-sheet border border-border bg-sheet p-3 text-xs text-foreground outline-hidden origin-(--transform-origin)",
+            "z-50 w-80 max-w-[calc(100vw-1rem)] max-h-96 overflow-y-auto overscroll-contain rounded-sheet border border-border bg-sheet p-3 text-xs text-foreground outline-hidden origin-(--transform-origin)",
             POPUP_DIRECTIONAL_MOTION,
             className
           )}

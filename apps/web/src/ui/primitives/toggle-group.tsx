@@ -59,7 +59,7 @@ function ToggleGroup({
   const pillHorizontal = variant === "pill" && orientation === "horizontal";
   const [indicator, setIndicator] = React.useState<{
     left: number;
-    width: number;
+    right: number;
     animate: boolean;
   } | null>(null);
   const hasMeasuredRef = React.useRef(false);
@@ -91,14 +91,17 @@ function ToggleGroup({
         setIndicator(null);
         return;
       }
+      const left = active.offsetLeft;
+      const right = Math.max(
+        0,
+        root.clientWidth - (active.offsetLeft + active.offsetWidth),
+      );
       const animate = hasMeasuredRef.current;
       hasMeasuredRef.current = true;
       setIndicator((prev) =>
-        prev &&
-        prev.left === active.offsetLeft &&
-        prev.width === active.offsetWidth
+        prev && prev.left === left && prev.right === right
           ? prev
-          : { left: active.offsetLeft, width: active.offsetWidth, animate },
+          : { left, right, animate },
       );
     };
     measure();
@@ -162,13 +165,12 @@ function ToggleGroup({
           aria-hidden="true"
           data-slot="toggle-group-indicator"
           className={cn(
-            "pointer-events-none absolute top-0.5 bottom-0.5 left-0 z-0 rounded-full bg-sheet shadow-sheet",
+            "pointer-events-none absolute inset-y-0.5 inset-x-0 z-0 rounded-full bg-sheet shadow-sheet",
             indicator.animate &&
-              "transition-[transform,width] duration-(--brand-motion-standard) ease-cozy",
+              "transition-[clip-path] duration-(--brand-motion-standard) ease-move motion-reduce:transition-none",
           )}
           style={{
-            width: indicator.width,
-            transform: `translate3d(${indicator.left}px, 0, 0)`,
+            clipPath: `inset(0 ${indicator.right}px 0 ${indicator.left}px round 9999px)`,
           }}
         />
       ) : null}

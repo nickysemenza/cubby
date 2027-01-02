@@ -15,6 +15,7 @@ import {
 import { memberHiddenColumns } from "~/ui/data-ink/table/column-layout";
 import {
   ActiveFilterChips,
+  FILTER_POPOVER_CLASS,
   FilterBar,
   type FilterResultCount,
   FiltersPanel,
@@ -331,7 +332,7 @@ export function HeaderTableControls<TData extends RowData>({
         <PopoverContent
           anchor={request?.anchor}
           align="start"
-          className="w-[28rem] p-0"
+          className={FILTER_POPOVER_CLASS}
         >
           {request ? (
             <FiltersPanel

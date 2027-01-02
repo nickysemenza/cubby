@@ -1,29 +1,31 @@
-import type { WardrobeInput, WardrobeOut } from "@cubby/schemas/wardrobe";
+import {
+  wardrobeColorFilter,
+  type WardrobeInput,
+  type WardrobeOut,
+} from "@cubby/schemas/wardrobe";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
-import { cn } from "cn";
-import { useEffect, useRef, useState } from "react";
+import type { ColumnFiltersState } from "@tanstack/react-table";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { z } from "zod";
 
 import { browserEntityDetailLink } from "~/entity/entity-identity";
 import { isSingleUnitEachAmount } from "~/entity/entity-list/record-caption";
 import { recordOpeningState } from "~/entity/navigation/record-opening-state";
-import { Picker } from "~/entity/picker/picker";
 import { inventory } from "~/integrations/tanstack-query/generated/domains/inventory.gen";
 import { formatCount, formatUnits } from "~/lib/number-format";
+import { FilterBar } from "~/ui/data-ink/table/filter-bar";
+import {
+  columnFiltersToStringMap,
+  type FilterBarField,
+  filterStateToBarFilters,
+  stringRecordToColumnFilters,
+} from "~/ui/data-ink/table/filter-bar-core";
+import { useFilterBarDraft } from "~/ui/data-ink/table/use-filter-bar-draft";
 import { Image } from "~/ui/domain/image";
 import { ApparelIcon } from "~/ui/icons/apparel.gen";
-import { FilterIcon } from "~/ui/icons/filter.gen";
-import { SearchIcon } from "~/ui/icons/search.gen";
 import { Button } from "~/ui/primitives/button";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTitle,
-  PopoverTrigger,
-} from "~/ui/primitives/popover";
-import { FilterSidebar } from "~/ui/surfaces/filter-sidebar";
 
 import { WardrobePhotoUpload } from "./wardrobe-photo-upload";
 
@@ -35,16 +37,13 @@ type Tile = WardrobeOut["items"][number];
 const colorLabel = (color: Color) =>
   color === "none" ? "No color yet" : (color ?? "All");
 
-function swatchInk(hex: string) {
-  const channels = [1, 3, 5].map((offset) => {
-    const unit = Number.parseInt(hex.slice(offset, offset + 2), 16) / 255;
-    return unit <= 0.04045 ? unit / 12.92 : ((unit + 0.055) / 1.055) ** 2.4;
-  });
-  const [red = 0, green = 0, blue = 0] = channels;
-  // Choose the higher WCAG contrast of black and white over this fixed swatch.
-  return red * 0.2126 + green * 0.7152 + blue * 0.0722 > 0.179
-    ? "#000"
-    : "#fff";
+function emptyFilterHeading(color: Color, q: string | undefined): string {
+  const searchSuffix = q ? ` matching “${q}”` : "";
+  if (color === "none") return `No clothes without a color${searchSuffix}`;
+  if (color)
+    return `No ${colorLabel(color).toLowerCase()} clothes${searchSuffix}`;
+  if (q) return `No clothes${searchSuffix}`;
+  return "No matching clothes";
 }
 
 function WardrobeTile({ item }: { item: Tile }) {
@@ -100,11 +99,7 @@ function WardrobeTile({ item }: { item: Tile }) {
 export function WardrobePage() {
   const { q, color } = route.useSearch();
   const navigate = route.useNavigate();
-  const [draft, setDraft] = useState(q ?? "");
-  const [filtersOpen, setFiltersOpen] = useState(false);
   const loadMore = useRef<HTMLButtonElement>(null);
-  const search = useRef<HTMLInputElement>(null);
-  const submitted = draft.trim();
   const pageOptions = {
     pageParamSchema: z.string().nullable(),
     initialPageParam: null as string | null,
@@ -119,33 +114,77 @@ export function WardrobePage() {
   const result = query.data?.pages[0];
   const items = query.data?.pages.flatMap((page) => page.items) ?? [];
   const missing = items.findIndex((item) => item.color === null);
-  const selectColor = (next: Color) => {
-    setFiltersOpen(false);
-    void navigate({
-      search: { color: next, q: submitted || undefined },
-      resetScroll: true,
-    });
-  };
-  const clear = () => {
-    setDraft("");
-    setFiltersOpen(false);
-    void navigate({ search: {}, resetScroll: true });
-  };
 
-  useEffect(() => {
-    setDraft(q ?? "");
-  }, [q]);
-  useEffect(() => {
-    if (submitted === (q ?? "")) return;
-    const timer = window.setTimeout(() => {
+  const colorEntries = result?.colors;
+  const total = result?.total;
+  const fields = useMemo<FilterBarField[]>(
+    () => [
+      {
+        key: "q",
+        label: "Wardrobe",
+        type: "text",
+        valueType: "text",
+        placeholder: "Search Wardrobe",
+      },
+      {
+        key: "color",
+        label: "Color",
+        type: "select",
+        valueType: "enum",
+        shelf: "swatches",
+        shelfLabel: "Primary color",
+        allOption: {
+          label: "All colors",
+          count: total !== undefined ? formatCount(total) : "…",
+          ariaLabel: `All colors, ${formatCount(total ?? 0)} ${(total ?? 0) === 1 ? "item" : "items"}`,
+        },
+        options: (colorEntries ?? []).map(({ value, hex, count }) => ({
+          value,
+          label: colorLabel(value),
+          color: hex ?? undefined,
+          swatch: hex ? undefined : "none",
+          hint: formatCount(count),
+        })),
+      },
+    ],
+    [colorEntries, total],
+  );
+
+  const externalFilters = useMemo(
+    () =>
+      filterStateToBarFilters(
+        stringRecordToColumnFilters({ q, color }),
+        fields,
+      ),
+    [color, fields, q],
+  );
+
+  const commit = useCallback(
+    (columnFilters: ColumnFiltersState) => {
+      const byId = columnFiltersToStringMap(columnFilters);
+      const rawQ = byId.get("q");
+      const nextQ = rawQ ? rawQ.trim().slice(0, 240) || undefined : undefined;
+      const parsedColor = wardrobeColorFilter.safeParse(byId.get("color"));
+      const nextColor = parsedColor.success ? parsedColor.data : undefined;
+      const onlySearchChanged = nextColor === color && nextQ !== q;
       void navigate({
-        search: (previous) => ({ ...previous, q: submitted || undefined }),
-        replace: true,
+        search: { color: nextColor, q: nextQ },
+        replace: onlySearchChanged,
         resetScroll: true,
       });
-    }, 250);
-    return () => window.clearTimeout(timer);
-  }, [navigate, q, submitted]);
+    },
+    [color, navigate, q],
+  );
+
+  const { draftFilters, handleChange } = useFilterBarDraft({
+    externalFilters,
+    fields,
+    commit,
+  });
+
+  const clear = () => {
+    handleChange([]);
+  };
 
   const { fetchNextPage, hasNextPage, isFetchNextPageError, isFetching } =
     query;
@@ -169,158 +208,32 @@ export function WardrobePage() {
       ))}
     </ul>
   );
-  const colors = [
-    { value: undefined, hex: null, count: result?.total ?? 0 },
-    ...(result?.colors ?? []),
-  ];
-  const colorEntries = result?.colors ?? [];
+
   return (
     <div className="wardrobe-page">
-      <h1 className="wardrobe-title flex items-baseline gap-2 font-semibold text-foreground-strong">
-        Wardrobe
-        {result && (
-          <span className="text-sm font-normal text-muted-foreground tabular-nums">
-            {formatCount(result.filteredTotal)}
-          </span>
-        )}
-      </h1>
-      <div className="wardrobe-actions">
-        <WardrobePhotoUpload />
-      </div>
-      <div className="wardrobe-filters">
-        <div className="wardrobe-search">
-          <div className="relative min-w-0 flex-1">
-            <SearchIcon
-              aria-hidden
-              className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
-            />
-            <input
-              aria-label="Search Wardrobe"
-              placeholder="Search Wardrobe"
-              type="search"
-              maxLength={240}
-              ref={search}
-              value={draft}
-              onChange={(event) => setDraft(event.currentTarget.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape" && draft) {
-                  event.stopPropagation();
-                  setDraft("");
-                }
-              }}
-              className="h-full min-h-9 w-full rounded-control border border-input bg-sheet pr-2 pl-9 text-base text-foreground focus-visible:outline-2 focus-visible:outline-link md:text-sm"
-            />
-          </div>
-          <Popover open={filtersOpen} onOpenChange={setFiltersOpen}>
-            <PopoverTrigger
-              render={
-                <Button
-                  variant="outline"
-                  size="icon"
-                  className="max-md:size-11"
-                />
-              }
-              aria-label="Wardrobe filters"
-            >
-              <FilterIcon aria-hidden />
-            </PopoverTrigger>
-            <PopoverContent align="end">
-              <PopoverTitle>Wardrobe filters</PopoverTitle>
-              <Picker
-                mode="choose"
-                label="Primary color"
-                value={color ?? "all"}
-                options={colors.map(({ value }) => ({
-                  value: value ?? "all",
-                  label: colorLabel(value),
-                }))}
-                onValueChange={(selected) =>
-                  selectColor(
-                    colors.find(({ value }) => value === selected)?.value,
-                  )
-                }
-              />
-              <Button
-                variant="outline"
-                onClick={() => {
-                  clear();
-                  search.current?.focus();
-                }}
-              >
-                Clear filters
-              </Button>
-            </PopoverContent>
-          </Popover>
+      <header className="flex items-center justify-between gap-3 px-3 py-2.5 md:px-5">
+        <h1 className="flex items-baseline gap-2 text-lg font-semibold text-foreground-strong">
+          Wardrobe
+          {result && (
+            <span className="text-sm font-normal text-muted-foreground tabular-nums">
+              {formatCount(result.filteredTotal)}
+            </span>
+          )}
+        </h1>
+        <div className="min-w-0 shrink-0">
+          <WardrobePhotoUpload />
         </div>
-        <fieldset className="wardrobe-bands" aria-label="Primary color">
-          {colors.map(({ value, hex, count }) => (
-            <button
-              type="button"
-              aria-pressed={value === color}
-              aria-label={`${colorLabel(value)}, ${formatCount(count)} ${count === 1 ? "item" : "items"}`}
-              className={cn(
-                "wardrobe-band",
-                !hex && "bg-sheet text-foreground",
-              )}
-              key={value ?? "all"}
-              style={
-                hex
-                  ? { backgroundColor: hex, color: swatchInk(hex) }
-                  : undefined
-              }
-              onClick={() => selectColor(value === color ? undefined : value)}
-            >
-              {colorLabel(value)}
-              <span aria-hidden className={value ? "max-md:hidden" : undefined}>
-                {formatCount(count)}
-              </span>
-            </button>
-          ))}
-        </fieldset>
+      </header>
+      <div className="border-y border-border px-3 py-2 md:px-5">
+        <FilterBar
+          fields={fields}
+          filters={draftFilters}
+          onChange={handleChange}
+          searchKey="q"
+          defaultShelfOpen
+          shelfCollapsible
+        />
       </div>
-      <FilterSidebar
-        label="Primary color"
-        className="wardrobe-sidebar"
-        allItem={{
-          key: "all",
-          label: "All colors",
-          active: color === undefined,
-          onSelect: () => selectColor(undefined),
-          count: result ? formatCount(result.total) : "…",
-          ariaLabel: `All colors, ${formatCount(result?.total ?? 0)} ${(result?.total ?? 0) === 1 ? "item" : "items"}`,
-        }}
-        groups={
-          colorEntries.length > 0
-            ? [
-                {
-                  key: "colors",
-                  label: "Colors",
-                  items: colorEntries.map(({ value, hex, count }) => ({
-                    key: value,
-                    label: colorLabel(value),
-                    active: value === color,
-                    onSelect: () =>
-                      selectColor(value === color ? undefined : value),
-                    leading: hex ? (
-                      <span
-                        aria-hidden
-                        className="size-3.5 shrink-0 rounded-sm border border-hairline-soft"
-                        style={{ backgroundColor: hex }}
-                      />
-                    ) : (
-                      <span
-                        aria-hidden
-                        className="size-3.5 shrink-0 rounded-sm border border-dashed border-muted-foreground/50"
-                      />
-                    ),
-                    count: formatCount(count),
-                    ariaLabel: `${colorLabel(value)}, ${formatCount(count)} ${count === 1 ? "item" : "items"}`,
-                  })),
-                },
-              ]
-            : []
-        }
-      />
       <div className="wardrobe-results" aria-busy={query.isPending}>
         <output className="sr-only">
           {result
@@ -342,7 +255,7 @@ export function WardrobePage() {
           <div className="px-4 py-10 text-center">
             <h2 className="font-semibold">
               {result.total
-                ? "No matching clothes"
+                ? emptyFilterHeading(color, q)
                 : "No clothes in your wardrobe yet"}
             </h2>
             {result.total > 0 && (

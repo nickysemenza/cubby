@@ -54,6 +54,12 @@ export interface PickerOption {
   meta?: boolean;
   /** Optional result section for a hierarchical roster (`treePickerItems`). */
   group?: { id: string; label: string; order: number };
+  /** Optional leading visual on a group header (e.g. a domain dot or icon). */
+  groupLeading?: React.ReactNode;
+  /** Non-disabling warning or status trailing badge (e.g. unavailable source). */
+  status?: { tone: "warning" | "muted"; label: string; tooltip?: string };
+  /** Explicit dashed empty swatch marker (e.g. `"No color yet"`). */
+  swatch?: "none";
   /** Distance from the root of a hierarchical roster (0 = root). */
   depth?: number;
   /** Compact row text when `label` contains the complete ancestry path. */

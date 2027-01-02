@@ -641,6 +641,73 @@ function BulkActionBarSpecimen() {
 const FILTER_FIELDS: FilterBarField[] = [
   { key: "name", label: "Name", type: "text" },
   {
+    key: "category",
+    label: "Category",
+    type: "select",
+    shelf: "index",
+    omnibarScopeLabel: "Category",
+    shelfLabel: "Categories",
+    allOption: { label: "All categories", count: "48" },
+    options: [
+      {
+        value: "grains",
+        label: "Grains & pasta",
+        hint: "14",
+        group: { id: "dry", label: "Dry goods", order: 1 },
+      },
+      {
+        value: "spices",
+        label: "Spices",
+        hint: "19",
+        group: { id: "dry", label: "Dry goods", order: 1 },
+      },
+      {
+        value: "dairy",
+        label: "Dairy & eggs",
+        hint: "8",
+        group: { id: "cold", label: "Chilled", order: 2 },
+      },
+      {
+        value: "produce",
+        label: "Produce",
+        hint: "7",
+        group: { id: "cold", label: "Chilled", order: 2 },
+      },
+    ],
+  },
+  {
+    key: "color",
+    label: "Color",
+    type: "select",
+    shelf: "swatches",
+    shelfLabel: "Label colors",
+    allOption: { label: "All colors", count: "48" },
+    options: [
+      {
+        value: "terracotta",
+        label: "Terracotta",
+        color: "#c25d3a",
+        hint: "16",
+      },
+      { value: "sage", label: "Sage", color: "#5e7d5f", hint: "18" },
+      { value: "indigo", label: "Indigo", color: "#3d5285", hint: "10" },
+      { value: "none", label: "Unlabeled", swatch: "none", hint: "4" },
+    ],
+  },
+  {
+    key: "storage",
+    label: "Storage",
+    type: "multiselect",
+    shelf: "toggles",
+    shelfLabel: "Storage zones shown",
+    solo: { enabled: true },
+    options: [
+      { value: "pantry", label: "Pantry", hint: "26" },
+      { value: "fridge", label: "Fridge", hint: "14" },
+      { value: "freezer", label: "Freezer", hint: "8" },
+    ],
+  },
+  {
     key: "shelf",
     label: "Shelf",
     type: "select",
@@ -671,6 +738,8 @@ function FilterBarSpecimen() {
       onChange={setFilters}
       searchKey="name"
       searchPlaceholder="Search pantry"
+      defaultShelfOpen
+      hotkeys={false}
       resultCount={{ matching: 12, total: 48, noun: "products" }}
     />
   );

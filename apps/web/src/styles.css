@@ -188,8 +188,22 @@
     *::after {
       animation-duration: 0.01ms !important;
       animation-iteration-count: 1 !important;
-      transition-duration: 0.01ms !important;
       scroll-behavior: auto !important;
+    }
+    *:not(
+      [class*="motion-reduce:transition-opacity"],
+      [class*="motion-reduce:transition-[opacity"],
+      [data-slot="popover-content"],
+      [data-slot="hover-card-content"],
+      [data-slot="combobox-popup"],
+      [data-combobox-popup],
+      .floating-inspector,
+      .inspector-level,
+      .sheet-detent
+    ),
+    *::before,
+    *::after {
+      transition-duration: 0.01ms !important;
     }
     ::view-transition-group(*),
     ::view-transition-old(*),
@@ -733,6 +747,11 @@
   /* Reduced motion keeps the fades and drops every scale and slide. */
   @media (prefers-reduced-motion: reduce) {
     .floating-inspector,
+    .inspector-level,
+    .sheet-detent:not([data-dragging]) {
+      transition: opacity var(--brand-motion-exit) var(--brand-ease-cozy);
+    }
+    .floating-inspector,
     .floating-inspector[data-closing] {
       scale: 1;
     }
@@ -991,6 +1010,30 @@
   @media (width < 48rem) {
     [data-slot="command-item"] {
       min-height: 2.75rem;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    [class*="motion-reduce:transition-opacity"]:not(
+      [class*="motion-reduce:duration-"]
+    ) {
+      transition-duration: var(--brand-motion-exit);
+    }
+    :is([data-slot="combobox-popup"], [data-combobox-popup]) {
+      transition-property: opacity;
+      transition-duration: var(--brand-motion-exit);
+    }
+    :is([data-slot="combobox-popup"], [data-combobox-popup]):is(
+      [data-starting-style],
+      [data-ending-style]
+    ) {
+      scale: 1;
+    }
+    :is([data-slot="combobox-popup"], [data-combobox-popup])[data-side]:is(
+        [data-starting-style],
+        [data-ending-style]
+      ) {
+      translate: 0 0;
     }
   }
 }

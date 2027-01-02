@@ -35,6 +35,10 @@ import { health } from "~/integrations/tanstack-query/generated/domains/health.g
 import { plot } from "~/integrations/tanstack-query/generated/domains/plot.gen";
 import { copyText } from "~/lib/clipboard";
 import { SeriesCursorProvider } from "~/ui/data-ink/series-cursor";
+import {
+  GroupedCatalogGrid,
+  type GroupedCatalogSection,
+} from "~/ui/data-ink/table/grouped-catalog-grid";
 import { Picker } from "~/ui/forms/picker";
 import { AddIcon } from "~/ui/icons/add.gen";
 import { CheckIcon } from "~/ui/icons/check.gen";
@@ -2100,6 +2104,118 @@ function MeasurePicker({
     ].filter((section) => section.groups.length > 0);
   }, [metrics, query]);
 
+  const catalogSections = useMemo<GroupedCatalogSection[]>(
+    () =>
+      sections.map((section) => ({
+        id: section.id,
+        title: section.title,
+        hint: section.hint,
+        groups: section.groups.map(([domain, list]) => {
+          const DomainIcon = PLOT_DOMAIN_ICONS[domain];
+          return {
+            id: domain,
+            label: EXPLORE_DOMAIN_LABELS[domain],
+            leading: <DomainIcon className="size-3" aria-hidden="true" />,
+            items: list.map((m) => {
+              const check = checkMeasureAddition(
+                activePanel,
+                m,
+                panelGranularity,
+                metricById,
+              );
+              const selected = check.alreadySelected === true;
+              const MetricIcon = PLOT_METRIC_ICONS[m.id];
+
+              if (!selected && !check.ok) {
+                return {
+                  key: m.id,
+                  label: m.shortLabel,
+                  customRender: (
+                    <div className="rounded-control border border-hairline bg-well/40 p-1.5">
+                      <div className="flex items-center justify-between gap-1 text-xs">
+                        <span className="flex min-w-0 items-center gap-1 font-medium text-foreground">
+                          <MetricIcon
+                            className="size-3 shrink-0 text-muted-foreground"
+                            aria-hidden="true"
+                          />
+                          <span className="truncate">{m.shortLabel}</span>
+                        </span>
+                        <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
+                          {formatMetricMeta(m)}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-2xs text-muted-foreground">
+                        {check.reason}
+                      </p>
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {check.suggestedGranularity ? (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            onClick={() => {
+                              onSwitchGranularityAndAdd(
+                                m,
+                                check.suggestedGranularity!,
+                              );
+                              setOpen(false);
+                            }}
+                          >
+                            Switch to{" "}
+                            {
+                              EXPLORE_GRANULARITY_LABELS[
+                                check.suggestedGranularity
+                              ]
+                            }
+                          </Button>
+                        ) : null}
+                        {onOpenSeparatePanel ? (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            onClick={() => {
+                              onOpenSeparatePanel(m);
+                              setOpen(false);
+                            }}
+                          >
+                            Separate panel
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
+                  ),
+                };
+              }
+
+              return {
+                key: m.id,
+                label: m.shortLabel,
+                active: selected,
+                onSelect: () => onToggle(m),
+                leading: (
+                  <MetricIcon
+                    className="size-3 shrink-0 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                ),
+                count: formatMetricMeta(m),
+              };
+            }),
+          };
+        }),
+      })),
+    [
+      activePanel,
+      metricById,
+      onOpenSeparatePanel,
+      onSwitchGranularityAndAdd,
+      onToggle,
+      panelGranularity,
+      sections,
+    ],
+  );
+
   return (
     <Popover
       open={open}
@@ -2130,7 +2246,7 @@ function MeasurePicker({
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Find a measure (delivery, sleep, spend…)"
               aria-label="Find a measure"
-              className="h-7 ps-8 text-xs"
+              className="h-7 ps-8 text-base md:text-xs"
             />
           </div>
           <span className="font-mono text-2xs text-muted-foreground tabular-nums">
@@ -2138,149 +2254,13 @@ function MeasurePicker({
           </span>
         </div>
 
-        <div className="max-h-[min(60vh,28rem)] space-y-4 overflow-y-auto p-3">
-          {sections.length === 0 ? (
-            <p className="py-6 text-center text-xs text-muted-foreground">
-              No measures match “{query.trim()}”.
-            </p>
-          ) : (
-            sections.map((section) => (
-              <section key={section.id} aria-label={section.title}>
-                <div className="mb-2 flex items-baseline justify-between gap-2 border-b border-hairline pb-1">
-                  <h3 className="text-xs font-semibold text-foreground-strong">
-                    {section.title}
-                  </h3>
-                  <span className="text-2xs text-muted-foreground">
-                    {section.hint}
-                  </span>
-                </div>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                  {section.groups.map(([domain, list]) => {
-                    const DomainIcon = PLOT_DOMAIN_ICONS[domain];
-                    return (
-                      <div key={domain} className="space-y-1">
-                        <div className="flex items-center gap-1.5 text-2xs font-medium text-muted-foreground">
-                          <DomainIcon className="size-3" aria-hidden="true" />
-                          <span>{EXPLORE_DOMAIN_LABELS[domain]}</span>
-                        </div>
-                        <ul className="space-y-1">
-                          {list.map((m) => {
-                            const check = checkMeasureAddition(
-                              activePanel,
-                              m,
-                              panelGranularity,
-                              metricById,
-                            );
-                            const selected = check.alreadySelected === true;
-                            const MetricIcon = PLOT_METRIC_ICONS[m.id];
-
-                            if (!selected && !check.ok) {
-                              return (
-                                <li
-                                  key={m.id}
-                                  className="rounded-control border border-hairline bg-well/40 p-1.5"
-                                >
-                                  <div className="flex items-center justify-between gap-1 text-xs">
-                                    <span className="flex min-w-0 items-center gap-1 font-medium text-foreground">
-                                      <MetricIcon
-                                        className="size-3 shrink-0 text-muted-foreground"
-                                        aria-hidden="true"
-                                      />
-                                      <span className="truncate">
-                                        {m.shortLabel}
-                                      </span>
-                                    </span>
-                                    <span className="shrink-0 text-2xs text-muted-foreground">
-                                      {formatMetricMeta(m)}
-                                    </span>
-                                  </div>
-                                  <p className="mt-0.5 text-2xs text-muted-foreground">
-                                    {check.reason}
-                                  </p>
-                                  <div className="mt-1 flex flex-wrap gap-1">
-                                    {check.suggestedGranularity ? (
-                                      <Button
-                                        type="button"
-                                        size="xs"
-                                        variant="outline"
-                                        onClick={() => {
-                                          onSwitchGranularityAndAdd(
-                                            m,
-                                            check.suggestedGranularity!,
-                                          );
-                                          setOpen(false);
-                                        }}
-                                      >
-                                        Switch to{" "}
-                                        {
-                                          EXPLORE_GRANULARITY_LABELS[
-                                            check.suggestedGranularity
-                                          ]
-                                        }
-                                      </Button>
-                                    ) : null}
-                                    {onOpenSeparatePanel ? (
-                                      <Button
-                                        type="button"
-                                        size="xs"
-                                        variant="ghost"
-                                        onClick={() => {
-                                          onOpenSeparatePanel(m);
-                                          setOpen(false);
-                                        }}
-                                      >
-                                        Separate panel
-                                      </Button>
-                                    ) : null}
-                                  </div>
-                                </li>
-                              );
-                            }
-
-                            return (
-                              <li key={m.id}>
-                                <button
-                                  type="button"
-                                  aria-pressed={selected}
-                                  onClick={() => onToggle(m)}
-                                  className={cn(
-                                    "flex w-full items-center justify-between gap-1.5 rounded-control px-2 py-1 text-left text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
-                                    selected
-                                      ? "bg-well font-medium text-foreground-strong"
-                                      : "text-foreground hover:bg-well/70",
-                                  )}
-                                >
-                                  <span className="flex min-w-0 items-center gap-1.5">
-                                    <MetricIcon
-                                      className="size-3 shrink-0 text-muted-foreground"
-                                      aria-hidden="true"
-                                    />
-                                    <span className="truncate">
-                                      {m.shortLabel}
-                                    </span>
-                                  </span>
-                                  <span className="flex shrink-0 items-center gap-1 text-2xs text-muted-foreground">
-                                    <span>{formatMetricMeta(m)}</span>
-                                    {selected ? (
-                                      <CheckIcon
-                                        className="size-3 text-link"
-                                        weight="bold"
-                                        aria-hidden="true"
-                                      />
-                                    ) : null}
-                                  </span>
-                                </button>
-                              </li>
-                            );
-                          })}
-                        </ul>
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
-            ))
-          )}
+        <div className="max-h-[min(60vh,28rem)] overflow-y-auto p-3">
+          <GroupedCatalogGrid
+            columns={3}
+            showCheck
+            sections={catalogSections}
+            emptyText={`No measures match “${query.trim()}”.`}
+          />
         </div>
       </PopoverContent>
     </Popover>

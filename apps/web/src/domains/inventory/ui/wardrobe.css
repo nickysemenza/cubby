@@ -1,86 +1,15 @@
 .wardrobe-page {
-  display: grid;
-  grid-template-columns: 13.5rem minmax(14rem, 30rem) 1fr;
-  grid-template-rows: auto minmax(0, 1fr);
-  grid-template-areas:
-    "title search actions"
-    "sidebar results results";
-  align-items: start;
+  display: flex;
+  flex-direction: column;
   min-height: 100%;
   background: var(--background);
 }
 
-.wardrobe-title {
-  grid-area: title;
-  align-self: center;
-  padding: 0.625rem 0.75rem 0.625rem 1.25rem;
-  font-size: 1.125rem;
-}
-
-.wardrobe-actions {
-  grid-area: actions;
-  align-self: center;
-  justify-self: end;
-  min-width: 0;
-  padding: 0.5rem 1.25rem 0.5rem 0.75rem;
-}
-
-.wardrobe-filters {
-  display: contents;
-}
-
-.wardrobe-search {
-  grid-area: search;
-  align-self: center;
-  display: flex;
-  gap: 0.5rem;
-  align-items: stretch;
-}
-
-.wardrobe-sidebar {
-  grid-area: sidebar;
-  min-height: 100%;
-  padding: 0.75rem 0.75rem 1rem 0.75rem;
-  border-top: 1px solid var(--border);
-}
-
-.wardrobe-bands {
-  display: none;
-  min-inline-size: 0;
-  overflow-x: auto;
-  border-block: 1px solid var(--border);
-  scrollbar-width: thin;
-}
-
-.wardrobe-band {
-  display: flex;
-  flex: 1 0 auto;
-  justify-content: space-between;
-  align-items: center;
-  gap: 0.75rem;
-  min-height: 2.75rem;
-  padding: 0.375rem 0.625rem;
-  font-size: 0.8125rem;
-  font-weight: 600;
-  text-align: start;
-  cursor: pointer;
-}
-
-.wardrobe-band[aria-pressed="true"] {
-  box-shadow: inset 0 -0.25rem currentColor;
-}
-
-.wardrobe-band:focus-visible {
-  outline: 2px solid currentColor;
-  outline-offset: -4px;
-}
-
 .wardrobe-results {
-  grid-area: results;
+  flex: 1 0 auto;
   container-type: inline-size;
   min-inline-size: 0;
-  padding: 0.75rem 1rem;
-  border-top: 1px solid var(--border);
+  padding: 0.75rem 1.25rem;
 }
 
 .wardrobe-grid {
@@ -98,46 +27,8 @@
 }
 
 @media (width < 48rem) {
-  .wardrobe-page {
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-rows: auto minmax(0, 1fr);
-    grid-template-areas:
-      "title actions"
-      "results results";
-    padding-block-end: 6rem;
-  }
-
-  .wardrobe-title {
-    padding-inline-start: 0.75rem;
-  }
-  .wardrobe-actions {
-    padding-inline-end: 0.75rem;
-  }
-
-  .wardrobe-sidebar {
-    display: none;
-  }
-
-  .wardrobe-bands {
-    display: flex;
-  }
-
-  .wardrobe-filters {
-    display: flex;
-    flex-direction: column-reverse;
-    position: fixed;
-    z-index: 30;
-    inset-inline: 0;
-    inset-block-end: var(--app-chrome-bottom, 0px);
-    background: var(--card);
-  }
-
-  .wardrobe-search {
-    padding: 0.375rem 0.75rem 0.5rem;
-  }
   .wardrobe-results {
-    padding: 0 0.1875rem;
-    border-top: 0;
+    padding: 0.5rem 0.1875rem;
   }
 
   .wardrobe-grid {

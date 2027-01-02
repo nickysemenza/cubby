@@ -1,3 +1,4 @@
+import { WAYFINDING_DOMAINS } from "@cubby/schemas/entity-definitions/definition-constants";
 import {
   scoredEntities,
   shortcodeEntities,
@@ -58,8 +59,13 @@ import {
 import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
 import { useBulkActions } from "~/ui/data-ink/table/use-bulk-actions";
 import { useFilterBarDraft } from "~/ui/data-ink/table/use-filter-bar-draft";
+import { DomainDot } from "~/ui/domain/icon-tile";
 import { Description } from "~/ui/primitives/description";
 import { EnumPill } from "~/ui/primitives/enum-pill";
+import {
+  domainForEntity,
+  domainWayfinding,
+} from "~/ui/surfaces/domain-wayfinding";
 import { Stack } from "~/ui/surfaces/stack";
 
 type EntityRecord = z.infer<typeof entityRecordSchema>;
@@ -226,17 +232,45 @@ const columns = createCubbyColumnCollection<EntityRecord>((add) => {
 
 const QUALITY_RANGE_DESCRIPTION =
   "Quality ranges exclude records with no score.";
+const SYSTEM_KIND_GROUP = {
+  id: "system",
+  label: "Records & system",
+  order: WAYFINDING_DOMAINS.length,
+};
+const KIND_OPTIONS = [...shortcodeEntities]
+  .sort((left, right) => entityLabel(left).localeCompare(entityLabel(right)))
+  .map((kind) => {
+    const domain = domainForEntity(kind);
+    return {
+      value: kind,
+      label: entityLabel(kind),
+      icon: (
+        <EntityIcon entity={kind} className="size-3.5 shrink-0" aria-hidden />
+      ),
+      group: domain
+        ? {
+            id: domain,
+            label: domainWayfinding(domain).label,
+            order: WAYFINDING_DOMAINS.indexOf(domain),
+          }
+        : SYSTEM_KIND_GROUP,
+      groupLeading: domain ? (
+        <DomainDot domain={domain} className="size-1.5" />
+      ) : undefined,
+    };
+  });
 const filterFields = [
   { key: "q", label: "Records", type: "text" },
   {
     key: "kinds",
-    label: "Type",
+    label: "Kinds",
     type: "multiselect",
     exclude: true,
-    options: shortcodeEntities.map((kind) => ({
-      value: kind,
-      label: entityLabel(kind),
-    })),
+    shelf: "index",
+    omnibarScopeLabel: "Kinds",
+    shelfLabel: "Record kinds",
+    allOption: { label: "All kinds" },
+    options: KIND_OPTIONS,
   },
   {
     key: "image",
@@ -434,6 +468,7 @@ export function EntityRecordsTab({
         onChange={handleChange}
         searchKey="q"
         searchPlaceholder="Name or shortcode"
+        defaultShelfOpen={false}
       />
       <RTable
         table={table}

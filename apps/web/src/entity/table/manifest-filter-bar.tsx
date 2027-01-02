@@ -7,7 +7,7 @@ import {
 } from "@cubby/schemas/entity-definitions/list-filters";
 import type { ColumnFiltersState } from "@tanstack/react-table";
 import { cn } from "cn";
-import { useCallback, useMemo } from "react";
+import { type ReactNode, useCallback, useMemo } from "react";
 import { z } from "zod";
 
 import type { ListSearch } from "~/entity/entity-list/list-slot-types";
@@ -16,7 +16,10 @@ import {
   manifestFilterFields,
 } from "~/entity/filter-manifest";
 import { FilterBar } from "~/ui/data-ink/table/filter-bar";
-import { filterStateToBarFilters } from "~/ui/data-ink/table/filter-bar-core";
+import {
+  type FilterBarField,
+  filterStateToBarFilters,
+} from "~/ui/data-ink/table/filter-bar-core";
 import { useFilterBarDraft } from "~/ui/data-ink/table/use-filter-bar-draft";
 import type { RuntimeFilterOptions } from "~/ui/forms/filter-option-types";
 
@@ -29,6 +32,16 @@ interface ManifestFilterBarProps {
   /** The list's declared default, for a page that opens on it. */
   initialFilter?: ColumnFiltersState;
   onSearchChange: (params: Record<string, string | undefined>) => void;
+  /** Optional per-field customization (e.g. shelf presentation, solo toggles, option affixes). */
+  decorateField?: (field: FilterBarField, spec: FilterSpec) => FilterBarField;
+  /** Optional content rendered before the query bar. */
+  leadingSlot?: ReactNode;
+  /** Optional content rendered after the query bar. */
+  trailingSlot?: ReactNode;
+  /** Enable scoped keyboard shortcuts (`/`, `f`, `g`, `Shift+F`, `Alt+Shift+F`). */
+  hotkeys?: boolean;
+  /** Initial expanded state for collapsible facet shelves. */
+  defaultShelfOpen?: boolean;
   className?: string;
 }
 
@@ -50,16 +63,28 @@ export function ManifestFilterBar({
   search,
   initialFilter = NO_INITIAL_FILTER,
   onSearchChange,
+  decorateField,
+  leadingSlot,
+  trailingSlot,
+  hotkeys,
+  defaultShelfOpen,
   className,
 }: ManifestFilterBarProps) {
   const fields = useMemo(
     () =>
-      manifestFilterFields(specs, filterOptions).map((field) => ({
-        ...field,
-        unsupportedReason: specs.find((spec) => spec.columnId === field.key)
-          ?.unsupportedReason,
-      })),
-    [specs, filterOptions],
+      manifestFilterFields(specs, filterOptions).map((field) => {
+        const spec = specs.find(
+          (candidate) => candidate.columnId === field.key,
+        );
+        const withReason: FilterBarField = {
+          ...field,
+          unsupportedReason: spec?.unsupportedReason,
+        };
+        return decorateField && spec
+          ? decorateField(withReason, spec)
+          : withReason;
+      }),
+    [specs, filterOptions, decorateField],
   );
   const externalFilters = useMemo(
     () =>
@@ -103,6 +128,10 @@ export function ManifestFilterBar({
       filters={draftFilters}
       fields={fields}
       onChange={handleChange}
+      leadingSlot={leadingSlot}
+      trailingSlot={trailingSlot}
+      hotkeys={hotkeys}
+      defaultShelfOpen={defaultShelfOpen}
       className={cn("min-w-0", className)}
     />
   );
