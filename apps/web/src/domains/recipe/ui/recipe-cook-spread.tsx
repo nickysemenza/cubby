@@ -35,6 +35,10 @@ import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
+import {
+  containsWordSequence,
+  ingredientWordTokens,
+} from "./recipe-instructions";
 import type { RecipeTreeNode, RecipeTreeRow } from "./recipe-tree";
 import type { RecipeWorkflowModel, SummaryLine } from "./recipe-workflow-model";
 import { summaryLineFor } from "./recipe-workflow-model";
@@ -291,13 +295,7 @@ export function cookIngredientPath(
   all: readonly CookIngredientOccurrence[],
 ): string | undefined {
   const key = name.trim().toLowerCase();
-  const words = (text: string) => text.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-  const keyTokens = words(key);
-  const containsWords = (longer: string[], shorter: string[]) =>
-    shorter.length > 0 &&
-    longer.some((_, index) =>
-      shorter.every((word, offset) => longer[index + offset] === word),
-    );
+  const keyTokens = ingredientWordTokens(key);
   const exact = (row: CookIngredientOccurrence) =>
     row.resolved.name.toLowerCase() === key ||
     row.authoredName?.toLowerCase() === key;
@@ -305,10 +303,10 @@ export function cookIngredientPath(
     keyTokens.length > 0 &&
     [row.resolved.name, row.authoredName].some((value) => {
       if (!value) return false;
-      const candidateTokens = words(value.toLowerCase());
+      const candidateTokens = ingredientWordTokens(value.toLowerCase());
       return (
-        containsWords(candidateTokens, keyTokens) ||
-        containsWords(keyTokens, candidateTokens)
+        containsWordSequence(candidateTokens, keyTokens) ||
+        containsWordSequence(keyTokens, candidateTokens)
       );
     });
   for (const [rows, matches] of [

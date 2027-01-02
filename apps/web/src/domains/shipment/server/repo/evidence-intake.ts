@@ -3,7 +3,6 @@ import {
   parseEntityId,
   parseShortcodeFor,
   type EmailId,
-  type LedgerPartyId,
   type PurchaseId,
   type ShopOrderId,
   type ShortcodeFor,
@@ -27,6 +26,7 @@ import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, desc, eq, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { activeMemberLedgerPartyIds } from "~/domains/ledger-party/server/repo/member-party-ids";
 import {
   currentOrderKeys,
   readRetainedMail,
@@ -107,7 +107,6 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { requested, requestedRows } from "~/server/db/helpers/requested";
 import {
   email,
-  ledgerParty,
   purchase,
   run,
   shipment,
@@ -282,7 +281,10 @@ export async function purchaseReference(
   return row.id;
 }
 
-async function shipmentSourceOwners(db: Database, shipmentId: string) {
+export async function shipmentObservationSourceOwners(
+  db: Database,
+  where: ReturnType<typeof eq>,
+) {
   const sources = await getDb(db)
     .select({
       ownerId: sql<
@@ -296,14 +298,19 @@ async function shipmentSourceOwners(db: Database, shipmentId: string) {
     )
     .leftJoin(email, eq(email.id, shipmentSourceCapture.emailId))
     .leftJoin(shopOrder, eq(shopOrder.id, shipmentSourceCapture.shopOrderId))
-    .where(
-      eq(shipmentObservation.shipmentId, parseEntityId("shipment", shipmentId)),
-    );
+    .where(where);
   return [
     ...new Set(
       sources.flatMap((source) => (source.ownerId ? [source.ownerId] : [])),
     ),
   ];
+}
+
+async function shipmentSourceOwners(db: Database, shipmentId: string) {
+  return shipmentObservationSourceOwners(
+    db,
+    eq(shipmentObservation.shipmentId, parseEntityId("shipment", shipmentId)),
+  );
 }
 
 export async function assertShipmentAssociation(
@@ -421,23 +428,6 @@ async function captureExists(
     )
     .limit(1);
   return existing !== undefined;
-}
-
-async function activeMemberLedgerPartyIds(
-  db: Database,
-  actorUserId: ActorContext["userId"],
-): Promise<LedgerPartyId[]> {
-  const rows = await getDb(db)
-    .select({ id: ledgerParty.id })
-    .from(ledgerParty)
-    .where(
-      and(
-        eq(ledgerParty.userId, actorUserId),
-        eq(ledgerParty.kind, "member"),
-        notDeleted(ledgerParty),
-      ),
-    );
-  return rows.map((row) => row.id);
 }
 
 /**

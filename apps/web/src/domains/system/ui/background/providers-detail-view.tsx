@@ -9,6 +9,7 @@ import { useState, type ComponentProps, type ReactNode } from "react";
 import { useMemberScope } from "~/domains/ledger-party/ui/member-scope";
 import { CalendarFeedInspectorCard } from "~/domains/system/ui/developer-diagnostics";
 import { FreshnessStrip, wakeTime } from "~/domains/system/ui/freshness-strip";
+import { resolveQuietHoursState } from "~/domains/system/ui/quiet-hours-state";
 import { CoverageCalendar } from "~/domains/system/ui/sources/coverage-calendar";
 import { GoogleCalendarSyncPanel } from "~/domains/system/ui/sources/google-calendar-sync";
 import { AttachmentSearch } from "~/domains/system/ui/sources/intake-ledgers";
@@ -24,7 +25,6 @@ import { maintenance } from "~/integrations/tanstack-query/generated/domains/mai
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { formatCompactRelative, formatInstant } from "~/lib/date-format";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
-import { quietHoursEnd } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
 import {
   StaticTable,
@@ -332,16 +332,10 @@ export function ProvidersDetailView({
   const { read, refresh } = useSourcesSnapshot();
   const overview = read.data;
   const data = overview?.data ?? null;
-  const clientQuietHoursUntil = quietHoursEnd(new Date(now));
-  const quietHoursActive = Boolean(
-    overview?.meta.nightMode ||
-    overview?.meta.quietHoursActive ||
-    clientQuietHoursUntil,
+  const { quietHoursActive, effectiveQuietHoursUntil } = resolveQuietHoursState(
+    overview?.meta,
+    now,
   );
-  const effectiveQuietHoursUntil =
-    overview?.meta.quietHoursUntil ??
-    clientQuietHoursUntil?.toISOString() ??
-    null;
 
   const panels = data
     ? ({

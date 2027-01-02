@@ -633,36 +633,34 @@ export function AiLaddersMatrix({ overview }: { overview: AiLadderOverview }) {
           <span className="text-2xs text-muted-foreground">—</span>
         ),
     },
-    {
-      id: "charged",
-      header: "Charged",
+    ...(
+      [
+        {
+          id: "charged",
+          header: "Charged",
+          render: renderChargedCell,
+        },
+        {
+          id: "standardSaved",
+          header: "Std · Saved",
+          render: renderStandardSavedCell,
+        },
+      ] as const
+    ).map(({ id, header, render }): StaticTableColumn<PivotDisplayRow> => ({
+      id,
+      header,
       numeric: true,
-      footer: renderChargedCell(grandTotals, true),
+      footer: render(grandTotals, true),
       cell: (row) => {
         const totals =
           row.kind === "group" ? row.group.totals : row.leaf.totals;
         return totals.calls === 0 ? (
           <span className="text-2xs text-muted-foreground">—</span>
         ) : (
-          renderChargedCell(totals, false)
+          render(totals, false)
         );
       },
-    },
-    {
-      id: "standardSaved",
-      header: "Std · Saved",
-      numeric: true,
-      footer: renderStandardSavedCell(grandTotals, true),
-      cell: (row) => {
-        const totals =
-          row.kind === "group" ? row.group.totals : row.leaf.totals;
-        return totals.calls === 0 ? (
-          <span className="text-2xs text-muted-foreground">—</span>
-        ) : (
-          renderStandardSavedCell(totals, false)
-        );
-      },
-    },
+    })),
   ];
 
   return (

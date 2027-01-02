@@ -111,6 +111,7 @@ import {
   commitSettlementAllocations,
   restoreSettlementAllocations,
 } from "~/domains/financial-transaction/server/repo/financial-transaction-allocations";
+import { loadActiveFinancialTransaction } from "~/domains/financial-transaction/server/repo/load-financial-transaction";
 import {
   createdMoneyChanges,
   purchaseEventAuditDiff,
@@ -6980,14 +6981,7 @@ async function reconcileBankTransactionTarget(
   settlementReview?: ReconcilePurchaseOrderOptions["settlementReview"],
 ): Promise<ReconcilePurchaseOrderResult> {
   const q = repositoryQueries(tx);
-  const txId = parseEntityId("financialTransaction", transactionId);
-  const [ft] = await q
-    .select()
-    .from(financialTransaction)
-    .where(
-      and(eq(financialTransaction.id, txId), notDeleted(financialTransaction)),
-    )
-    .limit(1);
+  const ft = await loadActiveFinancialTransaction(tx, transactionId);
 
   if (!ft) return { kind: "noop", reason: "missing_transaction" };
   const skipReason = bankTransactionSkipReason(ft);
@@ -7942,6 +7936,63 @@ async function insertOrderLineRecords(
 type ReceiptProductDefaults = ReadonlyMap<number, EntityId<"product">> & {
   readonly blockedLineIndexes?: ReadonlySet<number>;
 };
+
+async function createAuditedOrderPurchase(
+  tx: Database,
+  input: {
+    vendorId: VendorId;
+    vendorAccountId: EntityId<"vendorAccount"> | null;
+    purchaserOverrideId: LedgerPartyId | null;
+    orderId: string | null;
+    displayLabel: string;
+    date: string | null;
+    statedTotal: bigint | null;
+    sourceCurrency: string | null;
+    sourceStatedTotalMinor: number | null;
+    fxStatus: "estimated" | null;
+    scopeDecisions: OrderScopeDecisions;
+    notes: string | null;
+    runId: EntityId<"run"> | null;
+    booking: ReturnType<typeof orderBookingInput>;
+    actor: ActorContext;
+    provenance: AuditProvenance;
+  },
+) {
+  const row = await repositoryTransaction(tx, async (innerTx) =>
+    insertPurchaseWithIdentity(innerTx, {
+      vendorId: input.vendorId,
+      vendorAccountId: input.vendorAccountId,
+      purchaserOverrideId: input.purchaserOverrideId,
+      orderId: input.orderId,
+      displayLabel: input.displayLabel,
+      date: input.date,
+      statedTotal: input.statedTotal,
+      sourceCurrency: input.sourceCurrency,
+      sourceStatedTotalMinor: input.sourceStatedTotalMinor,
+      fxStatus: input.fxStatus,
+      defaultTrade: input.scopeDecisions.headerDefaultTrade ?? "other",
+      defaultProjectId: input.scopeDecisions.headerDefaultProjectId,
+      defaultOutingId: input.scopeDecisions.headerDefaultOutingId,
+      spendingCategoryId: input.scopeDecisions.headerSpendingCategoryId,
+      notes: input.notes,
+      runId: input.runId,
+    }),
+  );
+  await withKernelApply(input.provenance, () =>
+    logAuditEntry(tx, input.actor, {
+      entityKind: "purchase",
+      entityId: row.id,
+      action: "create",
+      changes: createdMoneyChanges("purchase", row),
+    }),
+  );
+  const receiptProducts = await receiptProductDefaults(
+    tx,
+    input.booking,
+    input.scopeDecisions.lineChoices,
+  );
+  return { row, receiptProducts };
+}
 
 /** Read-only: runs before the unlinked-spending check, so it never writes. */
 async function receiptProductDefaults(
@@ -11882,8 +11933,8 @@ async function resolveOrCreateSettlementSetSurvivor(
       ? candidate.lines[0]!.title.slice(0, 200)
       : vendorRow.name;
   const notes = booking.dateFromReceipt ? RECEIPT_DATE_NOTE : null;
-  const survivorRow = await repositoryTransaction(tx, async (innerTx) =>
-    insertPurchaseWithIdentity(innerTx, {
+  const { row: survivorRow, receiptProducts } =
+    await createAuditedOrderPurchase(tx, {
       vendorId: effectiveVendorId,
       vendorAccountId,
       purchaserOverrideId,
@@ -11894,27 +11945,13 @@ async function resolveOrCreateSettlementSetSurvivor(
       sourceCurrency: booking.sourceCurrency,
       sourceStatedTotalMinor: booking.sourceStatedTotalMinor,
       fxStatus: booking.sourceCurrency ? "estimated" : null,
-      defaultTrade: scopeDecisions.headerDefaultTrade ?? "other",
-      defaultProjectId: scopeDecisions.headerDefaultProjectId,
-      defaultOutingId: scopeDecisions.headerDefaultOutingId,
-      spendingCategoryId: scopeDecisions.headerSpendingCategoryId,
+      scopeDecisions,
       notes,
       runId: observation.runId ?? null,
-    }),
-  );
-  await withKernelApply(provenance, () =>
-    logAuditEntry(tx, actor, {
-      entityKind: "purchase",
-      entityId: survivorRow.id,
-      action: "create",
-      changes: createdMoneyChanges("purchase", survivorRow),
-    }),
-  );
-  const receiptProducts = await receiptProductDefaults(
-    tx,
-    booking,
-    scopeDecisions.lineChoices,
-  );
+      booking,
+      actor,
+      provenance,
+    });
   if (
     await hasUnlinkedOrderSpending(
       tx,
@@ -16740,6 +16777,141 @@ async function tryHandleManualItemizedOrderMatch(
  * already holding this order id at the target Vendor keeps the move off, so
  * the order identity guard never sees two.
  */
+async function resolveConvergedSiblingOwnership(
+  tx: Database,
+  input: {
+    existingRow: typeof purchase.$inferSelect;
+    incomingVendorId: VendorId;
+    incomingVendorAccountId: EntityId<"vendorAccount"> | null;
+    provenPurchaserId?: LedgerPartyId | null;
+  },
+): Promise<{
+  vendorAccountId: EntityId<"vendorAccount"> | null;
+  purchaserOverrideId: LedgerPartyId | null;
+} | null> {
+  const { existingRow, incomingVendorId, incomingVendorAccountId } = input;
+  const q = repositoryQueries(tx);
+  const accountIds = [
+    incomingVendorAccountId,
+    existingRow.vendorAccountId,
+  ].filter((id): id is EntityId<"vendorAccount"> => id !== null);
+  const accounts = accountIds.length
+    ? await q
+        .select({
+          id: vendorAccount.id,
+          vendorId: vendorAccount.vendorId,
+          ledgerPartyId: vendorAccount.ledgerPartyId,
+        })
+        .from(vendorAccount)
+        .where(
+          and(inArray(vendorAccount.id, accountIds), notDeleted(vendorAccount)),
+        )
+        .orderBy(vendorAccount.id)
+        .for("share")
+    : [];
+  const incomingAccount = accounts.find(
+    (row) =>
+      row.id === incomingVendorAccountId && row.vendorId === incomingVendorId,
+  );
+  const existingParty =
+    existingRow.purchaserOverrideId ??
+    accounts.find((row) => row.id === existingRow.vendorAccountId)
+      ?.ledgerPartyId ??
+    null;
+  // Hold conflicting member ownership instead of silently moving across members.
+  if (
+    existingParty !== null &&
+    input.provenPurchaserId &&
+    existingParty !== input.provenPurchaserId
+  )
+    return null;
+  const effectiveOwner = existingParty ?? input.provenPurchaserId ?? null;
+  const vendorAccountId =
+    incomingAccount &&
+    (effectiveOwner === null ||
+      incomingAccount.ledgerPartyId === effectiveOwner)
+      ? incomingAccount.id
+      : null;
+  // Never promote an ownerless Purchase without either a live target account
+  // or a proven member owner.
+  if (vendorAccountId === null && effectiveOwner === null) return null;
+  // Clearing or omitting a VendorAccount must keep the proven owner pinned via
+  // purchaserOverrideId rather than dropping ownership.
+  const purchaserOverrideId =
+    existingRow.purchaserOverrideId ??
+    (vendorAccountId === null && effectiveOwner !== null
+      ? effectiveOwner
+      : null);
+  return { vendorAccountId, purchaserOverrideId };
+}
+
+async function reverifyConvergedVendorAllocations(
+  tx: Database,
+  purchaseId: PurchaseId,
+  incomingVendorId: VendorId,
+  actor: ActorContext,
+) {
+  const q = repositoryQueries(tx);
+  const attachedAllocs = await q
+    .select({
+      allocationId: financialTransactionAllocation.id,
+      merchant: financialTransaction.merchant,
+      rawDescription: financialTransaction.rawDescription,
+    })
+    .from(financialTransactionAllocation)
+    .innerJoin(
+      financialTransaction,
+      and(
+        eq(
+          financialTransaction.id,
+          financialTransactionAllocation.transactionId,
+        ),
+        notDeleted(financialTransaction),
+      ),
+    )
+    .where(
+      and(
+        eq(financialTransactionAllocation.purchaseId, purchaseId),
+        eq(financialTransactionAllocation.confirmsMerchant, true),
+        notDeleted(financialTransactionAllocation),
+      ),
+    );
+  if (attachedAllocs.length === 0) return;
+  // Downgrade this Purchase's own allocations first so they cannot self-vote
+  // as confirmation history for `incomingVendorId`, then re-confirm only
+  // those genuinely backed by `incomingVendorId` or independent history.
+  await restoreSettlementAllocations(
+    tx,
+    {
+      updates: attachedAllocs.map((row) => ({
+        allocationId: row.allocationId,
+        confirmsMerchant: false,
+      })),
+    },
+    actor,
+  );
+  const merchantCtx = await loadMerchantConfirmationContext(tx);
+  const reconfirms: { allocationId: string; confirmsMerchant: boolean }[] = [];
+  for (const row of attachedAllocs) {
+    const stillConfirms = await resolveAllocationConfirmsMerchant(tx, {
+      merchant: row.merchant,
+      rawDescription: row.rawDescription,
+      targetVendorId: incomingVendorId,
+      requested: true,
+      context: merchantCtx,
+    });
+    if (stillConfirms) {
+      reconfirms.push({
+        allocationId: row.allocationId,
+        confirmsMerchant: true,
+      });
+    }
+  }
+  if (reconfirms.length > 0) {
+    await restoreSettlementAllocations(tx, { updates: reconfirms }, actor);
+  }
+}
+
 async function convergeSiblingOrderVendor(
   tx: Database,
   input: {
@@ -16776,129 +16948,26 @@ async function convergeSiblingOrderVendor(
     ).some((row) => row.id !== existingRow.id)
   )
     return existingRow;
-  const q = repositoryQueries(tx);
-  const accountIds = [
-    input.incomingVendorAccountId,
-    existingRow.vendorAccountId,
-  ].filter((id): id is EntityId<"vendorAccount"> => id !== null);
-  const accounts = accountIds.length
-    ? await q
-        .select({
-          id: vendorAccount.id,
-          vendorId: vendorAccount.vendorId,
-          ledgerPartyId: vendorAccount.ledgerPartyId,
-        })
-        .from(vendorAccount)
-        .where(
-          and(inArray(vendorAccount.id, accountIds), notDeleted(vendorAccount)),
-        )
-        .orderBy(vendorAccount.id)
-        .for("share")
-    : [];
-  const incomingAccount = accounts.find(
-    (row) =>
-      row.id === input.incomingVendorAccountId &&
-      row.vendorId === incomingVendor.id,
-  );
-  const existingParty =
-    existingRow.purchaserOverrideId ??
-    accounts.find((row) => row.id === existingRow.vendorAccountId)
-      ?.ledgerPartyId ??
-    null;
-  // Hold conflicting member ownership instead of silently moving across members.
-  if (
-    existingParty !== null &&
-    input.provenPurchaserId &&
-    existingParty !== input.provenPurchaserId
-  )
-    return existingRow;
-  const effectiveOwner = existingParty ?? input.provenPurchaserId ?? null;
-  const vendorAccountId =
-    incomingAccount &&
-    (effectiveOwner === null ||
-      incomingAccount.ledgerPartyId === effectiveOwner)
-      ? incomingAccount.id
-      : null;
-  // Never promote an ownerless Purchase without either a live target account
-  // or a proven member owner.
-  if (vendorAccountId === null && effectiveOwner === null) return existingRow;
-  // Clearing or omitting a VendorAccount must keep the proven owner pinned via
-  // purchaserOverrideId rather than dropping ownership.
-  const purchaserOverrideId =
-    existingRow.purchaserOverrideId ??
-    (vendorAccountId === null && effectiveOwner !== null
-      ? effectiveOwner
-      : null);
+  const ownership = await resolveConvergedSiblingOwnership(tx, {
+    existingRow,
+    incomingVendorId: incomingVendor.id,
+    incomingVendorAccountId: input.incomingVendorAccountId,
+    provenPurchaserId: input.provenPurchaserId,
+  });
+  if (!ownership) return existingRow;
+  const { vendorAccountId, purchaserOverrideId } = ownership;
   await updatePurchaseRowWithOrderIdentity(tx, existingRow.id, {
     vendorId: incomingVendor.id,
     vendorAccountId,
     purchaserOverrideId,
     updatedAt: new Date(),
   });
-  const attachedAllocs = await q
-    .select({
-      allocationId: financialTransactionAllocation.id,
-      merchant: financialTransaction.merchant,
-      rawDescription: financialTransaction.rawDescription,
-    })
-    .from(financialTransactionAllocation)
-    .innerJoin(
-      financialTransaction,
-      and(
-        eq(
-          financialTransaction.id,
-          financialTransactionAllocation.transactionId,
-        ),
-        notDeleted(financialTransaction),
-      ),
-    )
-    .where(
-      and(
-        eq(financialTransactionAllocation.purchaseId, existingRow.id),
-        eq(financialTransactionAllocation.confirmsMerchant, true),
-        notDeleted(financialTransactionAllocation),
-      ),
-    );
-  if (attachedAllocs.length > 0) {
-    // Downgrade this Purchase's own allocations first so they cannot self-vote
-    // as confirmation history for `incomingVendor.id`, then re-confirm only
-    // those genuinely backed by `incomingVendor` or independent history.
-    await restoreSettlementAllocations(
-      tx,
-      {
-        updates: attachedAllocs.map((row) => ({
-          allocationId: row.allocationId,
-          confirmsMerchant: false,
-        })),
-      },
-      input.actor,
-    );
-    const merchantCtx = await loadMerchantConfirmationContext(tx);
-    const reconfirms: { allocationId: string; confirmsMerchant: boolean }[] =
-      [];
-    for (const row of attachedAllocs) {
-      const stillConfirms = await resolveAllocationConfirmsMerchant(tx, {
-        merchant: row.merchant,
-        rawDescription: row.rawDescription,
-        targetVendorId: incomingVendor.id,
-        requested: true,
-        context: merchantCtx,
-      });
-      if (stillConfirms) {
-        reconfirms.push({
-          allocationId: row.allocationId,
-          confirmsMerchant: true,
-        });
-      }
-    }
-    if (reconfirms.length > 0) {
-      await restoreSettlementAllocations(
-        tx,
-        { updates: reconfirms },
-        input.actor,
-      );
-    }
-  }
+  await reverifyConvergedVendorAllocations(
+    tx,
+    existingRow.id,
+    incomingVendor.id,
+    input.actor,
+  );
   const changes = computeChanges(
     {
       vendorId: existingRow.vendorId,
@@ -17991,8 +18060,8 @@ async function createNewPurchaseFromOrder(
   const notes = booking.dateFromReceipt ? RECEIPT_DATE_NOTE : null;
   const provenance = buildOrderProvenance(eventKey, observation.id);
 
-  const createdPurchase = await repositoryTransaction(tx, async (innerTx) =>
-    insertPurchaseWithIdentity(innerTx, {
+  const { row: createdPurchase, receiptProducts } =
+    await createAuditedOrderPurchase(tx, {
       vendorId: effectiveVendorId,
       vendorAccountId,
       purchaserOverrideId,
@@ -18005,29 +18074,13 @@ async function createNewPurchaseFromOrder(
         ? null
         : booking.sourceStatedTotalMinor,
       fxStatus: !incomplete && booking.sourceCurrency ? "estimated" : null,
-      defaultTrade: scopeDecisions.headerDefaultTrade ?? "other",
-      defaultProjectId: scopeDecisions.headerDefaultProjectId,
-      defaultOutingId: scopeDecisions.headerDefaultOutingId,
-      spendingCategoryId: scopeDecisions.headerSpendingCategoryId,
+      scopeDecisions,
       notes,
       runId: observation.runId ?? null,
-    }),
-  );
-
-  await withKernelApply(provenance, () =>
-    logAuditEntry(tx, actor, {
-      entityKind: "purchase",
-      entityId: createdPurchase.id,
-      action: "create",
-      changes: createdMoneyChanges("purchase", createdPurchase),
-    }),
-  );
-
-  const receiptProducts = await receiptProductDefaults(
-    tx,
-    booking,
-    scopeDecisions.lineChoices,
-  );
+      booking,
+      actor,
+      provenance,
+    });
   // Check for existing unlinked (orphan) itemized spending matching any principal line's
   // resolved Product, date, and exact positive cost before creating duplicate Expenses.
   if (!reimport && !incomplete && !booking.policy.unpriced && orderDate) {

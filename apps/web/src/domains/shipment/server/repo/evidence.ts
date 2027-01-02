@@ -80,7 +80,6 @@ import {
   ledgerParty,
   product,
   purchase,
-  shopOrder,
   vendor,
 } from "~/server/db/schema";
 import {
@@ -121,6 +120,7 @@ import {
   readShipmentEmailOrderKeys,
   retainedRecordInput,
   retainSourceCapture,
+  shipmentObservationSourceOwners,
   shipmentPurposesDisagree,
   type PacketState,
   type ShipmentWriterInput,
@@ -1863,22 +1863,9 @@ export async function reassignShipmentEvidence(
       .where(eq(shipment.id, binding.shipmentId));
     if (!previous)
       return constraintViolation("The previous Shipment is missing.");
-    const sources = await getDb(tdb)
-      .select({
-        ownerId: sql<
-          string | null
-        >`coalesce(${email.ledgerPartyId}, ${shopOrder.ledgerPartyId})`,
-      })
-      .from(shipmentObservation)
-      .innerJoin(
-        shipmentSourceCapture,
-        eq(shipmentSourceCapture.id, shipmentObservation.sourceCaptureId),
-      )
-      .leftJoin(email, eq(email.id, shipmentSourceCapture.emailId))
-      .leftJoin(shopOrder, eq(shopOrder.id, shipmentSourceCapture.shopOrderId))
-      .where(eq(shipmentObservation.sourcePackageId, binding.id));
-    for (const ownerId of new Set(
-      sources.flatMap((source) => (source.ownerId ? [source.ownerId] : [])),
+    for (const ownerId of await shipmentObservationSourceOwners(
+      tdb,
+      eq(shipmentObservation.sourcePackageId, binding.id),
     ))
       await assertPurchaseSourceOwner(tdb, target.purchaseId, ownerId);
     await getDb(tdb)

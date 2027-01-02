@@ -83,6 +83,7 @@ import { parseEmailImportOutcomeDetail } from "~/domains/email/server/repo/impor
 import { reopenMissingOriginalResearch } from "~/domains/email/server/repo/missing-original-disposition";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { linkStagedPurchaseAttachment } from "~/domains/image/server/repo/image-storage";
+import { activeMemberLedgerPartyIds } from "~/domains/ledger-party/server/repo/member-party-ids";
 import { EMPTY_RETAINED_MAIL_CONTENT } from "~/domains/mail/server/repo/order-mail-content-storage";
 import {
   RETAINED_MAIL_PROVIDERS,
@@ -195,7 +196,6 @@ import { checkPiWriteScope } from "~/server/db/pi-write-context";
 import {
   entityAttachment,
   decision,
-  ledgerParty,
   email as emailTable,
   orderMail,
   orderMailAttachment,
@@ -264,20 +264,7 @@ import {
   prepareMailSourceAdmissions,
 } from "./mail-source-admission";
 
-async function memberPartyIds(db: Database, userId: UserId) {
-  const tx = getDb(db);
-  const rows = await tx
-    .select({ id: ledgerParty.id })
-    .from(ledgerParty)
-    .where(
-      and(
-        eq(ledgerParty.userId, userId),
-        eq(ledgerParty.kind, "member"),
-        notDeleted(ledgerParty),
-      ),
-    );
-  return rows.map(({ id }) => id);
-}
+const memberPartyIds = activeMemberLedgerPartyIds;
 
 type ActorRunRow = {
   id: RunId;

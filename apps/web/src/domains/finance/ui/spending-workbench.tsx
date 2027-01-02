@@ -909,6 +909,202 @@ function spendingHeroChart(
       };
 }
 
+function canDrillIntoSpendingCategory(
+  s: PlotSeriesOut,
+  parentCode: SpendingCategoryShortcode | undefined,
+): boolean {
+  if (parentCode) return false;
+  const catSegment =
+    s.path?.find((seg) => seg.dimension === "spendingCategory") ?? null;
+  if (catSegment) {
+    // Depth-1 matrix rows arrive as `role: "rollup"` prefix rollups while 1D
+    // rows and depth-2 matrix cells arrive as `role: "named"`. Exclude
+    // synthetic/unresolved buckets (`__other__`, `uncategorized`, `unclassified`).
+    return (
+      (s.role === "named" || (s.role === "rollup" && s.path?.length === 1)) &&
+      !catSegment.key.startsWith("__") &&
+      catSegment.key !== "uncategorized" &&
+      catSegment.key !== "unclassified"
+    );
+  }
+  if (s.role !== "named") return false;
+  return s.requestId === CATEGORY_REQUEST && s.breakdownKey !== null;
+}
+
+function buildAuthoritativePartyTotals(
+  partyTotalsData: PlotQueryOutput | undefined,
+): Map<string, number> | undefined {
+  const totals = new Map<string, number>();
+  for (const s of splitRollupSeries(partyTotalsData?.series ?? []).plotted) {
+    if (s.breakdownKey && s.role !== "other") {
+      totals.set(s.breakdownKey, s.total ?? 0);
+    }
+  }
+  return totals.size > 0 ? totals : undefined;
+}
+
+function buildDailySpendingInspectTarget(
+  data: PlotQueryOutput | undefined,
+  date: string,
+  sign?: "credits",
+): PlotInspectTarget | null {
+  const baseSeries = data?.series[0];
+  if (!data || !baseSeries) return null;
+  const bucketIndex = data.buckets.findIndex((b) => b.key === date);
+  if (bucketIndex < 0) return null;
+  const series: PlotSeriesOut =
+    sign === "credits"
+      ? {
+          ...baseSeries,
+          metric: "expense.spending_credits",
+          label: "Credits & refunds",
+          drill: null,
+        }
+      : baseSeries;
+  return {
+    series,
+    bucketIndex,
+    bucket: data.buckets[bucketIndex] ?? null,
+    value: series.values[bucketIndex] ?? null,
+    buckets: data.buckets,
+  };
+}
+
+function SpendingEntityMatrixTab({
+  kind,
+  driversQuery,
+  matrixQuery,
+  partySplitData,
+  splitMode,
+  splitToggle,
+  dateFrom,
+  dateTo,
+  parentCode,
+  role,
+  selectedParties,
+  effectiveHouseholdSplit,
+  scopeFilters,
+  scopeLabel,
+  parties,
+  authoritativePartyTotals,
+  onInspectIn,
+  onInspectSeries,
+  onSoloParty,
+}: {
+  kind: "vendors" | "projects";
+  driversQuery: {
+    data: PlotQueryOutput | undefined;
+    error: Error | null;
+    isLoading: boolean;
+    refetch: () => Promise<unknown>;
+  };
+  matrixQuery: Parameters<typeof AttributionMatrixWithSlice>[0]["query"];
+  partySplitData: PlotQueryOutput | undefined;
+  splitMode: "dimension" | "party";
+  splitToggle: ReactNode;
+  dateFrom: string;
+  dateTo: string;
+  parentCode: SpendingCategoryShortcode | undefined;
+  role: ContributionRole;
+  selectedParties: readonly string[];
+  effectiveHouseholdSplit: boolean;
+  scopeFilters: PlotSeriesRequest["filters"];
+  scopeLabel: string | undefined;
+  parties: readonly SpendingPartySummary[];
+  authoritativePartyTotals: ReadonlyMap<string, number> | undefined;
+  onInspectIn: (
+    data: PlotQueryOutput | undefined,
+    overrideFilters?: PlotSeriesRequest["filters"],
+  ) => (target: PlotInspectTarget) => void;
+  onInspectSeries: (
+    s: PlotSeriesOut,
+    data?: PlotQueryOutput,
+    overrideFilters?: PlotSeriesRequest["filters"],
+  ) => void;
+  onSoloParty: (key: string) => void;
+}) {
+  const isVendors = kind === "vendors";
+  const scopePrefix = isVendors ? "vendor" : "project";
+  const roleTitle = role === "funder" ? "Funder" : "Attribution";
+
+  return (
+    <Stack gap="md">
+      <EntityDriversPanel
+        error={driversQuery.error}
+        onRetry={() => void driversQuery.refetch()}
+        isLoading={driversQuery.isLoading}
+        data={driversQuery.data}
+        partyData={splitMode === "party" ? partySplitData : undefined}
+        headerControls={splitToggle}
+        csvFilename={`cubby-spending-${kind}-${dateFrom}-${dateTo}.csv`}
+        onInspect={onInspectIn(
+          splitMode === "party"
+            ? (partySplitData ?? driversQuery.data)
+            : driversQuery.data,
+          scopeFilters,
+        )}
+        onInspectSeries={(s) =>
+          onInspectSeries(s, driversQuery.data, scopeFilters)
+        }
+        errorLabel={isVendors ? "vendor spending" : "project spending"}
+        eyebrow={isVendors ? "Top vendors" : "Project spend drivers"}
+        meta={
+          isVendors
+            ? "Ranked by net spend · click a vendor to inspect"
+            : "Allocated net spend by project · non-project spend stays separate"
+        }
+        rowsLabel={isVendors ? "Top vendors" : "Projects by net spend"}
+        listLabel={
+          isVendors ? "Top vendors by net spend" : "Projects by net spend"
+        }
+        partyTitle={
+          isVendors
+            ? "Vendor spend over time by person & household"
+            : "Project spend over time by person & household"
+        }
+        seriesTitle={(count) =>
+          isVendors
+            ? `Top ${count} vendors over time`
+            : `Top ${count} projects over time`
+        }
+        plotSubtitle={
+          isVendors
+            ? "Click any bar to inspect matching expenses"
+            : "Click any bar to inspect allocated project expenses"
+        }
+        otherCountLabel={
+          isVendors
+            ? (other, count) =>
+                count > 0 ? `${formatCount(count)} other vendors` : other.label
+            : undefined
+        }
+        showOmittedFootnote={isVendors}
+      />
+      <AttributionMatrixWithSlice
+        scopeKey={`${scopePrefix}:${dateFrom}:${dateTo}:${parentCode ?? ""}:${role}:${selectedParties.join(",")}:${effectiveHouseholdSplit}`}
+        requestFilters={scopeFilters}
+        scopeLabel={scopeLabel}
+        title={`${isVendors ? "Vendor" : "Project"} × ${roleTitle} matrix`}
+        subtitle={
+          isVendors
+            ? "Top vendors broken down by party · click any cell to inspect expenses below"
+            : "Allocated project spend broken down by party · click any cell to inspect expenses below"
+        }
+        rowLabel={isVendors ? "Vendor" : "Project"}
+        query={matrixQuery}
+        parties={parties}
+        selectedParties={selectedParties}
+        effectiveHouseholdSplit={effectiveHouseholdSplit}
+        authoritativePartyTotals={authoritativePartyTotals}
+        onInspectInDrawer={(s, queryData) =>
+          onInspectSeries(s, queryData, scopeFilters)
+        }
+        onSoloParty={onSoloParty}
+      />
+    </Stack>
+  );
+}
+
 export function SpendingWorkbench({
   search,
   onSearchChange,
@@ -1024,16 +1220,10 @@ export function SpendingWorkbench({
 
   // Authoritative per-party window totals across all categories/vendors/projects
   // (including collapsed `Other` rows) so matrix column footers match grand totals.
-  const authoritativePartyTotals = useMemo(() => {
-    const totals = new Map<string, number>();
-    for (const s of splitRollupSeries(partyTotalsQuery.data?.series ?? [])
-      .plotted) {
-      if (s.breakdownKey && s.role !== "other") {
-        totals.set(s.breakdownKey, s.total ?? 0);
-      }
-    }
-    return totals.size > 0 ? totals : undefined;
-  }, [partyTotalsQuery.data]);
+  const authoritativePartyTotals = useMemo(
+    () => buildAuthoritativePartyTotals(partyTotalsQuery.data),
+    [partyTotalsQuery.data],
+  );
 
   const attributionLabel = useMemo(
     () =>
@@ -1100,11 +1290,9 @@ export function SpendingWorkbench({
   };
 
   const soloPartyKey = (key: string) => {
-    if (selectedParties.length === 1 && selectedParties[0] === key) {
-      updateSelectedParties([]);
-    } else {
-      updateSelectedParties([key]);
-    }
+    const isAlreadySolo =
+      selectedParties.length === 1 && selectedParties[0] === key;
+    updateSelectedParties(isAlreadySolo ? [] : [key]);
   };
 
   const hasAttributionScope =
@@ -1140,14 +1328,14 @@ export function SpendingWorkbench({
       overrideFilters?: PlotSeriesRequest["filters"],
     ) =>
     (target: PlotInspectTarget) => {
-      if (data)
-        evidence.inspect(target, data, {
-          requestFilters:
-            overrideFilters ??
-            (data === heroQuery.data || data === categoryMatrixQuery.data
-              ? categoryFilters
-              : scopeFilters),
-        });
+      if (!data) return;
+      const defaultFilters =
+        data === heroQuery.data || data === categoryMatrixQuery.data
+          ? categoryFilters
+          : scopeFilters;
+      evidence.inspect(target, data, {
+        requestFilters: overrideFilters ?? defaultFilters,
+      });
     };
   const inspectHero = inspectIn(heroQuery.data);
   const inspectSeries = (
@@ -1166,24 +1354,8 @@ export function SpendingWorkbench({
       buckets: data?.buckets ?? [],
     });
 
-  const canDrillIntoSubcategories = (s: PlotSeriesOut): boolean => {
-    if (parentCode) return false;
-    const catSegment =
-      s.path?.find((seg) => seg.dimension === "spendingCategory") ?? null;
-    if (catSegment) {
-      // Depth-1 matrix rows arrive as `role: "rollup"` prefix rollups while 1D
-      // rows and depth-2 matrix cells arrive as `role: "named"`. Exclude
-      // synthetic/unresolved buckets (`__other__`, `uncategorized`, `unclassified`).
-      return (
-        (s.role === "named" || (s.role === "rollup" && s.path?.length === 1)) &&
-        !catSegment.key.startsWith("__") &&
-        catSegment.key !== "uncategorized" &&
-        catSegment.key !== "unclassified"
-      );
-    }
-    if (s.role !== "named") return false;
-    return s.requestId === CATEGORY_REQUEST && s.breakdownKey !== null;
-  };
+  const canDrillIntoSubcategories = (s: PlotSeriesOut) =>
+    canDrillIntoSpendingCategory(s, parentCode);
 
   const drillIntoCategory = (s: PlotSeriesOut) => {
     if (!canDrillIntoSubcategories(s)) return;
@@ -1225,30 +1397,8 @@ export function SpendingWorkbench({
   );
 
   const inspectDailyDate = (date: string, sign?: "credits") => {
-    const data = dailyQuery.data;
-    const baseSeries = data?.series[0];
-    if (!data || !baseSeries) return;
-    const bucketIndex = data.buckets.findIndex((b) => b.key === date);
-    if (bucketIndex < 0) return;
-    const series: PlotSeriesOut =
-      sign === "credits"
-        ? {
-            ...baseSeries,
-            metric: "expense.spending_credits",
-            label: "Credits & refunds",
-            drill: null,
-          }
-        : baseSeries;
-    inspectIn(
-      data,
-      scopeFilters,
-    )({
-      series,
-      bucketIndex,
-      bucket: data.buckets[bucketIndex] ?? null,
-      value: series.values[bucketIndex] ?? null,
-      buckets: data.buckets,
-    });
+    const target = buildDailySpendingInspectTarget(dailyQuery.data, date, sign);
+    if (target) inspectIn(dailyQuery.data, scopeFilters)(target);
   };
 
   const kpiItems = buildSpendingKpis({
@@ -1525,109 +1675,51 @@ export function SpendingWorkbench({
             </TabsContent>
 
             <TabsContent value="vendors" className="mt-4">
-              <Stack gap="md">
-                <EntityDriversPanel
-                  error={vendorsQuery.error}
-                  onRetry={() => void vendorsQuery.refetch()}
-                  isLoading={vendorsQuery.isLoading}
-                  data={vendorsQuery.data}
-                  partyData={
-                    splitMode === "party" ? partySplitQuery.data : undefined
-                  }
-                  headerControls={splitToggleControl("Top Vendors")}
-                  csvFilename={`cubby-spending-vendors-${dateFrom}-${dateTo}.csv`}
-                  onInspect={inspectIn(
-                    splitMode === "party"
-                      ? (partySplitQuery.data ?? vendorsQuery.data)
-                      : vendorsQuery.data,
-                    scopeFilters,
-                  )}
-                  onInspectSeries={(s) =>
-                    inspectSeries(s, vendorsQuery.data, scopeFilters)
-                  }
-                  errorLabel="vendor spending"
-                  eyebrow="Top vendors"
-                  meta="Ranked by net spend · click a vendor to inspect"
-                  rowsLabel="Top vendors"
-                  listLabel="Top vendors by net spend"
-                  partyTitle="Vendor spend over time by person & household"
-                  seriesTitle={(count) => `Top ${count} vendors over time`}
-                  plotSubtitle="Click any bar to inspect matching expenses"
-                  otherCountLabel={(other, count) =>
-                    count > 0
-                      ? `${formatCount(count)} other vendors`
-                      : other.label
-                  }
-                  showOmittedFootnote
-                />
-                <AttributionMatrixWithSlice
-                  scopeKey={`vendor:${dateFrom}:${dateTo}:${parentCode ?? ""}:${role}:${selectedParties.join(",")}:${effectiveHouseholdSplit}`}
-                  requestFilters={scopeFilters}
-                  scopeLabel={attributionLabel}
-                  title={`Vendor × ${role === "funder" ? "Funder" : "Attribution"} matrix`}
-                  subtitle="Top vendors broken down by party · click any cell to inspect expenses below"
-                  rowLabel="Vendor"
-                  query={vendorMatrixQuery}
-                  parties={parties}
-                  selectedParties={selectedParties}
-                  effectiveHouseholdSplit={effectiveHouseholdSplit}
-                  authoritativePartyTotals={authoritativePartyTotals}
-                  onInspectInDrawer={(s, queryData) =>
-                    inspectSeries(s, queryData, scopeFilters)
-                  }
-                  onSoloParty={soloPartyKey}
-                />
-              </Stack>
+              <SpendingEntityMatrixTab
+                kind="vendors"
+                driversQuery={vendorsQuery}
+                matrixQuery={vendorMatrixQuery}
+                partySplitData={partySplitQuery.data}
+                splitMode={splitMode}
+                splitToggle={splitToggleControl("Top Vendors")}
+                dateFrom={dateFrom}
+                dateTo={dateTo}
+                parentCode={parentCode}
+                role={role}
+                selectedParties={selectedParties}
+                effectiveHouseholdSplit={effectiveHouseholdSplit}
+                scopeFilters={scopeFilters}
+                scopeLabel={attributionLabel}
+                parties={parties}
+                authoritativePartyTotals={authoritativePartyTotals}
+                onInspectIn={inspectIn}
+                onInspectSeries={inspectSeries}
+                onSoloParty={soloPartyKey}
+              />
             </TabsContent>
 
             <TabsContent value="projects" className="mt-4">
-              <Stack gap="md">
-                <EntityDriversPanel
-                  error={projectsQuery.error}
-                  onRetry={() => void projectsQuery.refetch()}
-                  isLoading={projectsQuery.isLoading}
-                  data={projectsQuery.data}
-                  partyData={
-                    splitMode === "party" ? partySplitQuery.data : undefined
-                  }
-                  headerControls={splitToggleControl("Top Projects")}
-                  csvFilename={`cubby-spending-projects-${dateFrom}-${dateTo}.csv`}
-                  onInspect={inspectIn(
-                    splitMode === "party"
-                      ? (partySplitQuery.data ?? projectsQuery.data)
-                      : projectsQuery.data,
-                    scopeFilters,
-                  )}
-                  onInspectSeries={(s) =>
-                    inspectSeries(s, projectsQuery.data, scopeFilters)
-                  }
-                  errorLabel="project spending"
-                  eyebrow="Project spend drivers"
-                  meta="Allocated net spend by project · non-project spend stays separate"
-                  rowsLabel="Projects by net spend"
-                  listLabel="Projects by net spend"
-                  partyTitle="Project spend over time by person & household"
-                  seriesTitle={(count) => `Top ${count} projects over time`}
-                  plotSubtitle="Click any bar to inspect allocated project expenses"
-                />
-                <AttributionMatrixWithSlice
-                  scopeKey={`project:${dateFrom}:${dateTo}:${parentCode ?? ""}:${role}:${selectedParties.join(",")}:${effectiveHouseholdSplit}`}
-                  requestFilters={scopeFilters}
-                  scopeLabel={attributionLabel}
-                  title={`Project × ${role === "funder" ? "Funder" : "Attribution"} matrix`}
-                  subtitle="Allocated project spend broken down by party · click any cell to inspect expenses below"
-                  rowLabel="Project"
-                  query={projectMatrixQuery}
-                  parties={parties}
-                  selectedParties={selectedParties}
-                  effectiveHouseholdSplit={effectiveHouseholdSplit}
-                  authoritativePartyTotals={authoritativePartyTotals}
-                  onInspectInDrawer={(s, queryData) =>
-                    inspectSeries(s, queryData, scopeFilters)
-                  }
-                  onSoloParty={soloPartyKey}
-                />
-              </Stack>
+              <SpendingEntityMatrixTab
+                kind="projects"
+                driversQuery={projectsQuery}
+                matrixQuery={projectMatrixQuery}
+                partySplitData={partySplitQuery.data}
+                splitMode={splitMode}
+                splitToggle={splitToggleControl("Top Projects")}
+                dateFrom={dateFrom}
+                dateTo={dateTo}
+                parentCode={parentCode}
+                role={role}
+                selectedParties={selectedParties}
+                effectiveHouseholdSplit={effectiveHouseholdSplit}
+                scopeFilters={scopeFilters}
+                scopeLabel={attributionLabel}
+                parties={parties}
+                authoritativePartyTotals={authoritativePartyTotals}
+                onInspectIn={inspectIn}
+                onInspectSeries={inspectSeries}
+                onSoloParty={soloPartyKey}
+              />
             </TabsContent>
 
             <TabsContent value="ytd" className="mt-4">

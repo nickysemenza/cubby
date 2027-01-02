@@ -120,13 +120,12 @@ function sqlRowDigestParts(spec: RecordedWriteTable) {
   return { pkKeySql, entityIdSql, hashSql, orderBySql };
 }
 
-export async function computeReferenceDigest(
-  client: ExecutableTx,
+type TableDigestPlan = { spec: RecordedWriteTable; whereClauses: SQL[] };
+
+function normalizeReferenceDigestTargets(
   rawTargets: readonly WriteReceiptReferenceDigestTarget[],
-  rawDependentScopes: readonly WriteReceiptDependentScope[] = [],
-  options: { forUpdate?: boolean } = {},
-): Promise<WriteReceiptReferenceDigest> {
-  const targets = [
+): WriteReceiptReferenceDigestTarget[] {
+  return [
     ...new Map(
       rawTargets
         .filter((t) => t.entityKind && t.entityId)
@@ -137,7 +136,11 @@ export async function computeReferenceDigest(
       a.entityKind.localeCompare(b.entityKind) ||
       a.entityId.localeCompare(b.entityId),
   );
+}
 
+function normalizeDependentScopes(
+  rawDependentScopes: readonly WriteReceiptDependentScope[],
+): WriteReceiptDependentScope[] {
   const scopesMap = new Map<string, Set<string>>();
   for (const s of rawDependentScopes) {
     if (!s.parentTable || s.parentIds.length === 0) continue;
@@ -145,35 +148,22 @@ export async function computeReferenceDigest(
     for (const id of s.parentIds) if (id) set.add(id);
     scopesMap.set(s.parentTable, set);
   }
-  const dependentScopes: WriteReceiptDependentScope[] = [...scopesMap.entries()]
+  return [...scopesMap.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([parentTable, ids]) => ({ parentTable, parentIds: [...ids].sort() }));
+}
 
-  if (targets.length === 0 && dependentScopes.length === 0) {
-    return { version: 1, targets: [], dependentScopes: [], rows: [] };
-  }
-
-  const roster = writeRecorderTableRoster();
-  const plansByTable = new Map<
-    string,
-    { spec: RecordedWriteTable; whereClauses: SQL[] }
-  >();
-  const addPlan = (
-    tableName: string,
-    spec: RecordedWriteTable,
-    whereSql: SQL,
-  ) => {
-    const existing = plansByTable.get(tableName);
-    if (existing) existing.whereClauses.push(whereSql);
-    else plansByTable.set(tableName, { spec, whereClauses: [whereSql] });
-  };
+function collectEntityTargetPlans(
+  targets: readonly WriteReceiptReferenceDigestTarget[],
+  roster: ReadonlyMap<string, RecordedWriteTable>,
+  addPlan: (tableName: string, spec: RecordedWriteTable, whereSql: SQL) => void,
+): void {
   const idsByKind = new Map<string, string[]>();
   for (const t of targets) {
     const list = idsByKind.get(t.entityKind) ?? [];
     list.push(t.entityId);
     idsByKind.set(t.entityKind, list);
   }
-
   for (const [kind, ids] of [...idsByKind.entries()].sort(([a], [b]) =>
     a.localeCompare(b),
   )) {
@@ -208,7 +198,13 @@ export async function computeReferenceDigest(
       );
     }
   }
+}
 
+function collectDependentScopePlans(
+  dependentScopes: readonly WriteReceiptDependentScope[],
+  roster: ReadonlyMap<string, RecordedWriteTable>,
+  addPlan: (tableName: string, spec: RecordedWriteTable, whereSql: SQL) => void,
+): void {
   for (const scope of dependentScopes) {
     for (const dep of COLUMN_TRIGGERED_DEPENDENTS[scope.parentTable]
       ?.dependents ?? []) {
@@ -218,6 +214,74 @@ export async function computeReferenceDigest(
       }
     }
   }
+}
+
+async function queryTableReferenceDigestRows(
+  client: ExecutableTx,
+  tableName: string,
+  plan: TableDigestPlan,
+  lockSql: SQL,
+  rowsByKey: Map<string, WriteReceiptReferenceDigestRow>,
+): Promise<void> {
+  const { pkKeySql, entityIdSql, hashSql, orderBySql } = sqlRowDigestParts(
+    plan.spec,
+  );
+  const combinedWhere =
+    plan.whereClauses.length === 1
+      ? plan.whereClauses[0]!
+      : sql.join(
+          plan.whereClauses.map((clause) => sql`(${clause})`),
+          sql` OR `,
+        );
+  const res = await client.execute<{
+    pkKey: string;
+    entityId: string | null;
+    hash: string;
+  }>(sql`
+    SELECT ${pkKeySql} AS "pkKey", ${entityIdSql} AS "entityId", ${hashSql} AS hash
+    FROM ${sql.identifier(tableName)} AS t
+    WHERE ${combinedWhere} ORDER BY ${orderBySql} ${lockSql}
+  `);
+  for (const row of res.rows) {
+    const key = `${tableName}\0${row.pkKey}`;
+    if (!rowsByKey.has(key)) {
+      rowsByKey.set(key, {
+        tableName,
+        pkKey: row.pkKey,
+        ...(row.entityId ? { entityId: row.entityId } : {}),
+        hash: row.hash,
+      });
+    }
+  }
+}
+
+export async function computeReferenceDigest(
+  client: ExecutableTx,
+  rawTargets: readonly WriteReceiptReferenceDigestTarget[],
+  rawDependentScopes: readonly WriteReceiptDependentScope[] = [],
+  options: { forUpdate?: boolean } = {},
+): Promise<WriteReceiptReferenceDigest> {
+  const targets = normalizeReferenceDigestTargets(rawTargets);
+  const dependentScopes = normalizeDependentScopes(rawDependentScopes);
+
+  if (targets.length === 0 && dependentScopes.length === 0) {
+    return { version: 1, targets: [], dependentScopes: [], rows: [] };
+  }
+
+  const roster = writeRecorderTableRoster();
+  const plansByTable = new Map<string, TableDigestPlan>();
+  const addPlan = (
+    tableName: string,
+    spec: RecordedWriteTable,
+    whereSql: SQL,
+  ) => {
+    const existing = plansByTable.get(tableName);
+    if (existing) existing.whereClauses.push(whereSql);
+    else plansByTable.set(tableName, { spec, whereClauses: [whereSql] });
+  };
+
+  collectEntityTargetPlans(targets, roster, addPlan);
+  collectDependentScopePlans(dependentScopes, roster, addPlan);
 
   const tablePlans = [...plansByTable.entries()].sort(([a], [b]) =>
     a.localeCompare(b),
@@ -226,36 +290,13 @@ export async function computeReferenceDigest(
   const rowsByKey = new Map<string, WriteReceiptReferenceDigestRow>();
 
   for (const [tableName, plan] of tablePlans) {
-    const { pkKeySql, entityIdSql, hashSql, orderBySql } = sqlRowDigestParts(
-      plan.spec,
+    await queryTableReferenceDigestRows(
+      client,
+      tableName,
+      plan,
+      lockSql,
+      rowsByKey,
     );
-    const combinedWhere =
-      plan.whereClauses.length === 1
-        ? plan.whereClauses[0]!
-        : sql.join(
-            plan.whereClauses.map((clause) => sql`(${clause})`),
-            sql` OR `,
-          );
-    const res = await client.execute<{
-      pkKey: string;
-      entityId: string | null;
-      hash: string;
-    }>(sql`
-      SELECT ${pkKeySql} AS "pkKey", ${entityIdSql} AS "entityId", ${hashSql} AS hash
-      FROM ${sql.identifier(tableName)} AS t
-      WHERE ${combinedWhere} ORDER BY ${orderBySql} ${lockSql}
-    `);
-    for (const row of res.rows) {
-      const key = `${tableName}\0${row.pkKey}`;
-      if (!rowsByKey.has(key)) {
-        rowsByKey.set(key, {
-          tableName,
-          pkKey: row.pkKey,
-          ...(row.entityId ? { entityId: row.entityId } : {}),
-          hash: row.hash,
-        });
-      }
-    }
   }
 
   return {

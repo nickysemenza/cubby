@@ -19,6 +19,7 @@ import { Skeleton } from "~/ui/primitives/skeleton";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { FreshnessStrip } from "../freshness-strip";
+import { resolveQuietHoursState } from "../quiet-hours-state";
 import { ExternalIdsPane } from "./external-ids-pane";
 import { LineagePane } from "./lineage-pane";
 import type { QualityView } from "./quality-search";
@@ -202,6 +203,111 @@ function ProjectionFreshnessStrip({ enabled }: { enabled: boolean }) {
   );
 }
 
+function QualityLoadingSkeleton() {
+  return (
+    <Stack gap="xs" aria-busy="true" aria-label="Loading data quality">
+      <Skeleton className="h-5.5 w-full" />
+      <Skeleton className="h-5.5 w-full" />
+      <Skeleton className="h-5.5 w-2/3" />
+    </Stack>
+  );
+}
+
+function useQualityOverviewQuery(enabled: boolean) {
+  return useQuery({
+    ...observability.qualityOverview.queryOptions({ preferSnapshot: true }),
+    enabled,
+  });
+}
+
+function useQualityOverviewRefresh() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      observability.qualityOverview.call({ forceRefresh: true }),
+    onSuccess: (result) =>
+      queryClient.setQueryData(
+        observability.qualityOverview.queryKey({ preferSnapshot: true }),
+        result,
+      ),
+  });
+}
+
+function QualitySnapshotSection({
+  view,
+  read,
+  refresh,
+  quietHours,
+  effectiveQuietHoursUntil,
+  staleAt,
+}: {
+  view: Exclude<QualityView, "integrity">;
+  read: ReturnType<typeof useQualityOverviewQuery>;
+  refresh: ReturnType<typeof useQualityOverviewRefresh>;
+  quietHours: boolean;
+  effectiveQuietHoursUntil: string | null;
+  staleAt: string | null;
+}) {
+  const overview = read.data;
+  if (!overview) {
+    return read.isError ? (
+      <QueryError query={read} title="data quality" />
+    ) : (
+      <QualityLoadingSkeleton />
+    );
+  }
+  const until = effectiveQuietHoursUntil
+    ? ` until ${formatInstant(effectiveQuietHoursUntil, "clock")} PT`
+    : "";
+  return (
+    <Stack gap="md">
+      {read.isError ? <QueryError query={read} title="data quality" /> : null}
+      <FreshnessStrip
+        meta={{
+          ...overview.meta,
+          quietHoursActive: quietHours,
+          quietHoursUntil: effectiveQuietHoursUntil,
+        }}
+        refreshing={refresh.isPending}
+        onRefresh={() => refresh.mutate()}
+      />
+      {view === "lineage" ? (
+        <ProjectionFreshnessStrip enabled={!quietHours} />
+      ) : null}
+      {staleAt ? (
+        <output className="text-sm text-warning-ink">
+          {refresh.isPending
+            ? "Showing an older snapshot while checks refresh."
+            : "This snapshot may be out of date."}
+        </output>
+      ) : null}
+      {refresh.isError ? (
+        <InlineLoadFailure title="a fresh snapshot" error={refresh.error} />
+      ) : null}
+      {overview.data ? (
+        <Pane
+          view={view}
+          data={overview.data}
+          revision={overview.meta.computedAt}
+          quietHours={quietHours}
+        />
+      ) : (
+        <EmptyState
+          size="page"
+          icon={NightModeIcon}
+          description={
+            quietHours
+              ? `Quiet hours are active${until}. Live reads resume after quiet hours.`
+              : "Refresh to compute the first snapshot."
+          }
+        >
+          No quality snapshot was retained for tonight.
+        </EmptyState>
+      )}
+    </Stack>
+  );
+}
+
 /**
  * `/system/quality`: data integrity checks, external ID coverage, and field
  * lineage behind one view switcher. Integrity reads its own source and never
@@ -216,31 +322,11 @@ export function QualityPage({
 }) {
   const [mountedAt] = useState(Date.now);
   const now = useDisplayNow() ?? mountedAt;
-  const queryClient = useQueryClient();
-  const read = useQuery({
-    ...observability.qualityOverview.queryOptions({ preferSnapshot: true }),
-    enabled: view !== "integrity",
-  });
-  const refresh = useMutation({
-    mutationFn: () =>
-      observability.qualityOverview.call({ forceRefresh: true }),
-    onSuccess: (result) =>
-      queryClient.setQueryData(
-        observability.qualityOverview.queryKey({ preferSnapshot: true }),
-        result,
-      ),
-  });
+  const read = useQualityOverviewQuery(view !== "integrity");
+  const refresh = useQualityOverviewRefresh();
   const overview = read.data;
-  const clientQuietHoursUntil = quietHoursEnd(new Date(now));
-  const quietHours = Boolean(
-    overview?.meta.nightMode ||
-    overview?.meta.quietHoursActive ||
-    clientQuietHoursUntil,
-  );
-  const effectiveQuietHoursUntil =
-    overview?.meta.quietHoursUntil ??
-    clientQuietHoursUntil?.toISOString() ??
-    null;
+  const { quietHoursActive: quietHours, effectiveQuietHoursUntil } =
+    resolveQuietHoursState(overview?.meta, now);
   const staleAt = overview?.meta.stale ? overview.meta.computedAt : null;
   const attempted = useRef<string | null>(null);
   const { mutate, isPending } = refresh;
@@ -256,9 +342,6 @@ export function QualityPage({
     attempted.current = staleAt;
     mutate();
   }, [quietHours, staleAt, isPending, mutate, view]);
-  const until = effectiveQuietHoursUntil
-    ? ` until ${formatInstant(effectiveQuietHoursUntil, "clock")} PT`
-    : "";
 
   return (
     <Stack gap="md">
@@ -275,64 +358,15 @@ export function QualityPage({
       />
       {view === "integrity" ? (
         <EntityIntegrityTab />
-      ) : !overview ? (
-        read.isError ? (
-          <QueryError query={read} title="data quality" />
-        ) : (
-          <Stack gap="xs" aria-busy="true" aria-label="Loading data quality">
-            <Skeleton className="h-5.5 w-full" />
-            <Skeleton className="h-5.5 w-full" />
-            <Skeleton className="h-5.5 w-2/3" />
-          </Stack>
-        )
       ) : (
-        <Stack gap="md">
-          {read.isError ? (
-            <QueryError query={read} title="data quality" />
-          ) : null}
-          <FreshnessStrip
-            meta={{
-              ...overview.meta,
-              quietHoursActive: quietHours,
-              quietHoursUntil: effectiveQuietHoursUntil,
-            }}
-            refreshing={refresh.isPending}
-            onRefresh={() => refresh.mutate()}
-          />
-          {view === "lineage" ? (
-            <ProjectionFreshnessStrip enabled={!quietHours} />
-          ) : null}
-          {staleAt ? (
-            <output className="text-sm text-warning-ink">
-              {refresh.isPending
-                ? "Showing an older snapshot while checks refresh."
-                : "This snapshot may be out of date."}
-            </output>
-          ) : null}
-          {refresh.isError ? (
-            <InlineLoadFailure title="a fresh snapshot" error={refresh.error} />
-          ) : null}
-          {overview.data ? (
-            <Pane
-              view={view}
-              data={overview.data}
-              revision={overview.meta.computedAt}
-              quietHours={quietHours}
-            />
-          ) : (
-            <EmptyState
-              size="page"
-              icon={NightModeIcon}
-              description={
-                quietHours
-                  ? `Quiet hours are active${until}. Live reads resume after quiet hours.`
-                  : "Refresh to compute the first snapshot."
-              }
-            >
-              No quality snapshot was retained for tonight.
-            </EmptyState>
-          )}
-        </Stack>
+        <QualitySnapshotSection
+          view={view}
+          read={read}
+          refresh={refresh}
+          quietHours={quietHours}
+          effectiveQuietHoursUntil={effectiveQuietHoursUntil}
+          staleAt={staleAt}
+        />
       )}
     </Stack>
   );

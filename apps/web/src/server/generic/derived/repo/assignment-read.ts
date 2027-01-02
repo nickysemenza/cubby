@@ -128,6 +128,212 @@ export function currentPageReferenceShortcodes():
   return pageReferenceShortcodes.getStore();
 }
 
+type AssignmentSlot = {
+  key: string;
+  value: ReturnType<typeof storedScalarSql> & object;
+  specialized: string | null | undefined;
+};
+
+type AssignmentField =
+  (typeof entityFieldModels)[ShortcodeEntity]["fields"][number];
+
+function resolveAssignmentSlots(
+  entity: ShortcodeEntity,
+  storedColumns: Readonly<Record<string, AnyColumn | undefined>>,
+  requested?: readonly string[],
+): AssignmentSlot[] {
+  const model = entityFieldModels[entity];
+  const keys = [
+    ...new Set([
+      ...entityFieldAssignmentKeys[entity],
+      ...model.fields.flatMap((field) =>
+        Object.keys(field.resolution?.none ?? {}),
+      ),
+    ]),
+  ];
+  return keys
+    .filter((key) => requested === undefined || requested.includes(key))
+    .flatMap((key) => {
+      const storage = model.storage.find((field) => field.key === key);
+      const value = storedScalarSql(storedColumns, key, storage?.specialized);
+      if (!value && storage?.specialized === "amount-columns") {
+        throw new Error(
+          `Current ${entity}.${key} requires its declared amount columns`,
+        );
+      }
+      return value ? [{ key, value, specialized: storage?.specialized }] : [];
+    });
+}
+
+function readPhysicalSlotValue(
+  row: CurrentReadFacts,
+  slot: AssignmentSlot,
+  has: (key: string) => boolean,
+): { found: true; value: unknown } | { found: false } {
+  const { key, specialized } = slot;
+  if (specialized === "amount-columns") {
+    if (!has(`${key}Value`) || !has(`${key}Unit`)) return { found: false };
+    const value = row[`${key}Value`];
+    return {
+      found: true,
+      value: value === null ? null : { value, unit: row[`${key}Unit`] },
+    };
+  }
+  if (!has(key)) return { found: false };
+  const value = row[key];
+  const normalized =
+    specialized === "minor-unit-money" && value !== null
+      ? minorToMoney(z.bigint().parse(value))
+      : value instanceof Date
+        ? value.toISOString()
+        : value;
+  return { found: true, value: normalized };
+}
+
+function extractPhysicalAssignments(
+  rawRows: ReadonlyMap<string, CurrentReadFacts>,
+  slots: readonly AssignmentSlot[],
+  physicalColumns: "all" | ReadonlySet<string> | undefined,
+) {
+  const stored = new Map<string, Record<string, unknown>>();
+  const physicalFromRow = new Map<string, Set<string>>();
+  const missingIds = new Set<string>();
+  const missingSlots = new Set<AssignmentSlot>();
+
+  for (const [id, row] of rawRows) {
+    const saved: Record<string, unknown> = {};
+    const fromRow = new Set<string>();
+    const has = (key: string) =>
+      Boolean(
+        (physicalColumns === "all" || physicalColumns?.has(key)) &&
+        Object.hasOwn(row, key),
+      );
+    for (const slot of slots) {
+      const read = readPhysicalSlotValue(row, slot, has);
+      if (read.found) {
+        saved[slot.key] = read.value;
+        fromRow.add(slot.key);
+      } else {
+        missingSlots.add(slot);
+        missingIds.add(id);
+      }
+    }
+    stored.set(id, saved);
+    physicalFromRow.set(id, fromRow);
+  }
+  return { stored, physicalFromRow, missingIds, missingSlots };
+}
+
+function recordUnresolvedReferenceValues(
+  value: unknown,
+  physical: boolean,
+  referenceIds: Set<string>,
+): void {
+  for (const valueId of Array.isArray(value) ? value : [value]) {
+    const id = physical ? referenceIdSchema.parse(valueId) : valueId;
+    if (typeof id !== "string" || parseShortcode(id)) continue;
+    if (physical) {
+      referenceIds.add(referenceUuidSchema.parse(id));
+      continue;
+    }
+    const parsed = referenceUuidSchema.safeParse(id);
+    if (parsed.success) referenceIds.add(parsed.data);
+  }
+}
+
+function collectUnresolvedReferenceIds(args: {
+  entity: ShortcodeEntity;
+  facts: readonly { id: string; raw: Record<string, unknown> }[];
+  references: readonly AssignmentField[];
+  rawRows: ReadonlyMap<string, CurrentReadFacts>;
+  stored: ReadonlyMap<string, Record<string, unknown>>;
+  physicalFromRow: ReadonlyMap<string, Set<string>>;
+}): Set<string> {
+  const referenceIds = new Set<string>();
+  for (const fact of args.facts) {
+    const fromRow = args.physicalFromRow.get(fact.id);
+    const callerRow = args.rawRows.get(fact.id);
+    for (const field of args.references) {
+      const value = fact.raw[field.key];
+      if (value == null) continue;
+      const physical = Object.hasOwn(args.stored.get(fact.id) ?? {}, field.key);
+      if (
+        !Array.isArray(value) &&
+        typeof value === "string" &&
+        !parseShortcode(value) &&
+        fromRow?.has(field.key) &&
+        field.reference
+      ) {
+        const preloaded = preloadedReferenceShortcode(
+          args.entity,
+          callerRow,
+          field.key,
+          field.reference.entity,
+        );
+        if (preloaded !== null) {
+          fact.raw[field.key] = preloaded;
+          continue;
+        }
+      }
+      recordUnresolvedReferenceValues(value, physical, referenceIds);
+    }
+  }
+  return referenceIds;
+}
+
+async function applyResolvedReferenceShortcodes(args: {
+  db: RepositoryQueryInput;
+  entity: ShortcodeEntity;
+  facts: readonly { id: string; raw: Record<string, unknown> }[];
+  references: readonly AssignmentField[];
+  stored: ReadonlyMap<string, Record<string, unknown>>;
+  referenceIds: ReadonlySet<string>;
+  sharedShortcodes?: PageReferenceShortcodeBridge;
+}): Promise<void> {
+  if (!args.referenceIds.size) return;
+  const codes = new Map<string, string>();
+  if (args.sharedShortcodes) {
+    for (const [id, shortcode] of await args.sharedShortcodes.waitFor(
+      args.referenceIds,
+    )) {
+      codes.set(id, shortcode);
+    }
+  }
+  const unresolvedIds = [...args.referenceIds].filter((id) => !codes.has(id));
+  if (unresolvedIds.length) {
+    const identities = await repositoryQueries(args.db).execute(
+      sql`
+        SELECT ${entityIdentity.id} AS id, ${entityIdentity.shortcode} AS shortcode
+        FROM ${entityIdentity} WHERE ${entityIdentity.id} = ANY(${uuidArrayParam(unresolvedIds)})`,
+      "objects",
+    );
+    for (const identity of identityRows.parse(identities)) {
+      codes.set(identity.id, identity.shortcode);
+    }
+  }
+  const codeFor = (value: unknown, physical: boolean) => {
+    const id = physical ? referenceIdSchema.parse(value) : value;
+    if (typeof id !== "string" || parseShortcode(id)) return id;
+    const code = codes.get(id);
+    if (!code && physical) {
+      throw new Error(
+        `Current ${args.entity} assignment has no public reference identity`,
+      );
+    }
+    return code ?? id;
+  };
+  for (const fact of args.facts) {
+    for (const field of args.references) {
+      const value = fact.raw[field.key];
+      if (value == null) continue;
+      const physical = Object.hasOwn(args.stored.get(fact.id) ?? {}, field.key);
+      fact.raw[field.key] = Array.isArray(value)
+        ? value.map((id) => codeFor(id, physical))
+        : codeFor(value, physical);
+    }
+  }
+}
+
 /** Hydration may replace a stored value; page facts retain the assignment before that projection. */
 export async function loadCurrentAssignmentFacts(
   db: RepositoryQueryInput,
@@ -141,63 +347,10 @@ export async function loadCurrentAssignmentFacts(
   const table = alias(SHORTCODE_TABLE[entity], "assignment_facts");
   const storedColumns: Readonly<Record<string, AnyColumn | undefined>> =
     getTableColumns(table);
-  const model = entityFieldModels[entity];
-  const keys = [
-    ...new Set([
-      ...entityFieldAssignmentKeys[entity],
-      ...model.fields.flatMap((field) =>
-        Object.keys(field.resolution?.none ?? {}),
-      ),
-    ]),
-  ];
-  const slots = keys
-    .filter((key) => requested === undefined || requested.includes(key))
-    .flatMap((key) => {
-      const storage = model.storage.find((field) => field.key === key);
-      const value = storedScalarSql(storedColumns, key, storage?.specialized);
-      if (!value && storage?.specialized === "amount-columns")
-        throw new Error(
-          `Current ${entity}.${key} requires its declared amount columns`,
-        );
-      return value ? [{ key, value, specialized: storage?.specialized }] : [];
-    });
-  const stored = new Map<string, Record<string, unknown>>();
-  const physicalFromRow = new Map<string, Set<string>>();
-  const missingIds = new Set<string>();
-  const missingSlots = new Set<(typeof slots)[number]>();
-  for (const [id, row] of rawRows) {
-    const saved: Record<string, unknown> = {};
-    const fromRow = new Set<string>();
-    const has = (key: string) =>
-      (physicalColumns === "all" || physicalColumns?.has(key)) &&
-      Object.hasOwn(row, key);
-    for (const slot of slots) {
-      const { key, specialized } = slot;
-      if (specialized === "amount-columns") {
-        if (has(`${key}Value`) && has(`${key}Unit`)) {
-          const value = row[`${key}Value`];
-          saved[key] =
-            value === null ? null : { value, unit: row[`${key}Unit`] };
-          fromRow.add(key);
-          continue;
-        }
-      } else if (has(key)) {
-        const value = row[key];
-        saved[key] =
-          specialized === "minor-unit-money" && value !== null
-            ? minorToMoney(z.bigint().parse(value))
-            : value instanceof Date
-              ? value.toISOString()
-              : value;
-        fromRow.add(key);
-        continue;
-      }
-      missingSlots.add(slot);
-      missingIds.add(id);
-    }
-    stored.set(id, saved);
-    physicalFromRow.set(id, fromRow);
-  }
+  const slots = resolveAssignmentSlots(entity, storedColumns, requested);
+  const { stored, physicalFromRow, missingIds, missingSlots } =
+    extractPhysicalAssignments(rawRows, slots, physicalColumns);
+
   if (missingIds.size) {
     const columns = [...missingSlots].flatMap(({ key, value }) => [
       sql`${key}::text`,
@@ -210,96 +363,37 @@ export async function loadCurrentAssignmentFacts(
     WHERE ${table.id} = ANY(${uuidArrayParam([...missingIds])})`,
       "objects",
     );
-    for (const { id, raw } of intentRows.parse(rows))
+    for (const { id, raw } of intentRows.parse(rows)) {
       stored.set(id, { ...raw, ...stored.get(id) });
+    }
   }
+
   const facts = [...rawRows].map(([id, row]) => ({
     id,
     raw: { ...row, ...stored.get(id) },
   }));
-  const references = model.fields.filter(
+  const references = entityFieldModels[entity].fields.filter(
     (field) =>
       field.kind === "identifier" &&
       field.reference &&
       (requested === undefined || requested.includes(field.key)),
   );
-  const referenceIds = new Set<string>();
-  for (const fact of facts) {
-    const fromRow = physicalFromRow.get(fact.id);
-    const callerRow = rawRows.get(fact.id);
-    for (const field of references) {
-      const value = fact.raw[field.key];
-      if (value == null) continue;
-      const physical = Object.hasOwn(stored.get(fact.id) ?? {}, field.key);
-      if (
-        !Array.isArray(value) &&
-        typeof value === "string" &&
-        !parseShortcode(value) &&
-        fromRow?.has(field.key) &&
-        field.reference
-      ) {
-        const preloaded = preloadedReferenceShortcode(
-          entity,
-          callerRow,
-          field.key,
-          field.reference.entity,
-        );
-        if (preloaded !== null) {
-          fact.raw[field.key] = preloaded;
-          continue;
-        }
-      }
-      for (const valueId of Array.isArray(value) ? value : [value]) {
-        const id = physical ? referenceIdSchema.parse(valueId) : valueId;
-        if (typeof id !== "string" || parseShortcode(id)) continue;
-        if (physical) referenceIds.add(referenceUuidSchema.parse(id));
-        else {
-          const parsed = referenceUuidSchema.safeParse(id);
-          if (parsed.success) referenceIds.add(parsed.data);
-        }
-      }
-    }
-  }
-  if (referenceIds.size) {
-    const codes = new Map<string, string>();
-    if (sharedShortcodes) {
-      for (const [id, shortcode] of await sharedShortcodes.waitFor(
-        referenceIds,
-      )) {
-        codes.set(id, shortcode);
-      }
-    }
-    const unresolvedIds = [...referenceIds].filter((id) => !codes.has(id));
-    if (unresolvedIds.length) {
-      const identities = await repositoryQueries(db).execute(
-        sql`
-        SELECT ${entityIdentity.id} AS id, ${entityIdentity.shortcode} AS shortcode
-        FROM ${entityIdentity} WHERE ${entityIdentity.id} = ANY(${uuidArrayParam(unresolvedIds)})`,
-        "objects",
-      );
-      for (const identity of identityRows.parse(identities)) {
-        codes.set(identity.id, identity.shortcode);
-      }
-    }
-    const codeFor = (value: unknown, physical: boolean) => {
-      const id = physical ? referenceIdSchema.parse(value) : value;
-      if (typeof id !== "string" || parseShortcode(id)) return id;
-      const code = codes.get(id);
-      if (!code && physical)
-        throw new Error(
-          `Current ${entity} assignment has no public reference identity`,
-        );
-      return code ?? id;
-    };
-    for (const fact of facts)
-      for (const field of references) {
-        const value = fact.raw[field.key];
-        if (value == null) continue;
-        const physical = Object.hasOwn(stored.get(fact.id) ?? {}, field.key);
-        fact.raw[field.key] = Array.isArray(value)
-          ? value.map((id) => codeFor(id, physical))
-          : codeFor(value, physical);
-      }
-  }
+  const referenceIds = collectUnresolvedReferenceIds({
+    entity,
+    facts,
+    references,
+    rawRows,
+    stored,
+    physicalFromRow,
+  });
+  await applyResolvedReferenceShortcodes({
+    db,
+    entity,
+    facts,
+    references,
+    stored,
+    referenceIds,
+    sharedShortcodes,
+  });
   return new Map(facts.map((fact) => [fact.id, fact.raw]));
 }

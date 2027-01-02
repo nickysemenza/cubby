@@ -34,6 +34,22 @@ interface RecipeInstructionsProps {
   numerals?: "editorial" | "mono";
 }
 
+export function ingredientWordTokens(text: string): string[] {
+  return text.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+}
+
+export function containsWordSequence(
+  longer: readonly string[],
+  shorter: readonly string[],
+): boolean {
+  return (
+    shorter.length > 0 &&
+    longer.some((_, index) =>
+      shorter.every((word, offset) => longer[index + offset] === word),
+    )
+  );
+}
+
 /**
  * Find a step token's line: exact (case-insensitive) first, then the parser's
  * looser matches ("onion" in step text for a "yellow onion" line).
@@ -45,18 +61,15 @@ export const lookupIngredientRef = (
   const key = name.trim().toLowerCase();
   const exact = refs.get(key);
   if (exact) return exact;
-  const words = (text: string) => text.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-  const tokens = words(key);
+  const tokens = ingredientWordTokens(key);
   if (tokens.length === 0) return undefined;
   let match: InstructionIngredientRef | undefined;
   for (const [candidate, ref] of refs) {
-    const candidateWords = words(candidate);
-    const contains = (longer: string[], shorter: string[]) =>
-      shorter.length > 0 &&
-      longer.some((_, index) =>
-        shorter.every((word, offset) => longer[index + offset] === word),
-      );
-    if (!contains(candidateWords, tokens) && !contains(tokens, candidateWords))
+    const candidateWords = ingredientWordTokens(candidate);
+    if (
+      !containsWordSequence(candidateWords, tokens) &&
+      !containsWordSequence(tokens, candidateWords)
+    )
       continue;
     if (match && match.id !== ref.id) return undefined;
     match = ref;

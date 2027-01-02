@@ -809,6 +809,207 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
       headers: options.request.headers,
     });
 
+    const resolveSessionMutation = (
+      context: typeof principal.context,
+      input: z.output<InputSchema>,
+    ) => {
+      const expectedActor = (
+        context.headers.get(ATTEMPT_ACTOR_HEADER) ??
+        options.request.headers.get(ATTEMPT_ACTOR_HEADER)
+      )?.trim();
+      if (expectedActor && expectedActor !== context.actorContext.userId) {
+        throw createAppError(
+          "RUN_OPERATION_ACTOR_MISMATCH",
+          "This mutation attempt belongs to a different signed-in member.",
+        );
+      }
+
+      const headerKey =
+        context.headers.get("idempotency-key") ??
+        options.request.headers.get("idempotency-key");
+      const inputKey =
+        options.type === "mutation" &&
+        /^(?:meal|diary)\./u.test(definition.id) &&
+        input != null &&
+        typeof input === "object" &&
+        "idempotencyKey" in input
+          ? receiptInput.parse(input).idempotencyKey
+          : undefined;
+      if (inputKey && headerKey !== null && inputKey !== headerKey.trim()) {
+        throw createAppError(
+          "RUN_OPERATION_REPLAY_CONFLICT",
+          "Supply the same operation key in the input and Idempotency-Key header.",
+        );
+      }
+      const supplied = inputKey ?? headerKey;
+      // A Mail settlement preview reads the financial evidence without opening a Run.
+      const mailPreview =
+        definition.id === "purchaseImport.mailResolve" &&
+        z.object({ dryRun: z.literal(true) }).safeParse(input).success;
+      const mutation = options.type === "mutation" && !mailPreview;
+      const operationId =
+        mutation &&
+        // Health and coaching batches manage idempotency by sample identity
+        // and must recheck live installation/consent before acknowledging.
+        supportsSessionOperationReceipt(definition.id) &&
+        supplied !== null &&
+        !context.actorContext.receiptRunId &&
+        !principal.delegation
+          ? operationReceiptKey.parse(supplied)
+          : null;
+      return { mutation, operationId };
+    };
+
+    const runWithReadRetries = (
+      run: (
+        selected: typeof principal.context,
+      ) => Promise<z.input<OutputSchema>>,
+      context: typeof principal.context,
+      span: AppSpan,
+      signal: AbortSignal,
+    ) => {
+      const retryableRead =
+        options.type === "query" &&
+        !options.external &&
+        !options.request.modelBacked;
+      if (!retryableRead) return run(context);
+      return retryWithBackoff(
+        async (attempt) => {
+          throwIfOperationAborted(signal);
+          if (attempt > 0) span.setAttribute("cubby.db.read_retries", attempt);
+          return await run(context);
+        },
+        {
+          signal,
+          sleep: runtime.sleep,
+          delayFor: (outcome, attempt) => {
+            if (
+              outcome.ok ||
+              attempt + 1 >= READ_TRANSIENT_ATTEMPTS ||
+              signal.aborted ||
+              !canRetryTransientDatabaseRead(outcome.error)
+            )
+              return null;
+            return READ_TRANSIENT_BASE_DELAY_MS * 2 ** attempt;
+          },
+        },
+      );
+    };
+
+    const executeRecordedOperation = async (args: {
+      operationId: string;
+      context: typeof principal.context;
+      input: z.output<InputSchema>;
+      outputSchema: OutputSchema;
+      run: (
+        selected: typeof principal.context,
+      ) => Promise<z.input<OutputSchema>>;
+    }): Promise<{
+      rawOutput: z.input<OutputSchema> | z.output<OutputSchema>;
+      replayedReceipt: boolean;
+      validatedOutput: { value: z.output<OutputSchema> } | undefined;
+    }> => {
+      const { recordSessionOperation } =
+        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- session recording loads only for session writes.
+        await import("~/domains/run/server/repo/session-operation");
+      principal.responseHeaders.set("cubby-operation-id", args.operationId);
+      const externalSessionWrite = isExternalSessionWrite(
+        definition.id,
+        options.external,
+        args.input,
+      );
+      let replayedReceipt = false;
+      let validatedOutput: { value: z.output<OutputSchema> } | undefined;
+      const rawOutput = await recordSessionOperation(
+        args.context.db,
+        args.context.actorContext,
+        {
+          operation: definition.id,
+          operationId: args.operationId,
+          input: args.input,
+          onReplay: () => {
+            replayedReceipt = true;
+          },
+          // Sweeps and repairs call providers later. Starting them only files
+          // database work. Its Run and replay receipt commit together.
+          external: externalSessionWrite,
+        },
+        async (database, receiptRunId) => {
+          let output: z.input<OutputSchema>;
+          try {
+            output = await args.run({
+              ...bindWriteContext(args.context, database),
+              actorContext: { ...args.context.actorContext, receiptRunId },
+            });
+          } catch (cause) {
+            if (
+              externalSessionWrite &&
+              shouldWrapExternalFailureAsUncertain(cause, definition.id)
+            ) {
+              throw createAppError(
+                "RUN_OPERATION_OUTCOME_UNCERTAIN",
+                "Read back the first operation before retrying.",
+                { cause },
+              );
+            }
+            throw cause;
+          }
+          if (!externalSessionWrite) state.stage = "output";
+          const parsed = parseValidatedOutput(
+            args.outputSchema,
+            output,
+            externalSessionWrite,
+          );
+          validatedOutput = { value: parsed };
+          state.stage = "run";
+          return parsed;
+        },
+      );
+      return { rawOutput, replayedReceipt, validatedOutput };
+    };
+
+    const handleExecuteFailure = (
+      error: unknown,
+      span: AppSpan,
+      signal: AbortSignal,
+      started: number,
+    ): ObservedStartResult<z.output<OutputSchema>> => {
+      if (options.request.signal.aborted)
+        throw abortError(options.request.signal);
+      // Past its deadline the caller already has its answer; the abandoned
+      // work's own late failure is not a second error to report. The span
+      // records the overrun (already reported) instead.
+      if (signal.aborted) {
+        return {
+          result: {
+            ok: false,
+            error: {
+              code: "INTERNAL_SERVER_ERROR",
+              reason: "MCP_TOOL_DEADLINE_EXCEEDED",
+              message: "Abandoned after its deadline",
+            },
+          },
+          observedError: parseObservedFailure(signal.reason),
+        };
+      }
+      const normalized = operationFailure(
+        span,
+        (state.mutationStarted && state.stage === "run"
+          ? translateDatabaseWriteFailure(error)
+          : null) ?? error,
+        state.stage,
+        requestId,
+        {
+          ...failureContext(),
+          elapsedMs: Math.round(performance.now() - started),
+        },
+      );
+      return {
+        result: { ok: false, error: normalized.publicError },
+        observedError: normalized.observedError,
+      };
+    };
+
     const execute = async (
       span: AppSpan,
       signal: AbortSignal,
@@ -831,165 +1032,42 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
             : undefined;
         if (state.entity) span.setAttribute("cubby.entity", state.entity);
         const context = principal.context;
-        span.setAttributes({
-          "cubby.request_origin": context.requestOrigin,
-        });
+        span.setAttributes({ "cubby.request_origin": context.requestOrigin });
 
         noteRequestOperation(definition.id, state.entity);
         throwIfOperationAborted(options.request.signal);
 
-        const expectedActor = (
-          context.headers.get(ATTEMPT_ACTOR_HEADER) ??
-          options.request.headers.get(ATTEMPT_ACTOR_HEADER)
-        )?.trim();
-        if (expectedActor && expectedActor !== context.actorContext.userId) {
-          throw createAppError(
-            "RUN_OPERATION_ACTOR_MISMATCH",
-            "This mutation attempt belongs to a different signed-in member.",
-          );
-        }
-
-        const headerKey =
-          context.headers.get("idempotency-key") ??
-          options.request.headers.get("idempotency-key");
-        const inputKey =
-          options.type === "mutation" &&
-          /^(?:meal|diary)\./u.test(definition.id) &&
-          input != null &&
-          typeof input === "object" &&
-          "idempotencyKey" in input
-            ? receiptInput.parse(input).idempotencyKey
-            : undefined;
-        if (inputKey && headerKey !== null && inputKey !== headerKey.trim())
-          throw createAppError(
-            "RUN_OPERATION_REPLAY_CONFLICT",
-            "Supply the same operation key in the input and Idempotency-Key header.",
-          );
-        const supplied = inputKey ?? headerKey;
-        // A Mail settlement preview reads the financial evidence without opening a Run.
-        const mailPreview =
-          definition.id === "purchaseImport.mailResolve" &&
-          z.object({ dryRun: z.literal(true) }).safeParse(input).success;
-        const mutation = options.type === "mutation" && !mailPreview;
+        const { mutation, operationId } = resolveSessionMutation(
+          context,
+          input,
+        );
         const run = (selected: typeof context) =>
           withExternalOAuthMember(
             async () => (await selected.currentParty())?.id ?? null,
             () => options.run(selected, input, signal),
           );
-        const operationId =
-          mutation &&
-          // Health and coaching batches manage idempotency by sample identity
-          // and must recheck live installation/consent before acknowledging.
-          supportsSessionOperationReceipt(definition.id) &&
-          supplied !== null &&
-          !context.actorContext.receiptRunId &&
-          !principal.delegation
-            ? operationReceiptKey.parse(supplied)
-            : null;
         state.stage = "run";
         state.mutationStarted = mutation;
         const outputSchema = isOutputSchemaResolver(options.outputSchema)
           ? options.outputSchema(input)
           : options.outputSchema;
-        const retryableRead =
-          options.type === "query" &&
-          !options.external &&
-          !options.request.modelBacked;
-        const runQuery = () =>
-          retryableRead
-            ? retryWithBackoff(
-                async (attempt) => {
-                  throwIfOperationAborted(signal);
-                  if (attempt > 0)
-                    span.setAttribute("cubby.db.read_retries", attempt);
-                  return await run(context);
-                },
-                {
-                  signal,
-                  sleep: runtime.sleep,
-                  delayFor: (outcome, attempt) => {
-                    if (
-                      outcome.ok ||
-                      attempt + 1 >= READ_TRANSIENT_ATTEMPTS ||
-                      signal.aborted ||
-                      !canRetryTransientDatabaseRead(outcome.error)
-                    )
-                      return null;
-                    return READ_TRANSIENT_BASE_DELAY_MS * 2 ** attempt;
-                  },
-                },
-              )
-            : run(context);
-        let replayedReceipt = false;
-        let validatedOutput: { value: z.output<OutputSchema> } | undefined;
-        const rawOutput =
+        const execution =
           operationId !== null
-            ? await (async () => {
-                const { recordSessionOperation } =
-                  // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- session recording loads only for session writes.
-                  await import("~/domains/run/server/repo/session-operation");
-                principal.responseHeaders.set(
-                  "cubby-operation-id",
-                  operationId,
-                );
-                const externalSessionWrite = isExternalSessionWrite(
-                  definition.id,
-                  options.external,
-                  input,
-                );
-                return recordSessionOperation(
-                  context.db,
-                  context.actorContext,
-                  {
-                    operation: definition.id,
-                    operationId,
-                    input,
-                    onReplay: () => {
-                      replayedReceipt = true;
-                    },
-                    // Sweeps and repairs call providers later. Starting them only files
-                    // database work. Its Run and replay receipt commit together.
-                    external: externalSessionWrite,
-                  },
-                  async (database, receiptRunId) => {
-                    let output: z.input<OutputSchema>;
-                    try {
-                      output = await run({
-                        ...bindWriteContext(context, database),
-                        actorContext: { ...context.actorContext, receiptRunId },
-                      });
-                    } catch (cause) {
-                      if (
-                        externalSessionWrite &&
-                        shouldWrapExternalFailureAsUncertain(
-                          cause,
-                          definition.id,
-                        )
-                      ) {
-                        throw createAppError(
-                          "RUN_OPERATION_OUTCOME_UNCERTAIN",
-                          "Read back the first operation before retrying.",
-                          { cause },
-                        );
-                      }
-                      throw cause;
-                    }
-                    if (!externalSessionWrite) state.stage = "output";
-                    const parsed = parseValidatedOutput(
-                      outputSchema,
-                      output,
-                      externalSessionWrite,
-                    );
-                    validatedOutput = { value: parsed };
-                    state.stage = "run";
-                    return parsed;
-                  },
-                );
-              })()
-            : await runQuery();
+            ? await executeRecordedOperation({
+                operationId,
+                context,
+                input,
+                outputSchema,
+                run,
+              })
+            : {
+                rawOutput: await runWithReadRetries(run, context, span, signal),
+                replayedReceipt: false,
+                validatedOutput: undefined,
+              };
         if (
           state.mutationStarted &&
-          !replayedReceipt &&
+          !execution.replayedReceipt &&
           mutationAffectsCalendarProjection(definition.id, input)
         ) {
           // Inside a delegated transaction the mark waits for the outer
@@ -1005,53 +1083,17 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
         throwIfOperationAborted(options.request.signal);
 
         state.stage = "output";
-        const data = validatedOutput
-          ? validatedOutput.value
-          : parseValidatedOutput(outputSchema, rawOutput, operationId !== null);
+        const data = execution.validatedOutput
+          ? execution.validatedOutput.value
+          : parseValidatedOutput(
+              outputSchema,
+              execution.rawOutput,
+              operationId !== null,
+            );
         throwIfOperationAborted(options.request.signal);
-        const result: OperationResult<z.output<OutputSchema>> = {
-          ok: true,
-          data,
-        };
-        return { result };
+        return { result: { ok: true, data } };
       } catch (error) {
-        if (options.request.signal.aborted)
-          throw abortError(options.request.signal);
-        // Past its deadline the caller already has its answer; the abandoned
-        // work's own late failure is not a second error to report. The span
-        // records the overrun (already reported) instead.
-        if (signal.aborted)
-          return {
-            result: {
-              ok: false,
-              error: {
-                code: "INTERNAL_SERVER_ERROR",
-                reason: "MCP_TOOL_DEADLINE_EXCEEDED",
-                message: "Abandoned after its deadline",
-              },
-            },
-            observedError: parseObservedFailure(signal.reason),
-          };
-        const normalized = operationFailure(
-          span,
-          (state.mutationStarted && state.stage === "run"
-            ? translateDatabaseWriteFailure(error)
-            : null) ?? error,
-          state.stage,
-          requestId,
-          {
-            ...failureContext(),
-            elapsedMs: Math.round(performance.now() - started),
-          },
-        );
-        const result: OperationResult<z.output<OutputSchema>> = {
-          ok: false,
-          error: normalized.publicError,
-        };
-        return {
-          result,
-          observedError: normalized.observedError,
-        };
+        return handleExecuteFailure(error, span, signal, started);
       }
     };
 

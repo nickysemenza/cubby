@@ -310,6 +310,249 @@ type R2GrantEnv = {
   R2_KEY_PREFIX: string;
 };
 
+async function validateR2UploadRequest(
+  request: Request,
+  env: R2GrantEnv,
+  nowSeconds?: number,
+) {
+  if (request.method === "OPTIONS") {
+    return {
+      ok: false as const,
+      error: new Response(null, {
+        status: 204,
+        headers: {
+          Allow: "PUT, OPTIONS",
+          "Cache-Control": "private, no-store",
+        },
+      }),
+    };
+  }
+  if (request.method !== "PUT") {
+    return {
+      ok: false as const,
+      error: noStoreJson(
+        405,
+        {
+          ok: false,
+          error: { code: "METHOD_NOT_ALLOWED", message: "Use PUT to upload" },
+        },
+        { Allow: "PUT, OPTIONS" },
+      ),
+    };
+  }
+  const token = new URL(request.url).searchParams.get("token");
+  if (!token) {
+    return {
+      ok: false as const,
+      error: noStoreJson(403, {
+        ok: false,
+        error: {
+          code: "FORBIDDEN",
+          reason: "UPLOAD_GRANT_INVALID",
+          message: "Missing upload grant token",
+        },
+      }),
+    };
+  }
+  const verified = await verifyR2Grant(token, "upload", {
+    secret: env.BETTER_AUTH_SECRET,
+    keyPrefix: env.R2_KEY_PREFIX,
+    nowSeconds,
+  });
+  if (!verified.ok) {
+    const expired = verified.reason === "expired";
+    return {
+      ok: false as const,
+      error: noStoreJson(403, {
+        ok: false,
+        error: {
+          code: "FORBIDDEN",
+          reason: expired ? "UPLOAD_GRANT_EXPIRED" : "UPLOAD_GRANT_INVALID",
+          message: expired ? "Upload grant expired" : "Invalid upload grant",
+        },
+      }),
+    };
+  }
+  const { payload } = verified;
+  const actualType = normalizeMimeType(request.headers.get("content-type"));
+  if (!actualType || actualType !== payload.contentType) {
+    return {
+      ok: false as const,
+      error: noStoreJson(400, {
+        ok: false,
+        error: {
+          code: "BAD_REQUEST",
+          reason: "CONTENT_TYPE_MISMATCH",
+          message: `Expected Content-Type ${payload.contentType}`,
+        },
+      }),
+    };
+  }
+  const contentLength = parseContentLength(
+    request.headers.get("content-length"),
+  );
+  if (contentLength === "invalid") {
+    return {
+      ok: false as const,
+      error: noStoreJson(400, {
+        ok: false,
+        error: {
+          code: "BAD_REQUEST",
+          message: "Invalid Content-Length header",
+        },
+      }),
+    };
+  }
+  if (contentLength !== null && contentLength > payload.maxBytes) {
+    return {
+      ok: false as const,
+      error: noStoreJson(413, {
+        ok: false,
+        error: {
+          code: "PAYLOAD_TOO_LARGE",
+          message: `Upload exceeds ${payload.maxBytes} bytes`,
+        },
+      }),
+    };
+  }
+  return {
+    ok: true as const,
+    payload,
+    contentLength,
+    httpMetadata: {
+      contentType: payload.contentType,
+      cacheControl: cacheControlForObjectKey(payload.key, env.R2_KEY_PREFIX),
+    },
+  };
+}
+
+async function streamFixedLengthUploadToR2(input: {
+  env: R2GrantEnv;
+  body: ReadableStream<Uint8Array>;
+  key: string;
+  maxBytes: number;
+  contentLength: number;
+  httpMetadata: { contentType: string; cacheControl: string };
+  fixedLengthStreamCtor: NonNullable<
+    ReturnType<typeof getFixedLengthStreamConstructor>
+  >;
+}): Promise<{ stored: { httpEtag: string } | null } | { error: Response }> {
+  // True streaming into R2 with zero isolate buffering; FixedLengthStream
+  // enforces exact byte count against the validated Content-Length header.
+  let observedBytes = 0;
+  let bodyCompleted = false;
+  const counter = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      observedBytes += chunk.byteLength;
+      controller.enqueue(chunk);
+    },
+    flush() {
+      bodyCompleted = true;
+    },
+  });
+  const fixed = new input.fixedLengthStreamCtor(input.contentLength);
+  const pipePromise = input.body.pipeThrough(counter).pipeTo(fixed.writable);
+  const putWithCancel = async () => {
+    try {
+      return await input.env.MEDIA_BUCKET.put(input.key, fixed.readable, {
+        httpMetadata: input.httpMetadata,
+      });
+    } catch (error) {
+      if (fixed.readable instanceof ReadableStream) {
+        try {
+          await fixed.readable.cancel(error);
+        } catch {
+          // SILENT: fixed.readable may already be locked or errored by pipeTo.
+        }
+      }
+      throw error;
+    }
+  };
+  const [putResult, pipeResult] = await Promise.allSettled([
+    putWithCancel(),
+    pipePromise,
+  ]);
+  if (putResult.status === "fulfilled" && pipeResult.status === "fulfilled") {
+    return { stored: putResult.value };
+  }
+  if (observedBytes > input.maxBytes) {
+    return {
+      error: noStoreJson(413, {
+        ok: false,
+        error: {
+          code: "PAYLOAD_TOO_LARGE",
+          message: `Upload exceeds ${input.maxBytes} bytes`,
+        },
+      }),
+    };
+  }
+  if (
+    observedBytes > input.contentLength ||
+    (bodyCompleted && observedBytes < input.contentLength)
+  ) {
+    return {
+      error: noStoreJson(400, {
+        ok: false,
+        error: {
+          code: "BAD_REQUEST",
+          message: "Body length did not match Content-Length",
+        },
+      }),
+    };
+  }
+  if (putResult.status === "rejected") throw putResult.reason;
+  throw (pipeResult as PromiseRejectedResult).reason;
+}
+
+async function bufferUploadToR2(input: {
+  env: R2GrantEnv;
+  body: ReadableStream<Uint8Array> | null;
+  key: string;
+  maxBytes: number;
+  contentLength: number | null;
+  httpMetadata: { contentType: string; cacheControl: string };
+}): Promise<{ stored: { httpEtag: string } | null } | { error: Response }> {
+  let bytes: Uint8Array;
+  try {
+    bytes = await readStreamWithLimit(
+      input.body,
+      input.maxBytes,
+      () =>
+        new PayloadTooLargeError(
+          `Upload exceeds ${input.maxBytes} byte grant limit`,
+        ),
+    );
+  } catch (error) {
+    if (error instanceof PayloadTooLargeError) {
+      return {
+        error: noStoreJson(413, {
+          ok: false,
+          error: { code: "PAYLOAD_TOO_LARGE", message: error.message },
+        }),
+      };
+    }
+    throw error;
+  }
+  if (
+    input.contentLength !== null &&
+    bytes.byteLength !== input.contentLength
+  ) {
+    return {
+      error: noStoreJson(400, {
+        ok: false,
+        error: {
+          code: "BAD_REQUEST",
+          message: "Body length did not match Content-Length",
+        },
+      }),
+    };
+  }
+  const stored = await input.env.MEDIA_BUCKET.put(input.key, bytes, {
+    httpMetadata: input.httpMetadata,
+  });
+  return { stored };
+}
+
 /**
  * Handle `PUT /api/uploads?token=...` by streaming bytes directly into R2
  * without waking Neon Postgres.
@@ -319,208 +562,37 @@ export async function handleR2UploadRequest(
   env: R2GrantEnv,
   nowSeconds?: number,
 ): Promise<Response> {
-  if (request.method === "OPTIONS") {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        Allow: "PUT, OPTIONS",
-        "Cache-Control": "private, no-store",
-      },
-    });
-  }
-  if (request.method !== "PUT") {
-    return noStoreJson(
-      405,
-      {
-        ok: false,
-        error: { code: "METHOD_NOT_ALLOWED", message: "Use PUT to upload" },
-      },
-      { Allow: "PUT, OPTIONS" },
-    );
-  }
-
-  const url = new URL(request.url);
-  const token = url.searchParams.get("token");
-  if (!token) {
-    return noStoreJson(403, {
-      ok: false,
-      error: {
-        code: "FORBIDDEN",
-        reason: "UPLOAD_GRANT_INVALID",
-        message: "Missing upload grant token",
-      },
-    });
-  }
-
-  const verified = await verifyR2Grant(token, "upload", {
-    secret: env.BETTER_AUTH_SECRET,
-    keyPrefix: env.R2_KEY_PREFIX,
-    nowSeconds,
-  });
-  if (!verified.ok) {
-    return noStoreJson(403, {
-      ok: false,
-      error: {
-        code: "FORBIDDEN",
-        reason:
-          verified.reason === "expired"
-            ? "UPLOAD_GRANT_EXPIRED"
-            : "UPLOAD_GRANT_INVALID",
-        message:
-          verified.reason === "expired"
-            ? "Upload grant expired"
-            : "Invalid upload grant",
-      },
-    });
-  }
-
-  const { payload } = verified;
-  const actualType = normalizeMimeType(request.headers.get("content-type"));
-  if (!actualType || actualType !== payload.contentType) {
-    return noStoreJson(400, {
-      ok: false,
-      error: {
-        code: "BAD_REQUEST",
-        reason: "CONTENT_TYPE_MISMATCH",
-        message: `Expected Content-Type ${payload.contentType}`,
-      },
-    });
-  }
-
-  const contentLength = parseContentLength(
-    request.headers.get("content-length"),
-  );
-  if (contentLength === "invalid") {
-    return noStoreJson(400, {
-      ok: false,
-      error: {
-        code: "BAD_REQUEST",
-        message: "Invalid Content-Length header",
-      },
-    });
-  }
-  if (contentLength !== null && contentLength > payload.maxBytes) {
-    return noStoreJson(413, {
-      ok: false,
-      error: {
-        code: "PAYLOAD_TOO_LARGE",
-        message: `Upload exceeds ${payload.maxBytes} bytes`,
-      },
-    });
-  }
-
-  const httpMetadata = {
-    contentType: payload.contentType,
-    cacheControl: cacheControlForObjectKey(payload.key, env.R2_KEY_PREFIX),
-  };
+  const validated = await validateR2UploadRequest(request, env, nowSeconds);
+  if (!validated.ok) return validated.error;
+  const { payload, contentLength, httpMetadata } = validated;
 
   const fixedLengthStreamCtor = getFixedLengthStreamConstructor();
-  let stored: { httpEtag: string } | null;
-  if (contentLength && request.body && fixedLengthStreamCtor) {
-    // True streaming into R2 with zero isolate buffering; FixedLengthStream
-    // enforces exact byte count against the validated Content-Length header.
-    let observedBytes = 0;
-    let bodyCompleted = false;
-    const counter = new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller) {
-        observedBytes += chunk.byteLength;
-        controller.enqueue(chunk);
-      },
-      flush() {
-        bodyCompleted = true;
-      },
-    });
-    const fixed = new fixedLengthStreamCtor(contentLength);
-    const pipePromise = request.body
-      .pipeThrough(counter)
-      .pipeTo(fixed.writable);
-    const putWithCancel = async () => {
-      try {
-        return await env.MEDIA_BUCKET.put(payload.key, fixed.readable, {
+  const outcome =
+    contentLength && request.body && fixedLengthStreamCtor
+      ? await streamFixedLengthUploadToR2({
+          env,
+          body: request.body,
+          key: payload.key,
+          maxBytes: payload.maxBytes,
+          contentLength,
+          httpMetadata,
+          fixedLengthStreamCtor,
+        })
+      : await bufferUploadToR2({
+          env,
+          body: request.body,
+          key: payload.key,
+          maxBytes: payload.maxBytes,
+          contentLength,
           httpMetadata,
         });
-      } catch (error) {
-        if (fixed.readable instanceof ReadableStream) {
-          try {
-            await fixed.readable.cancel(error);
-          } catch {
-            // SILENT: fixed.readable may already be locked or errored by pipeTo.
-          }
-        }
-        throw error;
-      }
-    };
-    const [putResult, pipeResult] = await Promise.allSettled([
-      putWithCancel(),
-      pipePromise,
-    ]);
-    if (putResult.status === "rejected" || pipeResult.status === "rejected") {
-      if (observedBytes > payload.maxBytes) {
-        return noStoreJson(413, {
-          ok: false,
-          error: {
-            code: "PAYLOAD_TOO_LARGE",
-            message: `Upload exceeds ${payload.maxBytes} bytes`,
-          },
-        });
-      }
-      if (
-        observedBytes > contentLength ||
-        (bodyCompleted && observedBytes < contentLength)
-      ) {
-        return noStoreJson(400, {
-          ok: false,
-          error: {
-            code: "BAD_REQUEST",
-            message: "Body length did not match Content-Length",
-          },
-        });
-      }
-      if (putResult.status === "rejected") {
-        throw putResult.reason;
-      }
-      if (pipeResult.status === "rejected") {
-        throw pipeResult.reason;
-      }
-    }
-    stored = putResult.value;
-  } else {
-    let bytes: Uint8Array;
-    try {
-      bytes = await readStreamWithLimit(
-        request.body,
-        payload.maxBytes,
-        () =>
-          new PayloadTooLargeError(
-            `Upload exceeds ${payload.maxBytes} byte grant limit`,
-          ),
-      );
-    } catch (error) {
-      if (error instanceof PayloadTooLargeError) {
-        return noStoreJson(413, {
-          ok: false,
-          error: { code: "PAYLOAD_TOO_LARGE", message: error.message },
-        });
-      }
-      throw error;
-    }
-    if (contentLength !== null && bytes.byteLength !== contentLength) {
-      return noStoreJson(400, {
-        ok: false,
-        error: {
-          code: "BAD_REQUEST",
-          message: "Body length did not match Content-Length",
-        },
-      });
-    }
-    stored = await env.MEDIA_BUCKET.put(payload.key, bytes, { httpMetadata });
-  }
+  if ("error" in outcome) return outcome.error;
 
   const headers = new Headers({
     "Cache-Control": "private, no-store",
   });
-  if (stored?.httpEtag) {
-    headers.set("ETag", stored.httpEtag);
+  if (outcome.stored?.httpEtag) {
+    headers.set("ETag", outcome.stored.httpEtag);
   }
   return new Response(null, { status: 200, headers });
 }

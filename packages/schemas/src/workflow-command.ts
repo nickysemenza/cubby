@@ -86,6 +86,47 @@ function assertSafeObjectSegment(segment: string, key: string): void {
   }
 }
 
+type JsonValue = z.infer<ReturnType<typeof z.json>>;
+
+function stepOperandCursor(
+  cursor: JsonValue,
+  segment: string,
+  key: string,
+): JsonValue {
+  if (cursor === null || typeof cursor !== "object") {
+    throw new Error(`Invalid command operand path: ${key}`);
+  }
+  if (Array.isArray(cursor)) {
+    const index = parseArrayIndex(segment, key);
+    if (index >= cursor.length) {
+      throw new Error(`Invalid command operand path: ${key}`);
+    }
+    return cursor[index]!;
+  }
+  assertSafeObjectSegment(segment, key);
+  if (!Object.hasOwn(cursor, segment)) {
+    throw new Error(`Invalid command operand path: ${key}`);
+  }
+  return cursor[segment]!;
+}
+
+function assignOperandValue(
+  cursor: JsonValue,
+  segment: string,
+  operand: string | number | boolean,
+  key: string,
+): void {
+  if (cursor === null || typeof cursor !== "object") {
+    throw new Error(`Invalid command operand path: ${key}`);
+  }
+  if (Array.isArray(cursor)) {
+    cursor[parseArrayIndex(segment, key)] = operand;
+    return;
+  }
+  assertSafeObjectSegment(segment, key);
+  cursor[segment] = operand;
+}
+
 /** Apply only declared form operands; evidence, approvals and fingerprints remain untouched. */
 export function workflowCommandBody(
   request: WorkflowCommandRequest,
@@ -97,32 +138,12 @@ export function workflowCommandBody(
     .parse(structuredClone(request.body));
   for (const [key, value] of Object.entries(values)) {
     const path = (request.bindings?.[key] ?? key).split(".");
-    let cursor: z.infer<ReturnType<typeof z.json>> = body;
+    let cursor: JsonValue = body;
     for (const segment of path.slice(0, -1)) {
-      if (cursor === null || typeof cursor !== "object")
-        throw new Error(`Invalid command operand path: ${key}`);
-      if (Array.isArray(cursor)) {
-        const index = parseArrayIndex(segment, key);
-        if (index >= cursor.length)
-          throw new Error(`Invalid command operand path: ${key}`);
-        cursor = cursor[index]!;
-      } else {
-        assertSafeObjectSegment(segment, key);
-        if (!Object.hasOwn(cursor, segment))
-          throw new Error(`Invalid command operand path: ${key}`);
-        cursor = cursor[segment]!;
-      }
+      cursor = stepOperandCursor(cursor, segment, key);
     }
-    if (cursor === null || typeof cursor !== "object")
-      throw new Error(`Invalid command operand path: ${key}`);
     const operand = booleanInputs.includes(key) ? value === "true" : value;
-    const last = path.at(-1)!;
-    if (Array.isArray(cursor)) {
-      cursor[parseArrayIndex(last, key)] = operand;
-    } else {
-      assertSafeObjectSegment(last, key);
-      cursor[last] = operand;
-    }
+    assignOperandValue(cursor, path.at(-1)!, operand, key);
   }
   return body;
 }

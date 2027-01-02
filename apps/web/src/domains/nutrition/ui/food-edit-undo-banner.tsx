@@ -138,29 +138,64 @@ function subjectCacheKey(subject: SubjectKeyInput): string {
   }
 }
 
-export function FoodEditUndoBanner({
-  subject,
-}: {
-  readonly subject: DiaryHistorySubject;
+type UndoSessionState = {
+  subjectKey: string;
+  receiptId: string;
+  outcome: UndoFoodEditOut;
+  recalcOverride: FoodEditUndoRecalculation | null;
+};
+
+type UndoRetryState = {
+  subjectKey: string;
+  receiptId: string | null;
+  recalculation: FoodEditUndoRecalculation;
+};
+
+function resolveFoodEditUndoState(args: {
+  subjectKey: string;
+  data: FoodEditUndoStatusOut | undefined;
+  sessionState: UndoSessionState | null;
+  retryState: UndoRetryState | null;
 }) {
-  const queryClient = useQueryClient();
-  const subjectKey = subjectCacheKey(subject);
-  const [sessionState, setSessionState] = useState<{
-    subjectKey: string;
-    receiptId: string;
-    outcome: UndoFoodEditOut;
-    recalcOverride: FoodEditUndoRecalculation | null;
-  } | null>(null);
-  const [retryState, setRetryState] = useState<{
-    subjectKey: string;
-    receiptId: string | null;
-    recalculation: FoodEditUndoRecalculation;
-  } | null>(null);
+  const { subjectKey, data, sessionState, retryState } = args;
+  const latestReceiptId =
+    data && data.status !== "none" ? data.receiptId : null;
+  const activeSession =
+    sessionState &&
+    sessionState.subjectKey === subjectKey &&
+    (latestReceiptId === null || latestReceiptId === sessionState.receiptId) &&
+    !(sessionState.outcome.status === "refused" && data?.status === "undoable")
+      ? sessionState
+      : null;
+  const activeRetryRecalc =
+    retryState &&
+    retryState.subjectKey === subjectKey &&
+    (latestReceiptId === null || retryState.receiptId === latestReceiptId)
+      ? retryState.recalculation
+      : null;
+  const sessionOutcome = activeSession?.outcome ?? null;
+  const dataRecalc =
+    data && (data.status === "undoable" || data.status === "already_undone")
+      ? data.recalculation
+      : null;
+  const sessionRecalc =
+    sessionOutcome?.status === "undone" ? sessionOutcome.recalculation : null;
+  const activeRecalc =
+    activeRetryRecalc ??
+    activeSession?.recalcOverride ??
+    sessionRecalc ??
+    dataRecalc;
+  return { sessionOutcome, activeRecalc };
+}
 
-  const latest = useQuery(
-    foodEditUndo.latestFoodEdit.queryOptions({ subject }),
-  );
-
+function useFoodEditUndoMutations(
+  queryClient: ReturnType<typeof useQueryClient>,
+  sessionStateRef: React.RefObject<UndoSessionState | null>,
+  setSessionState: React.Dispatch<
+    React.SetStateAction<UndoSessionState | null>
+  >,
+  setRetryState: React.Dispatch<React.SetStateAction<UndoRetryState | null>>,
+) {
   const refreshFoodData = async () => {
     await invalidateOperationTags(
       queryClient,
@@ -174,9 +209,6 @@ export function FoodEditUndoBanner({
       ]),
     );
   };
-
-  const sessionStateRef = useRef(sessionState);
-  sessionStateRef.current = sessionState;
 
   const undoMutation = useMutation({
     ...foodEditUndo.undoFoodEdit.mutationOptions(),
@@ -220,6 +252,91 @@ export function FoodEditUndoBanner({
     },
   });
 
+  return { undoMutation, retryMutation };
+}
+
+function FoodEditUndoReadyCard({
+  summary,
+  undoPending,
+  undoError,
+  onUndo,
+  activeRecalc,
+  retryPending,
+  retryError,
+  onRetryRecalc,
+}: {
+  summary: string;
+  undoPending: boolean;
+  undoError: Error | undefined;
+  onUndo: () => void;
+  activeRecalc: FoodEditUndoRecalculation | null;
+  retryPending: boolean;
+  retryError: Error | undefined;
+  onRetryRecalc: () => void;
+}) {
+  return (
+    <Stack gap="xs" className="min-w-0">
+      <div
+        data-testid="food-edit-undo-ready"
+        className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-2.5 py-2"
+      >
+        <div className="min-w-0 space-y-0.5">
+          <p className="text-xs font-medium">Last edit · {summary}</p>
+          <Description size="xs">
+            Restores the prior values against current logged portions.
+          </Description>
+        </div>
+        <Row gap="xs">
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            disabled={undoPending}
+            onClick={onUndo}
+          >
+            {undoPending ? "Undoing…" : "Undo"}
+          </Button>
+        </Row>
+      </div>
+      {undoError ? (
+        <InlineLoadFailure error={undoError} onRetry={onUndo} />
+      ) : null}
+      {activeRecalc?.status === "pending" ? (
+        <PendingRecalculationNotice
+          recalculation={activeRecalc}
+          isPending={retryPending}
+          retryError={retryError}
+          onRetry={onRetryRecalc}
+        />
+      ) : null}
+    </Stack>
+  );
+}
+
+export function FoodEditUndoBanner({
+  subject,
+}: {
+  readonly subject: DiaryHistorySubject;
+}) {
+  const queryClient = useQueryClient();
+  const subjectKey = subjectCacheKey(subject);
+  const [sessionState, setSessionState] = useState<UndoSessionState | null>(
+    null,
+  );
+  const [retryState, setRetryState] = useState<UndoRetryState | null>(null);
+  const sessionStateRef = useRef(sessionState);
+  sessionStateRef.current = sessionState;
+
+  const latest = useQuery(
+    foodEditUndo.latestFoodEdit.queryOptions({ subject }),
+  );
+  const { undoMutation, retryMutation } = useFoodEditUndoMutations(
+    queryClient,
+    sessionStateRef,
+    setSessionState,
+    setRetryState,
+  );
+
   if (latest.isError) {
     return (
       <InlineLoadFailure
@@ -230,30 +347,12 @@ export function FoodEditUndoBanner({
   }
 
   const data = latest.data;
-  const latestReceiptId =
-    data && data.status !== "none" ? data.receiptId : null;
-  const activeSession =
-    sessionState &&
-    sessionState.subjectKey === subjectKey &&
-    (latestReceiptId === null || latestReceiptId === sessionState.receiptId) &&
-    !(sessionState.outcome.status === "refused" && data?.status === "undoable")
-      ? sessionState
-      : null;
-  const activeRetryRecalc =
-    retryState &&
-    retryState.subjectKey === subjectKey &&
-    (latestReceiptId === null || retryState.receiptId === latestReceiptId)
-      ? retryState.recalculation
-      : null;
-  const sessionOutcome = activeSession?.outcome ?? null;
-  const activeRecalc =
-    activeRetryRecalc ??
-    activeSession?.recalcOverride ??
-    (sessionOutcome?.status === "undone"
-      ? sessionOutcome.recalculation
-      : data && (data.status === "undoable" || data.status === "already_undone")
-        ? data.recalculation
-        : null);
+  const { sessionOutcome, activeRecalc } = resolveFoodEditUndoState({
+    subjectKey,
+    data,
+    sessionState,
+    retryState,
+  });
 
   const undoForCurrentSubject =
     undoMutation.variables != null &&
@@ -302,17 +401,14 @@ export function FoodEditUndoBanner({
   if (!data || data.status === "none") return null;
 
   if (data.status === "already_undone") {
-    if (activeRecalc?.status === "pending") {
-      return (
-        <PendingRecalculationNotice
-          recalculation={activeRecalc}
-          isPending={retryPending}
-          retryError={retryError}
-          onRetry={() => retryMutation.mutate({ subject })}
-        />
-      );
-    }
-    return null;
+    return activeRecalc?.status === "pending" ? (
+      <PendingRecalculationNotice
+        recalculation={activeRecalc}
+        isPending={retryPending}
+        retryError={retryError}
+        onRetry={() => retryMutation.mutate({ subject })}
+      />
+    ) : null;
   }
 
   if (data.status === "blocked") {
@@ -324,49 +420,19 @@ export function FoodEditUndoBanner({
   }
 
   return (
-    <Stack gap="xs" className="min-w-0">
-      <div
-        data-testid="food-edit-undo-ready"
-        className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-2.5 py-2"
-      >
-        <div className="min-w-0 space-y-0.5">
-          <p className="text-xs font-medium">Last edit · {data.summary}</p>
-          <Description size="xs">
-            Restores the prior values against current logged portions.
-          </Description>
-        </div>
-        <Row gap="xs">
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            disabled={undoMutation.isPending && undoForCurrentSubject}
-            onClick={() =>
-              undoMutation.mutate({ subject, receiptId: data.receiptId })
-            }
-          >
-            {undoMutation.isPending && undoForCurrentSubject
-              ? "Undoing…"
-              : "Undo"}
-          </Button>
-        </Row>
-      </div>
-      {undoMutation.isError && undoForCurrentSubject ? (
-        <InlineLoadFailure
-          error={undoMutation.error}
-          onRetry={() =>
-            undoMutation.mutate({ subject, receiptId: data.receiptId })
-          }
-        />
-      ) : null}
-      {activeRecalc?.status === "pending" ? (
-        <PendingRecalculationNotice
-          recalculation={activeRecalc}
-          isPending={retryPending}
-          retryError={retryError}
-          onRetry={() => retryMutation.mutate({ subject })}
-        />
-      ) : null}
-    </Stack>
+    <FoodEditUndoReadyCard
+      summary={data.summary}
+      undoPending={undoMutation.isPending && undoForCurrentSubject}
+      undoError={
+        undoMutation.isError && undoForCurrentSubject
+          ? undoMutation.error
+          : undefined
+      }
+      onUndo={() => undoMutation.mutate({ subject, receiptId: data.receiptId })}
+      activeRecalc={activeRecalc}
+      retryPending={retryPending}
+      retryError={retryError}
+      onRetryRecalc={() => retryMutation.mutate({ subject })}
+    />
   );
 }

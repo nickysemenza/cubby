@@ -5,6 +5,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { and, desc, eq, gte, inArray, isNull, lte, ne, or } from "drizzle-orm";
 
+import { loadActiveFinancialTransaction } from "~/domains/financial-transaction/server/repo/load-financial-transaction";
 import {
   insertMoneyAssignments,
   moneyPatchSql,
@@ -644,14 +645,7 @@ export async function matchTransferPair(
   const actor = options?.actor ?? systemActor();
   return withMoneyLock(db, async (tx) => {
     const q = repositoryQueries(tx);
-    const id = parseEntityId("financialTransaction", transactionId);
-    const [anchor] = await q
-      .select()
-      .from(financialTransaction)
-      .where(
-        and(eq(financialTransaction.id, id), notDeleted(financialTransaction)),
-      )
-      .limit(1);
+    const anchor = await loadActiveFinancialTransaction(tx, transactionId);
 
     if (!anchor) return { kind: "noop", reason: "missing_transaction" };
     if (!isTransferPairKind(anchor.kind)) {

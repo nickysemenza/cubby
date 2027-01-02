@@ -246,6 +246,86 @@ export function planCancellationOffsets<
   return offsets;
 }
 
+function cancellationProtectionHoldReason(input: {
+  alreadyCancelled: boolean;
+  invalidOffsets: boolean;
+  lifecycleOnly: boolean;
+  existingExpenses: readonly CancellationExpenseInput[];
+  hasShipments: boolean;
+  memberDecisions: readonly CancellationMemberDecisionInput[];
+}): string | null {
+  // The writer can reverse quantity only on a principal line with a Product.
+  // Refuse a new reversal that would discard evidence needed to verify replay.
+  const losesProduct =
+    !input.alreadyCancelled &&
+    input.existingExpenses.some(
+      (line) =>
+        (line.lineKind !== "principal" && line.productId !== null) ||
+        (line.productId === null && (line.productQuantity ?? 0) !== 0),
+    );
+  if (losesProduct)
+    return "the cancellation cannot preserve the product and quantity on each reversal";
+  if (input.invalidOffsets)
+    return "the cancellation does not have a complete set of verified reversals";
+  if (input.hasShipments)
+    return "the merchant cancelled this order, but it has linked shipments";
+  if (input.existingExpenses.some((e) => !reversibleLine(e)))
+    return "the merchant cancelled this order, and its booking has lines that cannot be reversed automatically";
+  if (
+    hasBlockingCancellationMemberDecision(input.memberDecisions, {
+      alreadyCancelled: input.alreadyCancelled,
+      lifecycleOnly: input.lifecycleOnly,
+    })
+  )
+    return "the merchant cancelled this order, and its booking carries member decisions";
+  return null;
+}
+
+function isPartialCancellationMismatch(
+  observation: Pick<
+    CancellationObservationInput,
+    "printedGrandTotal" | "lineCount"
+  >,
+  originalLines: readonly CancellationExpenseInput[],
+): boolean {
+  if (observation.lineCount <= 0 || originalLines.length === 0) return false;
+  if (
+    observation.printedGrandTotal === null ||
+    observation.printedGrandTotal === undefined
+  )
+    return false;
+  const cancelTotal = moneyToMinor(observation.printedGrandTotal);
+  return cancelTotal !== sumMinor(originalLines.map((e) => e.cost!));
+}
+
+function buildCancellationPurchaseUpdate(
+  existingPurchase: CancellationPurchaseInput,
+): OrderCancellationPurchaseUpdate | null {
+  if (
+    existingPurchase.lifecycleDisposition === "cancelled" &&
+    existingPurchase.statedTotal === 0n
+  )
+    return null;
+  const lifecycleDisposition = {
+    from: existingPurchase.lifecycleDisposition,
+    to: "cancelled" as const,
+  };
+  return {
+    lifecycleDisposition: "cancelled",
+    statedTotal: 0n,
+    auditChanges:
+      existingPurchase.statedTotal === 0n
+        ? { lifecycleDisposition }
+        : {
+            lifecycleDisposition,
+            statedTotal: {
+              from: existingPurchase.statedTotal?.toString() ?? null,
+              to: "0",
+            },
+          },
+  };
+}
+
 /**
  * Evaluates post-query cancellation protection guards (offset completeness,
  * shipments, line reversibility, member decisions, and partial cancellation)
@@ -266,44 +346,20 @@ export function planOrderCancellationPostChecks<
   bookingDate: string | null;
 }): OrderCancellationPlan<TExpense> {
   const { alreadyCancelled, invalidOffsets, lifecycleOnly } = input.preCheck;
-  const blockingMemberDecision = hasBlockingCancellationMemberDecision(
-    input.memberDecisions,
-    { alreadyCancelled, lifecycleOnly },
-  );
-
-  // The writer can reverse quantity only on a principal line with a Product.
-  // Refuse a new reversal that would discard evidence needed to verify replay.
-  const losesProduct =
-    !alreadyCancelled &&
-    input.existingExpenses.some(
-      (line) =>
-        (line.lineKind !== "principal" && line.productId !== null) ||
-        (line.productId === null && (line.productQuantity ?? 0) !== 0),
-    );
-  const hasNonReversibleLine = input.existingExpenses.some(
-    (e) => !reversibleLine(e),
-  );
-  if (
-    losesProduct ||
-    invalidOffsets ||
-    input.hasShipments ||
-    hasNonReversibleLine ||
-    blockingMemberDecision
-  ) {
-    const reason = losesProduct
-      ? "the cancellation cannot preserve the product and quantity on each reversal"
-      : invalidOffsets
-        ? "the cancellation does not have a complete set of verified reversals"
-        : input.hasShipments
-          ? "the merchant cancelled this order, but it has linked shipments"
-          : hasNonReversibleLine
-            ? "the merchant cancelled this order, and its booking has lines that cannot be reversed automatically"
-            : "the merchant cancelled this order, and its booking carries member decisions";
+  const holdReason = cancellationProtectionHoldReason({
+    alreadyCancelled,
+    invalidOffsets,
+    lifecycleOnly,
+    existingExpenses: input.existingExpenses,
+    hasShipments: input.hasShipments,
+    memberDecisions: input.memberDecisions,
+  });
+  if (holdReason) {
     return {
       kind: "hold",
       hold: {
         gapKind: "unsupported",
-        reason,
+        reason: holdReason,
         cause: "purchaseEvent.order.cancellation-hold",
         actor: "member",
         workClass: "member_hold",
@@ -314,53 +370,20 @@ export function planOrderCancellationPostChecks<
   const originalLines = input.existingExpenses.filter(
     (e) => !e.offsetsExpenseId && e.economicRole === "vendor" && !e.future,
   );
-  if (input.observation.lineCount > 0 && originalLines.length > 0) {
-    const cancelTotal =
-      input.observation.printedGrandTotal !== null &&
-      input.observation.printedGrandTotal !== undefined
-        ? moneyToMinor(input.observation.printedGrandTotal)
-        : null;
-    if (
-      cancelTotal !== null &&
-      cancelTotal !== sumMinor(originalLines.map((e) => e.cost!))
-    ) {
-      return {
-        kind: "hold",
-        hold: {
-          gapKind: "decision",
-          reason: "accounting for the merchant's partial cancellation",
-          cause:
-            "purchaseEvent.order.accounting-merchant-s-partial-cancellation",
-        },
-      };
-    }
-  }
-
-  let purchaseUpdate: OrderCancellationPurchaseUpdate | null = null;
-  if (
-    input.existingPurchase.lifecycleDisposition !== "cancelled" ||
-    input.existingPurchase.statedTotal !== 0n
-  ) {
-    const lifecycleDisposition = {
-      from: input.existingPurchase.lifecycleDisposition,
-      to: "cancelled" as const,
-    };
-    purchaseUpdate = {
-      lifecycleDisposition: "cancelled",
-      statedTotal: 0n,
-      auditChanges:
-        input.existingPurchase.statedTotal === 0n
-          ? { lifecycleDisposition }
-          : {
-              lifecycleDisposition,
-              statedTotal: {
-                from: input.existingPurchase.statedTotal?.toString() ?? null,
-                to: "0",
-              },
-            },
+  if (isPartialCancellationMismatch(input.observation, originalLines)) {
+    return {
+      kind: "hold",
+      hold: {
+        gapKind: "decision",
+        reason: "accounting for the merchant's partial cancellation",
+        cause: "purchaseEvent.order.accounting-merchant-s-partial-cancellation",
+      },
     };
   }
 
+  const purchaseUpdate = buildCancellationPurchaseUpdate(
+    input.existingPurchase,
+  );
   const offsetLines =
     lifecycleOnly || alreadyCancelled
       ? []

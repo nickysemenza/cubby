@@ -1183,6 +1183,103 @@ const labelPathColumnMeta = (
   };
 };
 
+function resolveDisplayColumnValueKind(
+  field: ReturnType<typeof orderedListFields>[number],
+  numeric: boolean | undefined,
+): NonNullable<CubbyColumnDef<object, unknown>["meta"]>["valueKind"] {
+  if (isMoneyField(field)) return "money";
+  if (field.reference?.entity === "ledgerParty") return "person";
+  if (
+    field.kind === "date" ||
+    field.kind === "dateRange" ||
+    field.display.format === "plainDate"
+  )
+    return "date";
+  if (field.kind === "boolean") return "boolean";
+  if (numeric) return "number";
+  if (
+    field.control?.kind === "select" ||
+    (field.kind === "enum" && field.display.format === null)
+  )
+    return "enum";
+  return "text";
+}
+
+function wrapColumnCellWithMagnitudeBar<TRecord extends object, TValue>(
+  column: CubbyColumnDef<TRecord, TValue>,
+  columnId: string,
+): CubbyColumnDef<TRecord, TValue>["cell"] {
+  const columnBarMaxima = new WeakMap<readonly unknown[], number>();
+  return (context) => {
+    const flatRows = context.table.getPrePaginatedRowModel().flatRows;
+    let maximum = columnBarMaxima.get(flatRows);
+    if (maximum === undefined) {
+      maximum = flatRows.reduce((max, row) => {
+        const value = row.getValue(columnId);
+        return typeof value === "number" && Number.isFinite(value)
+          ? Math.max(max, Math.abs(value))
+          : max;
+      }, 0);
+      columnBarMaxima.set(flatRows, maximum);
+    }
+    return (
+      <CellMagnitudeBar value={context.getValue()} maximum={maximum}>
+        {flexRender(column.cell, context)}
+      </CellMagnitudeBar>
+    );
+  };
+}
+
+function wrapColumnCellWithGuards<TRecord extends object, TValue>(
+  queryClient: QueryClient,
+  entity: Entity,
+  field: ReturnType<typeof orderedListFields>[number],
+  editsValue: boolean | undefined,
+  renderCell: CubbyColumnDef<TRecord, TValue>["cell"],
+): CubbyColumnDef<TRecord, TValue>["cell"] {
+  return (context) => {
+    const refusal = classificationFieldRefusal(
+      entity,
+      context.row.original,
+      field.key,
+    );
+    if (refusal) {
+      return classificationFieldDisplayRefusal(
+        entity,
+        context.row.original,
+        field.key,
+      ) === null ? (
+        renderCompactFieldValue(
+          queryClient,
+          entity,
+          context.row.original,
+          field,
+          { singleLine: true },
+        )
+      ) : (
+        <NotApplicableField reason={refusal} />
+      );
+    }
+    if (
+      editsValue &&
+      (!canEditListRow(
+        context.table.options.meta?.listActions,
+        context.row.original,
+      ) ||
+        !canEditInlineField(entity, context.row.original, field.key))
+    ) {
+      return renderCompactFieldValue(
+        queryClient,
+        entity,
+        context.row.original,
+        field,
+        { singleLine: true },
+      );
+    }
+    return flexRender(renderCell, context);
+  };
+}
+
 export function createEntityDisplayColumns<TRecord extends object>(
   queryClient: QueryClient,
   entity: Entity,
@@ -1267,106 +1364,29 @@ export function createEntityDisplayColumns<TRecord extends object>(
         ) {
           meta.widthKind = "activity";
         }
-        meta.valueKind = isMoneyField(field)
-          ? "money"
-          : field.reference?.entity === "ledgerParty"
-            ? "person"
-            : field.kind === "date" ||
-                field.kind === "dateRange" ||
-                field.display.format === "plainDate"
-              ? "date"
-              : field.kind === "boolean"
-                ? "boolean"
-                : column.meta?.numeric
-                  ? "number"
-                  : field.control?.kind === "select" ||
-                      (field.kind === "enum" && field.display.format === null)
-                    ? "enum"
-                    : "text";
+        meta.valueKind = resolveDisplayColumnValueKind(
+          field,
+          column.meta?.numeric,
+        );
         if (column.header === field.label) {
           if (headerForm.short !== field.label)
             meta.shortHeader = headerForm.short;
           if (headerForm.countOf) meta.countOf = headerForm.countOf;
         }
-        const columnBarMaxima = field.display.columnBar
-          ? new WeakMap<readonly unknown[], number>()
-          : null;
-        const decorated: CubbyColumnDef<TRecord, TValue> = {
+        const baseCell = field.display.columnBar
+          ? wrapColumnCellWithMagnitudeBar(column, columnId)
+          : column.cell;
+        addColumn({
           ...column,
           meta,
-          ...(columnBarMaxima
-            ? {
-                cell: (context) => {
-                  const flatRows =
-                    context.table.getPrePaginatedRowModel().flatRows;
-                  let maximum = columnBarMaxima.get(flatRows);
-                  if (maximum === undefined) {
-                    maximum = flatRows.reduce((max, row) => {
-                      const value = row.getValue(columnId);
-                      return typeof value === "number" && Number.isFinite(value)
-                        ? Math.max(max, Math.abs(value))
-                        : max;
-                    }, 0);
-                    columnBarMaxima.set(flatRows, maximum);
-                  }
-                  return (
-                    <CellMagnitudeBar
-                      value={context.getValue()}
-                      maximum={maximum}
-                    >
-                      {flexRender(column.cell, context)}
-                    </CellMagnitudeBar>
-                  );
-                },
-              }
-            : {}),
-        };
-        const renderCell = decorated.cell;
-        decorated.cell = (context) => {
-          const refusal = classificationFieldRefusal(
+          cell: wrapColumnCellWithGuards(
+            queryClient,
             entity,
-            context.row.original,
-            field.key,
-          );
-          if (refusal)
-            return classificationFieldDisplayRefusal(
-              entity,
-              context.row.original,
-              field.key,
-            ) === null ? (
-              renderCompactFieldValue(
-                queryClient,
-                entity,
-                context.row.original,
-                field,
-                {
-                  singleLine: true,
-                },
-              )
-            ) : (
-              <NotApplicableField reason={refusal} />
-            );
-          if (
-            meta.editsValue &&
-            (!canEditListRow(
-              context.table.options.meta?.listActions,
-              context.row.original,
-            ) ||
-              !canEditInlineField(entity, context.row.original, field.key))
-          ) {
-            return renderCompactFieldValue(
-              queryClient,
-              entity,
-              context.row.original,
-              field,
-              {
-                singleLine: true,
-              },
-            );
-          }
-          return flexRender(renderCell, context);
-        };
-        addColumn(decorated);
+            field,
+            meta.editsValue,
+            baseCell,
+          ),
+        });
       };
       const isIdentityField = field.readKey === titleField;
       // The standard-column pipeline owns the one canonical identity lane; an
