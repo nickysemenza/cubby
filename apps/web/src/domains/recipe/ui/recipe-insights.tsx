@@ -34,28 +34,34 @@ function IngredientUsageSection() {
   );
 }
 
+export function RecipeInsights() {
+  return (
+    <Stack gap="md">
+      <RecipeCoverage />
+      <Grid cols="pair" gap="md">
+        <Section
+          headingAs="h2"
+          title="Ingredient co-occurrence"
+          caption="Top co-occurring ingredients by shared recipe count."
+        >
+          <IngredientNetwork />
+        </Section>
+        <Section
+          headingAs="h2"
+          title="Ingredients by recipe"
+          caption="How many recipes use each ingredient, optionally within one cookbook."
+        >
+          <IngredientUsageSection />
+        </Section>
+      </Grid>
+    </Stack>
+  );
+}
+
 export function RecipeInsightsPage() {
   return (
     <Page variant="list" title="Recipe insights" layout="full">
-      <Stack gap="md">
-        <RecipeCoverage />
-        <Grid cols="pair" gap="md">
-          <Section
-            headingAs="h2"
-            title="Ingredient co-occurrence"
-            caption="Top co-occurring ingredients by shared recipe count."
-          >
-            <IngredientNetwork />
-          </Section>
-          <Section
-            headingAs="h2"
-            title="Ingredients by recipe"
-            caption="How many recipes use each ingredient, optionally within one cookbook."
-          >
-            <IngredientUsageSection />
-          </Section>
-        </Grid>
-      </Stack>
+      <RecipeInsights />
     </Page>
   );
 }
