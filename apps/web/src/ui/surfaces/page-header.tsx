@@ -166,6 +166,25 @@ function FactLine({ facts }: { facts: readonly ReactNode[] }) {
   );
 }
 
+export function PageBand({
+  className,
+  children,
+}: {
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      className={cn(
+        "px-2 pt-2 pb-3 md:mb-3 md:flex md:min-h-(--app-sidebar-header-height) md:flex-col md:justify-center md:border-b md:border-border md:bg-sidebar md:px-4 md:py-1",
+        className,
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
 export type PageLayout = "contained" | "full" | "viewport";
 
 interface PageWrapperProps {

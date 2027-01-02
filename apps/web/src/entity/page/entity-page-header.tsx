@@ -38,7 +38,8 @@ import {
   domainForEntity,
   domainWayfinding,
 } from "~/ui/surfaces/domain-wayfinding";
-import { PageHeader } from "~/ui/surfaces/page-header";
+import { PageBand, PageHeader } from "~/ui/surfaces/page-header";
+export { PageBand };
 import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
 
 import "./entity-page-header.css";
@@ -438,25 +439,6 @@ interface ListPageHeaderProps {
  * The desktop title row every page shares with the sidebar brand beside it.
  * A phone keeps the page's own ground and spacing.
  */
-export function PageBand({
-  className,
-  children,
-}: {
-  className?: string;
-  children: ReactNode;
-}) {
-  return (
-    <div
-      className={cn(
-        "px-2 pt-2 pb-3 md:mb-3 md:flex md:min-h-(--app-sidebar-header-height) md:flex-col md:justify-center md:border-b md:border-border md:bg-sidebar md:px-4 md:py-1",
-        className,
-      )}
-    >
-      {children}
-    </div>
-  );
-}
-
 /** A list or tool page's identity: title with its count, tools and actions. */
 export function ListPageHeader({
   title,

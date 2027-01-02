@@ -7,7 +7,6 @@ import {
   navLeafForPath,
 } from "~/entity/navigation/nav-items";
 import { readRecordOpening } from "~/entity/navigation/record-opening-state";
-import { PageBand } from "~/entity/page/entity-page-header";
 import { RecordTitle } from "~/entity/page/record-title";
 import { useDocumentTitle } from "~/lib/hooks/use-document-title";
 import { MediaCover } from "~/ui/domain/media-cover";
@@ -15,7 +14,7 @@ import {
   DashboardSectionLoading,
   DetailSpecPlateLoading,
 } from "~/ui/primitives/loading-skeletons";
-import { PageWrapper } from "~/ui/surfaces/page-header";
+import { PageBand, PageWrapper } from "~/ui/surfaces/page-header";
 import { Panel } from "~/ui/surfaces/panel";
 
 /** Router-wide default pending component (see `defaultPendingComponent`).
