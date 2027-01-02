@@ -757,6 +757,28 @@ describe("Mail decisions on one prepared order", () => {
     );
     expect(again[0]?.stableOrderId).not.toBe(first[0]?.stableOrderId);
     expect(await sent(orders, undefined, false)).toEqual(orders);
+    // Caller-supplied identities must never override host-assigned order/line IDs.
+    const spoofed = await sent(
+      [
+        {
+          ...two,
+          stableOrderId: "spoofed-order",
+          itemOperationId: "spoofed-op",
+          extractionRevision: "spoofed-rev",
+          lineIds: ["spoofed-line"],
+        },
+      ],
+      "again:prepare-1",
+    );
+    expect(spoofed).toEqual([
+      {
+        ...two,
+        stableOrderId: again[0]?.stableOrderId,
+        itemOperationId: again[0]?.itemOperationId,
+        extractionRevision: "mail-extraction@2",
+        lineIds: ["line-1", "line-2"],
+      },
+    ]);
   });
 
   it("sends inline quotes to the preparation writer in the stored form", async () => {

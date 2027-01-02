@@ -159,7 +159,10 @@ export async function proxyPurchaseAgentRequest(input: {
   const suffix = input.suffix?.replace(/^\/+|\/+$/gu, "") ?? "";
   if (
     !allowedSuffix.test(suffix) &&
-    !(input.request.method === "GET" && detailSuffix.test(suffix))
+    !(
+      (input.request.method === "GET" || input.request.method === "HEAD") &&
+      detailSuffix.test(suffix)
+    )
   ) {
     return Response.json(
       { error: "Agent resource was not found" },
@@ -193,18 +196,31 @@ export async function proxyPurchaseAgentRequest(input: {
   // A Run whose agent is not loaded answers with retained storage as JSON. A
   // finite SSE snapshot lets the observer reconnect until the agent streams.
   if (
-    input.request.method === "GET" &&
     suffix === "stream" &&
     redacted.ok &&
     (redacted.headers.get("content-type") ?? "").includes("application/json")
-  )
+  ) {
+    const snapshotHeaders = {
+      "content-type": "text/event-stream",
+      "cache-control": "no-store",
+      [AGENT_OBSERVATION_HEADER]: "snapshot",
+    };
+    if (input.request.method === "HEAD") {
+      await redacted.body?.cancel();
+      return new Response(null, { headers: snapshotHeaders });
+    }
     return new Response(`data: ${JSON.stringify(await redacted.json())}\n\n`, {
-      headers: {
-        "content-type": "text/event-stream",
-        "cache-control": "no-store",
-        [AGENT_OBSERVATION_HEADER]: "snapshot",
-      },
+      headers: snapshotHeaders,
     });
+  }
+  if (input.request.method === "HEAD") {
+    await redacted.body?.cancel();
+    return new Response(null, {
+      status: redacted.status,
+      statusText: redacted.statusText,
+      headers: redacted.headers,
+    });
+  }
   return redacted;
 }
 

@@ -3,7 +3,7 @@ import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { RecoverMailTrackingInput } from "@cubby/schemas/maintenance";
 import type { RecordShipmentEvidenceInput } from "@cubby/schemas/shipment-evidence";
 import { HOUSEHOLD_TIMEZONE } from "@cubby/schemas/values/client-constants";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { updateEmailStateWhere } from "~/domains/email/server/repo/email-state-mutations";
@@ -433,6 +433,7 @@ export async function carrierFeedEmailPage(
   )`;
   const candidate = and(
     notDeleted(email),
+    ne(email.status, "excluded"),
     owed,
     sql`${email.orderMailId} IS NOT NULL`,
     sql`${email.contentClearedAt} IS NULL`,
@@ -514,7 +515,9 @@ export async function recordCarrierFeedParcels(
     actor,
   );
   // Classification is observation-backed: the applied rule observation is
-  // what reconciliation reads, so the release survives it.
+  // what reconciliation reads, so the release survives it. Keep already-settled
+  // related Emails and excluded Emails intact while still recording shipment
+  // evidence above.
   const released = await updateEmailStateWhere(
     db,
     {
@@ -528,6 +531,12 @@ export async function recordCarrierFeedParcels(
     },
     and(
       eq(email.id, row.id),
+      ne(email.status, "excluded"),
+      or(
+        ne(email.status, "completed"),
+        isNull(email.classification),
+        ne(email.classification, "related"),
+      ),
       sql`NOT EXISTS (SELECT 1 FROM "Run" holder WHERE holder.id = ${email.runId}
         AND holder.status IN (${"running"}, ${"paused"}, ${"paused_auth"}, ${"paused_offline"})
         AND ${notDeleted("holder")})`,

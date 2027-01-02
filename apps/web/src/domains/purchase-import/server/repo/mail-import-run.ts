@@ -2124,14 +2124,18 @@ async function mailImportHeldBack(db: Database, ledgerPartyId: LedgerPartyId) {
     .limit(1);
   if (paused) return true;
   const [latest] = await getDb(db)
-    .select({ failureCode: run.failureCode, endedAt: run.endedAt })
+    .select({
+      status: run.status,
+      failureCode: run.failureCode,
+      endedAt: run.endedAt,
+    })
     .from(run)
     .where(and(ownMailImports, isNotNull(run.endedAt)))
     .orderBy(sql`${run.endedAt} DESC NULLS LAST`)
     .limit(1);
   return (
     (latest?.failureCode === agentFailureCode.enum.agent_transient ||
-      latest?.failureCode === runStatus.enum.dispatch_failed) &&
+      latest?.status === runStatus.enum.dispatch_failed) &&
     latest.endedAt !== null &&
     Date.now() - latest.endedAt.getTime() < TRANSIENT_FAILURE_BACKOFF_MS
   );

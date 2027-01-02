@@ -191,4 +191,75 @@ describe("purchase-agent observation proxy", () => {
       browserCommands: [{ kind: "open", status: "completed" }],
     });
   });
+
+  it("strips response bodies for HEAD requests while preserving status and headers", async () => {
+    const actorUserId = "synthetic-user";
+    const ledgerPartyId = "synthetic-party";
+    const publicId = testShortcode("run", "agent-head");
+    const scope = vi
+      .spyOn(runControl, "findRunScopeByShortcode")
+      .mockResolvedValue(
+        fromPartial({
+          actorUserId,
+          ledgerPartyId,
+          public: {
+            purpose: "agent_work",
+            status: "completed",
+            agentId: "synthetic-agent",
+          },
+        }),
+      );
+    const upstream = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ events: ["synthetic"] }))
+      .mockResolvedValueOnce(Response.json({ events: ["synthetic"] }));
+    try {
+      await withCfEnv(
+        fromPartial<Env>({
+          PURCHASE_IMPORT_RUN: {
+            getByName: () => fromPartial({ fetch: upstream }),
+          },
+        }),
+        async () => {
+          const transcriptHead = await proxyPurchaseAgentRequest({
+            request: new Request("https://example.invalid/agent", {
+              method: "HEAD",
+            }),
+            publicId,
+            context: fromPartial<AuthenticatedRequestContext>({
+              auth: { userId: actorUserId },
+            }),
+            party: fromPartial<CurrentParty>({ id: ledgerPartyId }),
+          });
+          expect(transcriptHead.status).toBe(200);
+          expect(await transcriptHead.text()).toBe("");
+          expect(transcriptHead.headers.get("content-type")).toContain(
+            "application/json",
+          );
+
+          const streamHead = await proxyPurchaseAgentRequest({
+            request: new Request("https://example.invalid/agent/stream", {
+              method: "HEAD",
+            }),
+            suffix: "stream",
+            publicId,
+            context: fromPartial<AuthenticatedRequestContext>({
+              auth: { userId: actorUserId },
+            }),
+            party: fromPartial<CurrentParty>({ id: ledgerPartyId }),
+          });
+          expect(streamHead.status).toBe(200);
+          expect(await streamHead.text()).toBe("");
+          expect(streamHead.headers.get("content-type")).toBe(
+            "text/event-stream",
+          );
+          expect(streamHead.headers.get("x-cubby-agent-observation")).toBe(
+            "snapshot",
+          );
+        },
+      );
+    } finally {
+      scope.mockRestore();
+    }
+  });
 });

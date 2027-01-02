@@ -346,7 +346,11 @@ async function readReportedUsage(
     const value = decoder.decode(bytes, { stream: true });
     if (whole !== undefined) {
       whole += value;
-      if (whole.length > 1_000_000 || whole.trimStart().startsWith("data:")) {
+      const trimmed = whole.trimStart();
+      if (
+        whole.length > 1_000_000 ||
+        (trimmed.length > 0 && !trimmed.startsWith("{"))
+      ) {
         whole = undefined;
       }
     }

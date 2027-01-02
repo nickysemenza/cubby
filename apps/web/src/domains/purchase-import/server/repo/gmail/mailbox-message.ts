@@ -236,8 +236,30 @@ export async function recordMailboxMessagesBatch(
 ): Promise<void> {
   if (!items.length) return;
   const now = new Date();
-  const sorted = items
-    .map((item) => ({
+  const deduped = new Map<
+    string,
+    {
+      ledgerPartyId: EntityId<"ledgerParty">;
+      provider: string;
+      mailboxId: string;
+      messageId: string;
+      threadId: string | null;
+      internalDate: Date | null;
+      senderAddress: string | null;
+      subject: string | null;
+      classification: MailboxClassification | null;
+      classificationVersion: string | null;
+      checksum: string | null;
+      emailId: EntityId<"email"> | null;
+      discoveryRunId: EntityId<"run"> | null;
+      firstSeenAt: Date;
+      lastSeenAt: Date;
+      compactedAt: Date | null;
+      providerRemovedAt: Date | null;
+    }
+  >();
+  for (const item of items) {
+    const next = {
       ledgerPartyId: parseEntityId("ledgerParty", item.ledgerPartyId),
       provider: item.provider ?? "gmail",
       mailboxId: item.mailboxId,
@@ -260,14 +282,46 @@ export async function recordMailboxMessagesBatch(
             ? null
             : null,
       providerRemovedAt: item.providerRemovedAt ?? null,
-    }))
-    .sort(
-      (a, b) =>
-        a.ledgerPartyId.localeCompare(b.ledgerPartyId) ||
-        a.provider.localeCompare(b.provider) ||
-        a.mailboxId.localeCompare(b.mailboxId) ||
-        a.messageId.localeCompare(b.messageId),
-    );
+    };
+    const key = `${next.ledgerPartyId}\u0000${next.provider}\u0000${next.mailboxId}\u0000${next.messageId}`;
+    const prev = deduped.get(key);
+    if (!prev) {
+      deduped.set(key, next);
+      continue;
+    }
+    const mergedChecksum =
+      next.checksum === null
+        ? prev.checksum
+        : isSentinelMailboxChecksum(next.checksum) &&
+            prev.checksum !== null &&
+            !isSentinelMailboxChecksum(prev.checksum)
+          ? prev.checksum
+          : next.checksum;
+    const mergedEmailId = next.emailId ?? prev.emailId;
+    deduped.set(key, {
+      ...prev,
+      threadId: next.threadId ?? prev.threadId,
+      internalDate: next.internalDate ?? prev.internalDate,
+      senderAddress: next.senderAddress ?? prev.senderAddress,
+      subject: next.subject ?? prev.subject,
+      classification: next.classification ?? prev.classification,
+      classificationVersion:
+        next.classificationVersion ?? prev.classificationVersion,
+      checksum: mergedChecksum,
+      emailId: mergedEmailId,
+      discoveryRunId: prev.discoveryRunId ?? next.discoveryRunId,
+      compactedAt:
+        mergedEmailId !== null ? null : (next.compactedAt ?? prev.compactedAt),
+      providerRemovedAt: prev.providerRemovedAt ?? next.providerRemovedAt,
+    });
+  }
+  const sorted = [...deduped.values()].sort(
+    (a, b) =>
+      a.ledgerPartyId.localeCompare(b.ledgerPartyId) ||
+      a.provider.localeCompare(b.provider) ||
+      a.mailboxId.localeCompare(b.mailboxId) ||
+      a.messageId.localeCompare(b.messageId),
+  );
   await unwrapDb(db)
     .insert(mailboxMessage)
     .values(sorted)

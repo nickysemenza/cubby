@@ -277,30 +277,173 @@ async function runInMailEvidenceWrite<T>(
  * 3. `"MailboxMessage"` row locked in canonical `(ledgerPartyId, provider, mailboxId, messageId)` order
  * 4. `"Email"` row locked in `id` order
  */
+type PromoteMailboxMessageInput = {
+  ledgerPartyId: string;
+  mailboxId: string;
+  messageId: string;
+  provider?: string;
+  checksum?: string;
+  sender?: string | null;
+  subject?: string | null;
+  receivedAt?: Date | null;
+  threadId?: string | null;
+  historyId?: string | null;
+  labelIds?: readonly string[];
+  executionPolicy?: EmailExecutionPolicy;
+  searchOrigin?: "discovery" | "member_search" | null;
+  searchExpiresAt?: Date | null;
+  classification?: MailboxClassification;
+  classificationStage?: MailboxClassificationStage;
+  classificationReason?: string | null;
+  classificationVersion?: string | null;
+  status?: EmailStatus;
+  orderMailId?: string | null;
+};
+
+async function promoteLockedMailboxMessageToEmail(
+  tx: DrizzleTransaction,
+  input: PromoteMailboxMessageInput,
+  existingIdentity: typeof mailboxMessage.$inferSelect | undefined,
+  lockedEmail: typeof emailTable.$inferSelect | undefined,
+): Promise<{
+  email: typeof emailTable.$inferSelect;
+  mailboxMessage: typeof mailboxMessage.$inferSelect;
+  created: boolean;
+}> {
+  const provider = input.provider ?? "gmail";
+  const partyId = parseEntityId("ledgerParty", input.ledgerPartyId);
+  const emailMatchWhere = and(
+    eq(emailTable.ledgerPartyId, partyId),
+    eq(emailTable.provider, provider),
+    eq(emailTable.mailboxId, input.mailboxId),
+    eq(emailTable.messageId, input.messageId),
+  );
+  const resolvedChecksum =
+    input.checksum ?? existingIdentity?.checksum ?? "promoted";
+  const resolvedSender =
+    input.sender !== undefined
+      ? input.sender
+      : (existingIdentity?.senderAddress ?? null);
+  const resolvedSubject =
+    input.subject !== undefined
+      ? input.subject
+      : (existingIdentity?.subject ?? null);
+  const resolvedReceivedAt =
+    input.receivedAt !== undefined
+      ? input.receivedAt
+      : (existingIdentity?.internalDate ?? null);
+  const resolvedThreadId =
+    input.threadId !== undefined
+      ? input.threadId
+      : (existingIdentity?.threadId ?? null);
+  const resolvedStatus: EmailStatus =
+    input.status ??
+    (input.classification === "unrelated" ? "completed" : "pending");
+  const { row, created } = lockedEmail
+    ? { row: lockedEmail, created: false }
+    : await appendEmailIdentity(databaseForTransaction(tx), {
+        where: emailMatchWhere,
+        values: () => ({
+          ledgerPartyId: partyId,
+          provider,
+          mailboxId: input.mailboxId,
+          messageId: input.messageId,
+          checksum: resolvedChecksum,
+          sender: resolvedSender,
+          subject: resolvedSubject,
+          receivedAt: resolvedReceivedAt,
+          threadId: resolvedThreadId,
+          historyId: input.historyId ?? null,
+          ...(input.labelIds ? { labelIds: [...input.labelIds] } : {}),
+          ...(input.executionPolicy
+            ? { executionPolicy: input.executionPolicy }
+            : {}),
+          ...(input.searchOrigin !== undefined
+            ? { searchOrigin: input.searchOrigin }
+            : {}),
+          ...(input.searchExpiresAt !== undefined
+            ? { searchExpiresAt: input.searchExpiresAt }
+            : {}),
+          status: resolvedStatus,
+          ...(input.orderMailId !== undefined
+            ? { orderMailId: input.orderMailId }
+            : {}),
+        }),
+      });
+  const stateUpdates: Partial<typeof emailTable.$inferInsert> = {
+    ...(input.classification !== undefined
+      ? { classification: input.classification }
+      : {}),
+    ...(input.classificationStage !== undefined
+      ? { classificationStage: input.classificationStage }
+      : {}),
+    ...(input.classificationReason !== undefined
+      ? { classificationReason: input.classificationReason }
+      : {}),
+    ...(input.classificationVersion !== undefined
+      ? { classificationVersion: input.classificationVersion }
+      : input.classification !== undefined
+        ? { classificationVersion: MAILBOX_RESEARCH_VERSION }
+        : {}),
+    ...(input.status !== undefined ? { status: input.status } : {}),
+    ...(input.orderMailId !== undefined
+      ? { orderMailId: input.orderMailId }
+      : {}),
+    ...(input.executionPolicy !== undefined
+      ? { executionPolicy: input.executionPolicy }
+      : {}),
+    ...(!created && input.historyId !== undefined
+      ? { historyId: input.historyId }
+      : {}),
+    ...(!created && input.labelIds !== undefined
+      ? { labelIds: [...input.labelIds] }
+      : {}),
+    ...(!created && input.searchOrigin !== undefined
+      ? { searchOrigin: input.searchOrigin }
+      : {}),
+    ...(!created && input.searchExpiresAt !== undefined
+      ? { searchExpiresAt: input.searchExpiresAt }
+      : {}),
+  };
+  if (Object.keys(stateUpdates).length > 0) {
+    await writeEmailStateWhere(tx, stateUpdates, eq(emailTable.id, row.id));
+  }
+  const [freshEmail] = await tx
+    .select()
+    .from(emailTable)
+    .where(eq(emailTable.id, row.id))
+    .limit(1);
+  const finalEmail = freshEmail ?? row;
+  const identityRow = await recordMailboxMessage(tx, {
+    ledgerPartyId: input.ledgerPartyId,
+    provider,
+    mailboxId: input.mailboxId,
+    messageId: input.messageId,
+    threadId: finalEmail.threadId,
+    internalDate: finalEmail.receivedAt,
+    senderAddress: finalEmail.sender,
+    subject: finalEmail.subject,
+    classification:
+      input.classification ??
+      finalEmail.classification ??
+      existingIdentity?.classification ??
+      null,
+    classificationVersion:
+      input.classificationVersion ??
+      finalEmail.classificationVersion ??
+      existingIdentity?.classificationVersion ??
+      null,
+    checksum: finalEmail.checksum,
+    emailId: finalEmail.id,
+    compactedAt: null,
+  });
+  await recordChange(tx, { kind: "source", categories: ["email"] });
+  return { email: finalEmail, mailboxMessage: identityRow, created };
+}
+
 export async function promoteMailboxMessageToEmail(
   db: Database,
-  input: {
-    ledgerPartyId: string;
-    mailboxId: string;
-    messageId: string;
-    provider?: string;
-    checksum?: string;
-    sender?: string | null;
-    subject?: string | null;
-    receivedAt?: Date | null;
-    threadId?: string | null;
-    historyId?: string | null;
-    labelIds?: readonly string[];
-    executionPolicy?: EmailExecutionPolicy;
-    searchOrigin?: "discovery" | "member_search" | null;
-    searchExpiresAt?: Date | null;
-    classification?: MailboxClassification;
-    classificationStage?: MailboxClassificationStage;
-    classificationReason?: string | null;
-    classificationVersion?: string | null;
-    status?: EmailStatus;
-    orderMailId?: string | null;
-  },
+  input: PromoteMailboxMessageInput,
 ): Promise<{
   email: typeof emailTable.$inferSelect;
   mailboxMessage: typeof mailboxMessage.$inferSelect;
@@ -345,127 +488,12 @@ export async function promoteMailboxMessageToEmail(
       .for("update")
       .limit(1);
 
-    const resolvedChecksum =
-      input.checksum ?? existingIdentity?.checksum ?? "promoted";
-    const resolvedSender =
-      input.sender !== undefined
-        ? input.sender
-        : (existingIdentity?.senderAddress ?? null);
-    const resolvedSubject =
-      input.subject !== undefined
-        ? input.subject
-        : (existingIdentity?.subject ?? null);
-    const resolvedReceivedAt =
-      input.receivedAt !== undefined
-        ? input.receivedAt
-        : (existingIdentity?.internalDate ?? null);
-    const resolvedThreadId =
-      input.threadId !== undefined
-        ? input.threadId
-        : (existingIdentity?.threadId ?? null);
-    const resolvedStatus: EmailStatus =
-      input.status ??
-      (input.classification === "unrelated" ? "completed" : "pending");
-    const { row, created } = lockedEmail
-      ? { row: lockedEmail, created: false }
-      : await appendEmailIdentity(databaseForTransaction(tx), {
-          where: emailMatchWhere,
-          values: () => ({
-            ledgerPartyId: partyId,
-            provider,
-            mailboxId: input.mailboxId,
-            messageId: input.messageId,
-            checksum: resolvedChecksum,
-            sender: resolvedSender,
-            subject: resolvedSubject,
-            receivedAt: resolvedReceivedAt,
-            threadId: resolvedThreadId,
-            historyId: input.historyId ?? null,
-            ...(input.labelIds ? { labelIds: [...input.labelIds] } : {}),
-            ...(input.executionPolicy
-              ? { executionPolicy: input.executionPolicy }
-              : {}),
-            ...(input.searchOrigin !== undefined
-              ? { searchOrigin: input.searchOrigin }
-              : {}),
-            ...(input.searchExpiresAt !== undefined
-              ? { searchExpiresAt: input.searchExpiresAt }
-              : {}),
-            status: resolvedStatus,
-            ...(input.orderMailId !== undefined
-              ? { orderMailId: input.orderMailId }
-              : {}),
-          }),
-        });
-    const stateUpdates: Partial<typeof emailTable.$inferInsert> = {
-      ...(input.classification !== undefined
-        ? { classification: input.classification }
-        : {}),
-      ...(input.classificationStage !== undefined
-        ? { classificationStage: input.classificationStage }
-        : {}),
-      ...(input.classificationReason !== undefined
-        ? { classificationReason: input.classificationReason }
-        : {}),
-      ...(input.classificationVersion !== undefined
-        ? { classificationVersion: input.classificationVersion }
-        : input.classification !== undefined
-          ? { classificationVersion: MAILBOX_RESEARCH_VERSION }
-          : {}),
-      ...(input.status !== undefined ? { status: input.status } : {}),
-      ...(input.orderMailId !== undefined
-        ? { orderMailId: input.orderMailId }
-        : {}),
-      ...(input.executionPolicy !== undefined
-        ? { executionPolicy: input.executionPolicy }
-        : {}),
-      ...(!created && input.historyId !== undefined
-        ? { historyId: input.historyId }
-        : {}),
-      ...(!created && input.labelIds !== undefined
-        ? { labelIds: [...input.labelIds] }
-        : {}),
-      ...(!created && input.searchOrigin !== undefined
-        ? { searchOrigin: input.searchOrigin }
-        : {}),
-      ...(!created && input.searchExpiresAt !== undefined
-        ? { searchExpiresAt: input.searchExpiresAt }
-        : {}),
-    };
-    if (Object.keys(stateUpdates).length > 0) {
-      await writeEmailStateWhere(tx, stateUpdates, eq(emailTable.id, row.id));
-    }
-    const [freshEmail] = await tx
-      .select()
-      .from(emailTable)
-      .where(eq(emailTable.id, row.id))
-      .limit(1);
-    const finalEmail = freshEmail ?? row;
-    const identityRow = await recordMailboxMessage(tx, {
-      ledgerPartyId: input.ledgerPartyId,
-      provider,
-      mailboxId: input.mailboxId,
-      messageId: input.messageId,
-      threadId: finalEmail.threadId,
-      internalDate: finalEmail.receivedAt,
-      senderAddress: finalEmail.sender,
-      subject: finalEmail.subject,
-      classification:
-        input.classification ??
-        finalEmail.classification ??
-        existingIdentity?.classification ??
-        null,
-      classificationVersion:
-        input.classificationVersion ??
-        finalEmail.classificationVersion ??
-        existingIdentity?.classificationVersion ??
-        null,
-      checksum: finalEmail.checksum,
-      emailId: finalEmail.id,
-      compactedAt: null,
-    });
-    await recordChange(tx, { kind: "source", categories: ["email"] });
-    return { email: finalEmail, mailboxMessage: identityRow, created };
+    return promoteLockedMailboxMessageToEmail(
+      tx,
+      input,
+      existingIdentity,
+      lockedEmail,
+    );
   });
 }
 
@@ -800,14 +828,15 @@ export async function saveMailboxMetadata(
       .limit(1);
 
     // Promote an identity-only (unpromoted or compacted) MailboxMessage through
-    // the canonical atomic promotion path instead of bypassing it.
+    // the canonical atomic promotion path while keeping the already-held
+    // MailboxMessage -> Email locks (never re-acquiring email-reconcile after).
     if (
       !existingEmail &&
       existingIdentity &&
       existingIdentity.emailId === null
     ) {
-      const promoted = await promoteMailboxMessageToEmail(
-        databaseForTransaction(tx),
+      const promoted = await promoteLockedMailboxMessageToEmail(
+        tx,
         {
           ledgerPartyId: input.ledgerPartyId,
           mailboxId: identity.mailboxId,
@@ -835,6 +864,8 @@ export async function saveMailboxMetadata(
             : null,
           status: "pending",
         },
+        existingIdentity,
+        undefined,
       );
       return promoted.email;
     }
@@ -952,6 +983,7 @@ async function disposeOriginal(
   storage: OrderMailAttachmentStorage,
   contentStorage: OrderMailContentStorage,
   maintenance?: { id: string; orderMailId: string },
+  clearedAt = new Date(),
 ): Promise<{ orderMailId: string; checksum: string } | "cleared" | "skipped"> {
   return joinGmailPublication(db, async (tx) => {
     // Lock Email before OrderMail to match upsertOrderMail and avoid ABBA deadlocks.
@@ -1063,7 +1095,7 @@ async function disposeOriginal(
     }
     await tx
       .update(emailTable)
-      .set({ contentClearedAt: new Date() })
+      .set({ contentClearedAt: clearedAt })
       .where(eq(emailTable.id, email.id));
     await recordChange(tx, { kind: "source", categories: ["email"] });
     return "cleared";
@@ -1354,6 +1386,7 @@ export async function disposeExpiredSearchOriginalsPage(
     .from(emailTable)
     .where(
       and(
+        notDeleted(emailTable),
         eq(emailTable.searchOrigin, "member_search"),
         lte(emailTable.searchExpiresAt, now),
         isNull(emailTable.contentClearedAt),
@@ -1392,6 +1425,7 @@ export async function disposeExpiredSearchOriginalsPage(
           .where(
             and(
               eq(emailTable.id, candidate.id),
+              notDeleted(emailTable),
               eq(emailTable.searchOrigin, "member_search"),
               lte(emailTable.searchExpiresAt, now),
               isNull(emailTable.contentClearedAt),
@@ -1410,12 +1444,15 @@ export async function disposeExpiredSearchOriginalsPage(
           (await hasAcceptedEmailAssociation(tx, email))
         )
           return false;
-        if (await clearUnrelatedOriginal(tx, email, storage)) return false;
-        await getDb(tx)
-          .update(emailTable)
-          .set({ contentClearedAt: now })
-          .where(eq(emailTable.id, email.id));
-        return true;
+        const result = await disposeOriginal(
+          tx,
+          email,
+          storage,
+          productionOrderMailContentStorage,
+          undefined,
+          now,
+        );
+        return result === "cleared";
       });
       if (disposed) cleared += 1;
     } catch (error) {

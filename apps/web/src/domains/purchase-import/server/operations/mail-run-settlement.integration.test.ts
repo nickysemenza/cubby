@@ -12,7 +12,7 @@ import { mailResearchRunInput } from "@cubby/schemas/run-fields";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
@@ -47,6 +47,9 @@ const generation = "00000000-0000-4000-8000-0000000000d1";
 
 describe("Mail import settlement", () => {
   const ctx = withTestDb();
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
 
   it.each(["review", "settlement"] as const)(
     "releases unclaimed Email when %s revisits a Run already stopped for review",
@@ -487,10 +490,13 @@ describe("Mail import settlement", () => {
     const failure = vi
       .spyOn(settlement, "settleMailRunInReview")
       .mockRejectedValueOnce(new Error("Synthetic failure after release"));
-    await expect(preparation.commit()).rejects.toThrow(
-      "Synthetic failure after release",
-    );
-    failure.mockRestore();
+    try {
+      await expect(preparation.commit()).rejects.toThrow(
+        "Synthetic failure after release",
+      );
+    } finally {
+      failure.mockRestore();
+    }
     expect(await source()).toEqual({
       runId: settled.runId,
       status: "unsettled",
@@ -549,12 +555,15 @@ describe("Mail import settlement", () => {
         emailId: held!.id,
         feedbackIds: ["00000000-0000-4000-8000-0000000000f1"],
       });
-    await expect(takeOver(settled)).rejects.toMatchObject({
-      code: "CONFLICT",
-      reason: "MAIL_SOURCE_ADMISSION_REFUSED",
-      message: expect.stringContaining("member decision"),
-    });
-    protect.mockRestore();
+    try {
+      await expect(takeOver(settled)).rejects.toMatchObject({
+        code: "CONFLICT",
+        reason: "MAIL_SOURCE_ADMISSION_REFUSED",
+        message: expect.stringContaining("member decision"),
+      });
+    } finally {
+      protect.mockRestore();
+    }
   });
 
   it.each(["completed", "unsettled"] as const)(

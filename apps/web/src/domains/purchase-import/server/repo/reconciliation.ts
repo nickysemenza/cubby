@@ -507,6 +507,23 @@ function matchesRecordedPayments(
   return matched?.length === state.allocations.length;
 }
 
+function totalWithUnpricedForeignExpenses(
+  rows: readonly {
+    cost: bigint | null;
+    lineBasis: string;
+    unpricedForeign: boolean;
+  }[],
+): bigint | null {
+  const hasPricedAllocation = rows.some(
+    (row) => row.lineBasis === "allocation" && row.cost !== null,
+  );
+  return rows.some(
+    (row) => row.cost === null && !(row.unpricedForeign && hasPricedAllocation),
+  )
+    ? null
+    : rows.reduce((sum, row) => sum + (row.cost ?? 0n), 0n);
+}
+
 function computeRecordedBeforeCents(
   state: Pick<
     Awaited<ReturnType<typeof loadSourceReconciliationState>>,
@@ -516,16 +533,14 @@ function computeRecordedBeforeCents(
   const unpricedIds = new Set(
     state.unpricedForeignExpenses.map((row) => row.id),
   );
-  return state.expenses.every(
-    (row) =>
-      row.cost !== null ||
-      (unpricedIds.has(row.id) &&
-        state.expenses.some(
-          (item) => item.lineBasis === "allocation" && item.cost !== null,
-        )),
-  )
-    ? state.expenses.reduce((sum, row) => sum + cents(row.cost ?? 0), 0)
-    : null;
+  const total = totalWithUnpricedForeignExpenses(
+    state.expenses.map((row) => ({
+      cost: row.cost === null ? null : BigInt(cents(row.cost)),
+      lineBasis: row.lineBasis,
+      unpricedForeign: unpricedIds.has(row.id),
+    })),
+  );
+  return total === null ? null : Number(total);
 }
 
 // The review policy keeps money, settlement and Product admission gates together.
@@ -1386,14 +1401,7 @@ async function assertAppliedSourceReconciliation(
         notDeleted(expense),
       ),
     );
-  const hasPricedAllocation = after.some(
-    (row) => row.lineBasis === "allocation" && row.cost !== null,
-  );
-  const afterTotal = after.some(
-    (row) => row.cost === null && !(row.unpricedForeign && hasPricedAllocation),
-  )
-    ? null
-    : after.reduce((sum, row) => sum + (row.cost ?? 0n), 0n);
+  const afterTotal = totalWithUnpricedForeignExpenses(after);
   if (afterTotal !== nullableWholeCentToMinor(current.spend.after))
     throw new Error(
       "The reviewed source correction did not preserve its exact spending result",
@@ -2911,29 +2919,35 @@ async function prepareAcceptedSourceOrderReconciliation(
       state,
       completed.resolution,
     );
-    const carried = state.expenses.some((row) => row.cost === null)
-      ? await repositoryQueries(database)
-          .select({ id: expense.id })
-          .from(expense)
-          .where(
-            and(
-              eq(expense.purchaseId, state.target.id),
-              notDeleted(expense),
-              unpricedForeignExpenseSql({
-                id: outer(expense.id),
-                purchaseId: outer(expense.purchaseId),
-                lineKind: outer(expense.lineKind),
-                cost: outer(expense.cost),
-              }),
-            ),
-          )
-      : [];
+    const carried =
+      state.expenses.some((row) => row.cost === null) &&
+      state.expenses.some(
+        (row) => row.lineBasis === "allocation" && row.cost !== null,
+      )
+        ? await repositoryQueries(database)
+            .select({ id: expense.id })
+            .from(expense)
+            .where(
+              and(
+                eq(expense.purchaseId, state.target.id),
+                notDeleted(expense),
+                unpricedForeignExpenseSql({
+                  id: outer(expense.id),
+                  purchaseId: outer(expense.purchaseId),
+                  lineKind: outer(expense.lineKind),
+                  cost: outer(expense.cost),
+                }),
+              ),
+            )
+        : [];
     const carriedIds = new Set(carried.map((row) => row.id));
-    const total = state.expenses.some(
-      (row) => row.cost === null && !carriedIds.has(row.id),
-    )
-      ? null
-      : state.expenses.reduce((sum, row) => sum + (row.cost ?? 0n), 0n);
+    const total = totalWithUnpricedForeignExpenses(
+      state.expenses.map((row) => ({
+        cost: row.cost,
+        lineBasis: row.lineBasis,
+        unpricedForeign: carriedIds.has(row.id),
+      })),
+    );
     return prepareSourceOrderReconciliationOut.options[1].parse({
       sourceOrderId: input.sourceOrderId,
       reviewedFingerprint: await acceptedFingerprint(state),

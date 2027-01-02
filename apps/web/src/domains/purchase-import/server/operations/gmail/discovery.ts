@@ -537,7 +537,7 @@ async function createDiscoveryPasses(
           merged.scoped,
           input.frozen.scopedQueries.map((query) => query.key),
         ).map(({ query }) => query);
-      if (JSON.stringify(merged) !== JSON.stringify(coverage)) {
+      if (canonicalJson(merged) !== canonicalJson(coverage)) {
         if (
           !(await checkpointMailboxCoverage(tx, {
             ...identity,
@@ -780,7 +780,7 @@ async function trySkipZeroWorkNewMail(
     if (!coverage || coverage.history.pageToken) return null;
     if (historyEnabledAt) {
       const merged = mergeMailboxQueries(coverage, target.scopedQueries);
-      if (JSON.stringify(merged) !== JSON.stringify(coverage)) return null;
+      if (canonicalJson(merged) !== canonicalJson(coverage)) return null;
       if (merged.scoped.some((query) => !query.completed)) return null;
     }
     const decision = await mailDiscoveryAdmission(tx, {
@@ -1208,7 +1208,7 @@ export async function listMailDiscovery(
               ? "selection"
               : "roster",
           );
-    if (JSON.stringify(merged) !== JSON.stringify(coverage)) {
+    if (canonicalJson(merged) !== canonicalJson(coverage)) {
       if (
         !(await checkpointMailboxCoverage(db, {
           ledgerPartyId: claimed.ledgerPartyId,
@@ -1368,7 +1368,6 @@ export async function saveMailDiscoveryBatch(
   const messageOffset = offset + messageIds.length;
   let scheduled = page.messageIds;
   let more = messageOffset < scheduled.length;
-  let checkpoint: ReturnType<typeof saveMailDiscoveryBatch>;
   try {
     const provider = await (
       ports.providerForUser ??
@@ -1523,7 +1522,7 @@ export async function saveMailDiscoveryBatch(
         ports,
         selection,
       );
-    checkpoint = withTransactionDatabase(db, async (tx) => {
+    return await withTransactionDatabase(db, async (tx) => {
       const locked = await lockClaimedBatch(tx, params, index, page);
       if (!locked) return { kind: "stopped" as const };
       const { current } = locked;
@@ -1587,7 +1586,7 @@ export async function saveMailDiscoveryBatch(
         ...counted,
         phase: "listing" as const,
         pagesDone: checkpointed ? index + 1 : index,
-        deleted: counted.deleted + removed.size,
+        deleted: counted.deleted + (checkpointed ? removed.size : 0),
         unrelated: current.unrelated + (checkpointed ? unrelatedCount : 0),
         events: current.events + (checkpointed ? events.saved : 0),
         droppedEvents:
@@ -1616,7 +1615,6 @@ export async function saveMailDiscoveryBatch(
     if (await pauseAuthorization(db, params, error)) return { kind: "stopped" };
     throw error;
   }
-  return checkpoint;
 }
 
 async function admitDiscoveryOriginals(

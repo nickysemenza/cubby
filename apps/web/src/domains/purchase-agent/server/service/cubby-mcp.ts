@@ -691,13 +691,13 @@ async function assignOrderIds(args: JsonObject): Promise<JsonObject> {
     const lines = isJsonObject(candidate) ? candidate.lines : undefined;
     const id = `mail:${operation}:${index + 1}`;
     return {
+      ...order,
       stableOrderId: id,
       itemOperationId: id,
       extractionRevision: "mail-extraction@2",
       lineIds: Array.isArray(lines)
         ? lines.map((_, line) => `line-${line + 1}`)
         : [],
-      ...order,
     };
   });
   return { ...args, input: { ...input, orders } };

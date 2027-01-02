@@ -1000,7 +1000,7 @@ export function recordAccountPage(
     const refreshed =
       !cursor &&
       scan.evidence &&
-      scan.afterPurchase === selection.afterPurchase &&
+      scan.afterPurchase === (selection.afterPurchase ?? null) &&
       scan.evidence.revision !== data.nextEvidence?.revision;
     if (!refreshed && !matchesScanPosition(scan, selection)) return;
   }

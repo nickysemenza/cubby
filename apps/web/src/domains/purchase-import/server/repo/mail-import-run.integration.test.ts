@@ -5671,4 +5671,65 @@ describe("newest-first pending admission", () => {
       .where(eq(run.id, admittedRunId!));
     expect(admittedRun?.purpose).toBe("mail_import");
   });
+
+  it("holds back automatic mail_import admission during backoff after a dispatch_failed Run", async () => {
+    const party = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Dispatch backoff member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const mailboxId = "synthetic-dispatch-backoff";
+    await getDb(ctx.db).insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: mailboxId,
+      providerId: "google",
+      userId: ctx.actor.userId,
+      updatedAt: new Date(),
+    });
+    await setMailImport(ctx.db, { mailboxId, enabled: true });
+    const mail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      mailboxId,
+      messageId: "synthetic-dispatch-backoff-msg",
+      sender: "receipts@shop.example",
+      subject: "Your receipt",
+      receivedAt: new Date("2026-09-01T18:00:00Z"),
+      checksum: "b".repeat(64),
+    });
+    const failedRunId = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "mail_import",
+      trigger: "scheduled",
+      ledgerPartyId: party.id,
+      status: "dispatch_failed",
+    });
+    await getDb(ctx.db)
+      .update(run)
+      .set({
+        status: "dispatch_failed",
+        failureCode: null,
+        endedAt: new Date(),
+      })
+      .where(eq(run.id, failedRunId));
+
+    const duringBackoff = await importPendingEmails(ctx.db);
+    expect(duringBackoff.errors).toEqual([]);
+    const [heldRow] = await getDb(ctx.db)
+      .select({ runId: emailTable.runId })
+      .from(emailTable)
+      .where(eq(emailTable.orderMailId, mail.id));
+    expect(heldRow?.runId).toBeNull();
+
+    // Once the backoff window elapses, the same pending Email is admitted.
+    await getDb(ctx.db)
+      .update(run)
+      .set({ endedAt: new Date(Date.now() - 2 * 60 * 60 * 1000) })
+      .where(eq(run.id, failedRunId));
+    const afterBackoff = await importPendingEmails(ctx.db);
+    expect(afterBackoff.errors).toEqual([]);
+    const [admittedRow] = await getDb(ctx.db)
+      .select({ runId: emailTable.runId })
+      .from(emailTable)
+      .where(eq(emailTable.orderMailId, mail.id));
+    expect(admittedRow?.runId).not.toBeNull();
+  });
 });

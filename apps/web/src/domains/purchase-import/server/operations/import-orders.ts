@@ -1709,7 +1709,11 @@ export async function bookConnectedOrder(
       return [];
     // Only a unique proven match binds; a bare shared identifier or a fuzzy
     // match is review evidence, and a keyed line mints only with no rival.
-    const proven = line.candidates.filter((hit) => hit.proofTier === "proven");
+    const proven = line.candidates.filter(
+      (hit) =>
+        hit.proofTier === "proven" &&
+        hit.convergenceTier !== "distinct_variant",
+    );
     const rivals = line.candidates.filter(
       (hit) =>
         hit.proofTier !== "proven" &&
@@ -1717,7 +1721,8 @@ export async function bookConnectedOrder(
           hit.exactNameMatch ||
           hit.convergenceTier === "review_queue" ||
           hit.proofTier === "inferred" ||
-          Boolean(hit.matchReason)),
+          Boolean(hit.matchReason) ||
+          hit.convergenceTier === undefined),
     );
     const resolution =
       proven.length === 1
