@@ -18,19 +18,20 @@ on GitHub Actions.
 
 ## Adaptive PR selection and scheduled main qualification
 
-Routine web PRs run Vitest's built-in `--changed=<base>` across four compact
-lanes (`changed-node`, `changed-ui`, `changed-browser`, `changed-integration`)
-alongside the full six Playwright shards. Broad edits (shared packages,
-schemas, migrations, core server infrastructure, test harness, and build/CI
-config) fall back to the full nine-shard Vitest suite. Non-web PRs (such as
-Apple-only or Rust-only changes) skip Vitest and Playwright entirely while
-keeping `Validation and docs` and their own platform lanes.
+Routine web PRs run Vitest's built-in `--changed=<base>` across three compact
+lanes (`changed-fast`, `changed-browser`, `changed-integration`) alongside four
+Playwright shards. Broad edits (shared packages, schemas, migrations, core
+server infrastructure, test harness, and build/CI config) fall back to the full
+eight-shard Vitest suite. Non-web PRs (such as Apple-only or Rust-only changes)
+skip Vitest and Playwright entirely while keeping `Validation and docs` and
+their own platform lanes.
 
-A 6-hour scheduled run on `main` executes the full suite whenever `main` has
+A 2-hour scheduled run on `main` executes the full suite whenever `main` has
 moved since the last green scheduled or manual full run, qualifying `main`
-end-to-end and refreshing main-scoped caches (including `xcode-apple-v9` and
-the Vite Task remote cache). The unused `cubby/local-proof` status fast path
-is retired. See [the workflow](../../.github/workflows/ci.yaml) for exact paths.
+end-to-end and refreshing main-scoped caches (including `xcode-apple-v9`,
+`apple-ffi-output-v2`, and the Vite Task remote cache). The unused
+`cubby/local-proof` status fast path is retired. See
+[the workflow](../../.github/workflows/ci.yaml) for exact paths.
 
 ## Trust and reuse
 

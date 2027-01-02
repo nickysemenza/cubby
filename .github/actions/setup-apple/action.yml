@@ -101,6 +101,12 @@ runs:
         set -euo pipefail
         digest="$(printf '%s\0%s\0%s\0%s\0%s' "$TOOLCHAIN_HASH" "$RUSTC_HASH" "$FILES_HASH" "$CUBBY_FFI_TARGETS" "$CUBBY_FFI_PROFILE" | shasum -a 256 | cut -d' ' -f1)"
         echo "key=apple-ffi-output-v2-${RUNNER_OS}-${RUNNER_ARCH}-${CUBBY_FFI_TARGETS//,/-}-${CUBBY_FFI_PROFILE}-${digest}" >> "$GITHUB_OUTPUT"
+        # Manual main runs save `sim,mac` + `release`, whose XCFramework carries
+        # the exact macOS slice host tests need. Reuse it on PRs when inputs match.
+        if [[ "$CUBBY_FFI_TARGETS" == "mac" && "$CUBBY_FFI_PROFILE" == "ci" ]]; then
+          superset_digest="$(printf '%s\0%s\0%s\0%s\0%s' "$TOOLCHAIN_HASH" "$RUSTC_HASH" "$FILES_HASH" "sim,mac" "release" | shasum -a 256 | cut -d' ' -f1)"
+          echo "superset-key=apple-ffi-output-v2-${RUNNER_OS}-${RUNNER_ARCH}-sim-mac-release-${superset_digest}" >> "$GITHUB_OUTPUT"
+        fi
 
     - name: Define Apple FFI cache paths
       id: ffi-paths
@@ -123,8 +129,39 @@ runs:
         # and source inputs hashed above.
         key: ${{ steps.fingerprint.outputs.key }}
 
+    - name: Restore superset Apple FFI output (sim,mac release)
+      id: ffi-superset-cache
+      if: steps.ffi-cache.outputs.cache-hit != 'true' && steps.fingerprint.outputs.superset-key != ''
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: ${{ steps.ffi-paths.outputs.value }}
+        key: ${{ steps.fingerprint.outputs.superset-key }}
+
+    - name: Record Apple FFI cache resolution
+      id: ffi-resolved
+      shell: bash
+      env:
+        PRIMARY_HIT: ${{ steps.ffi-cache.outputs.cache-hit }}
+        SUPERSET_HIT: ${{ steps.ffi-superset-cache.outputs.cache-hit }}
+      run: |
+        if [[ "$PRIMARY_HIT" == "true" ]]; then
+          echo "hit=true" >> "$GITHUB_OUTPUT"
+        elif [[ "$SUPERSET_HIT" == "true" ]]; then
+          echo "hit=true" >> "$GITHUB_OUTPUT"
+          # Match the restored XCFramework's `.fingerprint` metadata (including
+          # `CARGO_TARGET_DIR`, which `rust-fingerprint.ts` hashes) so any
+          # downstream `ensure.ts apple-ffi` check treats it as current.
+          {
+            echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/target-sim-mac-release"
+            echo "CUBBY_FFI_TARGETS=sim,mac"
+            echo "CUBBY_FFI_PROFILE=release"
+          } >> "$GITHUB_ENV"
+        else
+          echo "hit=false" >> "$GITHUB_OUTPUT"
+        fi
+
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      if: steps.ffi-cache.outputs.cache-hit != 'true'
+      if: steps.ffi-resolved.outputs.hit != 'true'
       with:
         workspaces: . -> ${{ steps.rust.outputs.target-dir }}
         key: apple-ffi-${{ steps.rust.outputs.target-dir }}
@@ -135,7 +172,7 @@ runs:
     # compiling it took ~45s locally even unoptimized.
     - name: Compute uniffi-bindgen cache key
       id: bindgen-key
-      if: steps.ffi-cache.outputs.cache-hit != 'true'
+      if: steps.ffi-resolved.outputs.hit != 'true'
       shell: bash
       run: |
         fingerprint="$(node tools/ensure.ts apple-ffi --bindgen-fingerprint)"
@@ -143,14 +180,14 @@ runs:
 
     - name: Restore cached uniffi-bindgen
       id: bindgen-cache
-      if: steps.ffi-cache.outputs.cache-hit != 'true'
+      if: steps.ffi-resolved.outputs.hit != 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ${{ runner.temp }}/uniffi-bindgen
         key: ${{ steps.bindgen-key.outputs.key }}
 
     - name: Install requested Apple Rust targets
-      if: steps.ffi-cache.outputs.cache-hit != 'true'
+      if: steps.ffi-resolved.outputs.hit != 'true'
       shell: bash
       run: |
         set -euo pipefail
@@ -167,7 +204,7 @@ runs:
 
     - name: Build target-specific Apple FFI
       id: ffi-build
-      if: steps.ffi-cache.outputs.cache-hit != 'true'
+      if: steps.ffi-resolved.outputs.hit != 'true'
       shell: bash
       run: |
         node tools/ensure.ts apple-ffi --build
@@ -188,7 +225,7 @@ runs:
         done
 
     - name: Save target-specific Apple FFI output
-      if: success() && steps.ffi-cache.outputs.cache-hit != 'true'
+      if: success() && steps.ffi-resolved.outputs.hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ${{ steps.ffi-paths.outputs.value }}

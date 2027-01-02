@@ -3,10 +3,10 @@ name: CI
 on:
   pull_request:
     branches: [main]
-  # Qualify main end-to-end every 6 hours (when main moved) and refresh
-  # main-scoped caches such as xcode-apple-v9.
+  # Qualify main end-to-end every 2 hours (when main moved) and refresh
+  # main-scoped caches such as xcode-apple-v9 and apple-ffi-output-v2.
   schedule:
-    - cron: "17 */6 * * *"
+    - cron: "17 */2 * * *"
   workflow_dispatch:
     inputs:
       fresh:
@@ -18,7 +18,7 @@ on:
         type: boolean
         default: false
       purchase-import:
-        description: Run the informational purchase-import browser after required diagnostics succeed
+        description: Run the informational purchase-import browser in parallel with required diagnostics
         type: boolean
         default: false
       live-email:
@@ -42,9 +42,9 @@ env:
   VP_REMOTE_CACHE_URL: https://cubby-vp-cache.nicky.workers.dev/projects/cubby
   VP_REMOTE_CACHE: ${{ inputs.fresh && 'off' || 'read' }}
 
-# Routine web PRs run built-in Vitest `--changed` across 4 compact runners
-# alongside full Playwright shards; broad/shared/config edits, manual runs,
-# and 6-hour scheduled main runs execute the full 9-shard Vitest suite.
+# Routine web PRs run built-in Vitest `--changed` across 3 compact runners
+# alongside 4 Playwright shards; broad/shared/config edits, manual runs,
+# and 2-hour scheduled main runs execute the full 8-shard Vitest suite.
 # Non-web PRs (Apple/Rust/docs) skip Vitest and Playwright entirely.
 jobs:
   plan:
@@ -55,7 +55,7 @@ jobs:
       run_validation: ${{ github.event_name != 'schedule' || steps.schedule_gate.outputs.run == 'true' }}
       run_web: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && steps.schedule_gate.outputs.run == 'true') || (github.event_name == 'pull_request' && steps.filter.outputs.web == 'true') }}
       vitest_mode: ${{ (github.event_name == 'pull_request' && steps.filter.outputs.web == 'true' && steps.filter.outputs.vitest_full == 'false') && 'changed' || 'full' }}
-      vitest_shards: ${{ (github.event_name == 'pull_request' && steps.filter.outputs.web == 'true' && steps.filter.outputs.vitest_full == 'false') && '["changed-node","changed-ui","changed-browser","changed-integration"]' || '[1,2,3,4,5,6,"node","ui","browser"]' }}
+      vitest_shards: ${{ (github.event_name == 'pull_request' && steps.filter.outputs.web == 'true' && steps.filter.outputs.vitest_full == 'false') && '["changed-fast","changed-browser","changed-integration"]' || '[1,2,3,4,5,6,"fast","browser"]' }}
       wasm: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.filter.outputs.wasm == 'true') || (github.event_name == 'schedule' && steps.schedule_gate.outputs.run == 'true') }}
       rust: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && steps.schedule_gate.outputs.run == 'true') || (github.event_name == 'pull_request' && steps.filter.outputs.rust == 'true') }}
       chrome: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && steps.schedule_gate.outputs.run == 'true') || (github.event_name == 'pull_request' && steps.filter.outputs.chrome == 'true') }}
@@ -360,14 +360,14 @@ jobs:
     needs: [plan, wasm]
     if: ${{ !cancelled() && needs.plan.outputs.run_web == 'true' && (needs.wasm.result == 'success' || needs.wasm.result == 'skipped') }}
     permissions: *cache-writer
-    name: Vitest (${{ (matrix.shard == 'node' || matrix.shard == 'ui' || matrix.shard == 'browser' || startsWith(matrix.shard, 'changed-')) && matrix.shard || format('{0}/6', matrix.shard) }})
+    name: Vitest (${{ (matrix.shard == 'fast' || matrix.shard == 'browser' || startsWith(matrix.shard, 'changed-')) && matrix.shard || format('{0}/6', matrix.shard) }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        # Full runs: six integration shards plus `node`, `ui`, `browser`.
-        # Routine web PRs: four `--changed` lanes (`changed-node`, `changed-ui`, `changed-browser`, `changed-integration`).
+        # Full runs: six integration shards plus `fast` (`node` + `ui`) and `browser`.
+        # Routine web PRs: three `--changed` lanes (`changed-fast`, `changed-browser`, `changed-integration`).
         shard: ${{ fromJSON(needs.plan.outputs.vitest_shards) }}
     env: &test-env
       VP_REMOTE_CACHE: *publish-cache
@@ -379,8 +379,8 @@ jobs:
           fetch-depth: ${{ startsWith(matrix.shard, 'changed-') && '0' || '1' }}
       - uses: ./.github/actions/setup-node-with-deps
         with:
-          # Only `node` / `changed-node` run repo-wide `scripts` tests that touch other workspaces.
-          workspace-filter: ${{ (matrix.shard != 'node' && matrix.shard != 'changed-node') && 'cubby @cubby/web...' || '' }}
+          # Only `fast` / `changed-fast` run repo-wide `scripts` tests that touch other workspaces.
+          workspace-filter: ${{ (matrix.shard != 'fast' && matrix.shard != 'changed-fast') && 'cubby @cubby/web...' || '' }}
       - name: Setup Chromium
         if: matrix.shard == 'browser' || matrix.shard == 'changed-browser'
         uses: ./.github/actions/setup-playwright
@@ -393,7 +393,7 @@ jobs:
           VP_REMOTE_CACHE: ${{ inputs.fresh-tests && 'off' || env.VP_REMOTE_CACHE }}
           SHARD: ${{ matrix.shard }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          CUBBY_VITEST_SHARD: ${{ (!startsWith(matrix.shard, 'changed-') && matrix.shard != 'node' && matrix.shard != 'ui' && matrix.shard != 'browser') && format('{0}/6', matrix.shard) || '' }}
+          CUBBY_VITEST_SHARD: ${{ (!startsWith(matrix.shard, 'changed-') && matrix.shard != 'fast' && matrix.shard != 'browser') && format('{0}/6', matrix.shard) || '' }}
         run: |
           if [[ "$SHARD" == changed-* ]]; then
             base_sha=""
@@ -403,17 +403,19 @@ jobs:
             if [[ -z "$base_sha" ]]; then
               echo "::warning::Could not resolve PR merge-base ($PR_BASE_SHA); falling back to full suite for $SHARD."
               case "$SHARD" in
-                changed-node) pnpm exec vp run vitest-node ;;
-                changed-ui) pnpm exec vp run vitest-ui ;;
+                changed-fast)
+                  pnpm exec vp run vitest-node
+                  pnpm exec vp run vitest-ui
+                  ;;
                 changed-browser) pnpm exec vp run vitest-browser ;;
                 changed-integration) CUBBY_TASK=1 pnpm --dir apps/web run test:postgres ;;
               esac
               exit 0
             fi
             case "$SHARD" in
-              changed-node)
+              changed-fast)
                 CUBBY_TASK=1 pnpm --dir apps/web exec vp test run \
-                  --project mcp-contract --project unit --project scripts --project packages \
+                  --project mcp-contract --project unit --project ui --project scripts --project packages \
                   --changed="$base_sha" --passWithNoTests
                 # Filesystem-scanning and generated-file audits are invisible to Vitest's import graph.
                 CUBBY_TASK=1 pnpm --dir apps/web exec vp test run \
@@ -423,10 +425,6 @@ jobs:
                   src/lib/http-route-template.unit.test.ts \
                   src/server/mcp/doc-mcp-pointers.unit.test.ts \
                   tooling/checks/tsconfig-split.test.ts
-                ;;
-              changed-ui)
-                CUBBY_TASK=1 pnpm --dir apps/web exec vp test run \
-                  --project ui --changed="$base_sha" --passWithNoTests
                 ;;
               changed-browser)
                 CUBBY_TASK=1 pnpm --dir apps/web exec vp test run \
@@ -446,8 +444,11 @@ jobs:
                 fi
                 ;;
             esac
+          elif [[ "$SHARD" == "fast" ]]; then
+            pnpm exec vp run vitest-node
+            pnpm exec vp run vitest-ui
           else
-            pnpm exec vp run vitest-${{ (matrix.shard == 'node' || matrix.shard == 'ui' || matrix.shard == 'browser') && matrix.shard || 'integration' }}
+            pnpm exec vp run vitest-${{ matrix.shard == 'browser' && 'browser' || 'integration' }}
           fi
       - name: Upload Vitest failure diagnostics
         if: failure()
@@ -462,7 +463,7 @@ jobs:
           retention-days: 7
 
   playwright:
-    name: Playwright (${{ format('{0}/6', matrix.shard) }})
+    name: Playwright (${{ format('{0}/4', matrix.shard) }})
     needs: [plan, wasm]
     if: ${{ !cancelled() && needs.plan.outputs.run_web == 'true' && (needs.wasm.result == 'success' || needs.wasm.result == 'skipped') }}
     permissions: *cache-writer
@@ -471,7 +472,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4]
     env: *test-env
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -485,7 +486,7 @@ jobs:
       - name: Run Playwright shard
         env:
           VP_REMOTE_CACHE: ${{ inputs.fresh-tests && 'off' || env.VP_REMOTE_CACHE }}
-          CUBBY_E2E_SHARD: ${{ format('{0}/6', matrix.shard) }}
+          CUBBY_E2E_SHARD: ${{ format('{0}/4', matrix.shard) }}
         run: pnpm exec vp run e2e
       - name: Upload Playwright failure traces
         if: failure()
@@ -500,7 +501,7 @@ jobs:
     permissions: *cache-writer
     env:
       VP_REMOTE_CACHE: *publish-cache
-    name: Chrome capture (${{ matrix.shard }}/3)
+    name: Chrome capture (${{ matrix.shard }}/2)
     needs: [plan, wasm]
     if: ${{ !cancelled() && needs.plan.outputs.chrome == 'true' && (needs.wasm.result == 'success' || needs.wasm.result == 'skipped') }}
     runs-on: ubuntu-latest
@@ -508,7 +509,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/setup-node-with-deps
@@ -520,7 +521,7 @@ jobs:
           package: "@cubby/chrome"
           browser-mode: no-shell
       - name: Build and test Chrome capture
-        run: pnpm --dir apps/chrome test --shard=${{ matrix.shard }}/3
+        run: pnpm --dir apps/chrome test --shard=${{ matrix.shard }}/2
       - name: Upload Playwright failure traces
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -653,16 +654,13 @@ jobs:
             ${{ needs.plan.outputs.run_web == 'false' && 'playwright,' || '' }}
 
   # Informative only, outside `CI passed` and allowed to fail: the purchase
-  # agent driven through the browser against a scripted model and gateway,
-  # and on dispatch the live Email decisions. Both wait for the gate.
+  # agent driven through the browser against a scripted model and gateway runs
+  # in parallel so it does not add a 7-minute tail after `CI passed`; on
+  # dispatch the paid live Email eval still waits for the gate.
   purchase-import:
     name: E2E tests (purchase import agent, optional)
-    needs: [plan, ci-passed]
-    if: needs.ci-passed.result == 'success' && needs.plan.outputs.purchase == 'true'
-    concurrency:
-      group: cubby-informational-ci
-      cancel-in-progress: false
-      queue: max
+    needs: [plan, wasm]
+    if: ${{ !cancelled() && (needs.wasm.result == 'success' || needs.wasm.result == 'skipped') && needs.plan.outputs.purchase == 'true' }}
     continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 15
