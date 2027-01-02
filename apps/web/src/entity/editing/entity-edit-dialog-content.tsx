@@ -28,7 +28,7 @@ import { z } from "zod";
 
 import { readRecordField } from "~/entity/entity-references";
 import { entityMetadata } from "~/entity/metadata";
-import { getAppErrorDetails, type UnparsedError } from "~/lib/error-utils";
+import { getAppErrorDetails } from "~/lib/error-utils";
 import { useNavigationGuard } from "~/lib/hooks/use-navigation-guard";
 import { toastMutationWarnings } from "~/lib/recompute-summary";
 import { firstInvalidControl, FormWrapper } from "~/ui/forms/form-utils";
@@ -633,7 +633,7 @@ async function runEntityEditSubmit<E extends EditableEntity>({
       try {
         if (!result.result) {
           throw new Error(
-            `${request.entity} ${request.operation} returned no entity result.`,
+            `${String(request.entity)} ${request.operation} returned no entity result.`,
           );
         }
         toast.success(presentation.successMessage(result.result));
