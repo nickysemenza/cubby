@@ -42,7 +42,7 @@ import { nothingDueSql } from "~/domains/purchase-money/server/repo/open-order-c
 import { loadProtectedExpenseIds } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import type { Database } from "~/server/db/database";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
-import { notDeleted } from "~/server/db/helpers/predicates";
+import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
@@ -427,7 +427,10 @@ export async function loadDuplicatePurchaseCandidates(
         p.date,
         coalesce(
           p."statedTotalMinor",
-          sum(e."costMinor") FILTER (WHERE e."economicRole" = ${vendorRole})
+          sum(e."costMinor") FILTER (
+            WHERE e."economicRole" = ${vendorRole}
+              AND ${sql.raw(actualExpenseSql("e"))}
+          )
         ) AS effective_total_minor,
         EXISTS (
           SELECT 1
@@ -516,6 +519,7 @@ export async function loadDuplicatePurchaseCandidates(
         lineKind: expense.lineKind,
         economicRole: expense.economicRole,
         cost: expense.cost,
+        future: expense.future,
         bookingTransactionCode: expense.bookingTransactionCode,
         productId: expense.productId,
         projectId: expense.projectId,
@@ -548,7 +552,7 @@ export async function loadDuplicatePurchaseCandidates(
     const lines = expensesBy.get(row.id) ?? [];
     const itemizedVendorSumMinor = lines.reduce(
       (acc, line) =>
-        line.economicRole === "vendor" && line.cost !== null
+        !line.future && line.economicRole === "vendor" && line.cost !== null
           ? acc + line.cost
           : acc,
       0n,

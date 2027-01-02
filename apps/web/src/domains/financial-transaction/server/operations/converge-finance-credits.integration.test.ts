@@ -975,24 +975,48 @@ describe("finance credit convergence", () => {
       await convergeTargetedFinance(ctx.db, {
         vendorIds: [vendor.id],
       });
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy).toHaveBeenCalledWith(ctx.db, unpaidOrder.id);
+
+      // Even with > 100 unallocated Purchases at a single vendor, purchase +
+      // vendor hints must invoke splitOrderPayments once per vendor and must
+      // not mark the targeted pass incomplete.
+      spy.mockClear();
+      for (let i = 0; i < 102; i++) {
+        await insert(ctx.db, "purchase", {
+          vendorId: vendor.id,
+          date: "2026-10-04",
+          statedTotal: 1_000n,
+        });
+      }
+      const wideResult = await convergeTargetedFinance(ctx.db, {
+        purchaseIds: [unpaidOrder.id],
+        vendorIds: [vendor.id],
+      });
+      expect(wideResult.incomplete).toBe(false);
+      expect(spy).toHaveBeenCalledTimes(1);
       expect(spy).toHaveBeenCalledWith(ctx.db, unpaidOrder.id);
     } finally {
       spy.mockRestore();
     }
   });
 
-  it("ignores planned future expenses when computing fallback purchase totals for targeted duplicate convergence", async () => {
+  it("ignores planned future expenses when computing fallback purchase totals in both targeted scope and candidate loader", async () => {
     const vendor = await insert(ctx.db, "vendor", {
       name: "Synthetic Future Fallback Vendor",
     });
+    const account = await createRepoIdentity(ctx, "financialAccount", {
+      name: "Synthetic Future Fallback Card",
+      identity: { kind: "cash" },
+    });
 
-    const settled = await insert(ctx.db, "purchase", {
+    const unpaidWithFuture = await insert(ctx.db, "purchase", {
       vendorId: vendor.id,
       date: "2026-06-15",
       statedTotal: null,
     });
     await insert(ctx.db, "expense", {
-      purchaseId: settled.id,
+      purchaseId: unpaidWithFuture.id,
       date: "2026-06-15",
       name: "Synthetic Future Fallback Vendor",
       cost: 10_000n,
@@ -1003,9 +1027,9 @@ describe("finance credit convergence", () => {
       trade: "other",
       future: false,
     });
-    // Planned future installment on the settled purchase must not inflate total_minor.
+    // Planned future installment on the unpaid purchase must not inflate total_minor.
     await insert(ctx.db, "expense", {
-      purchaseId: settled.id,
+      purchaseId: unpaidWithFuture.id,
       date: "2026-07-15",
       name: "Planned future installment",
       cost: 5_000n,
@@ -1017,12 +1041,52 @@ describe("finance credit convergence", () => {
       future: true,
     });
 
-    const spy = vi
-      .spyOn(financeDuplicateConvergence, "loadDuplicatePurchaseCandidates")
-      .mockResolvedValue([]);
+    // Settled twin on the same day with 10,000 actual total must match the unpaid
+    // purchase in loadDuplicatePurchaseCandidates.
+    const settledTwin = await insert(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-06-15",
+      statedTotal: 10_000n,
+    });
+    const tx = await insert(ctx.db, "financialTransaction", {
+      accountId: account.entityId,
+      postedDate: "2026-06-15",
+      amount: 10_000n,
+      kind: "purchase",
+      status: "posted",
+      merchant: "Synthetic Future Fallback Vendor",
+    });
+    await insertPurchaseEventRows(ctx.db, "FinancialTransactionAllocation", {
+      transactionId: tx.id,
+      purchaseId: settledTwin.id,
+      amountMinor: 10_000n,
+    });
+
+    const loaded =
+      await financeDuplicateConvergence.loadDuplicatePurchaseCandidates(
+        ctx.db,
+        {
+          total: 10_000n,
+          from: "2026-06-13",
+          to: "2026-06-17",
+        },
+      );
+    expect(loaded.map((c) => c.id).sort()).toEqual(
+      [settledTwin.id, unpaidWithFuture.id].sort(),
+    );
+    const unpaidCandidate = loaded.find((c) => c.id === unpaidWithFuture.id);
+    expect(unpaidCandidate?.statedTotalMinor).toBe(10_000n);
+    expect(unpaidCandidate?.itemizedVendorSumMinor).toBe(10_000n);
+
+    // Targeted convergence calls the real loader with the 10_000n scope and
+    // finds both purchases.
+    const spy = vi.spyOn(
+      financeDuplicateConvergence,
+      "loadDuplicatePurchaseCandidates",
+    );
     try {
       await convergeTargetedFinance(ctx.db, {
-        purchaseIds: [settled.id],
+        purchaseIds: [unpaidWithFuture.id],
       });
       expect(spy).toHaveBeenCalledWith(
         ctx.db,

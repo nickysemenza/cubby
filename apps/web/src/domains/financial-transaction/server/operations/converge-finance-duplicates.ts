@@ -1080,73 +1080,52 @@ async function convergeTargetedSplitOrderPayments(
   actor: ReturnType<typeof systemActor>,
 ): Promise<boolean> {
   const q = repositoryQueries(db);
-  let incomplete = false;
-  const splitTargetIds = new Set<string>();
-  const vendorHintSet = new Set<string>(vendorIds);
+  // splitOrderPayments(db, recheck) scans all open split-order candidates for
+  // recheck's vendor, so one live representative Purchase per distinct vendor
+  // covers both purchase hints and vendor-only hints without repeated scans.
+  const representativeByVendor = new Map<string, string>();
+  const remainingVendorHints = new Set<string>(vendorIds);
 
   if (purchaseIds.length) {
     const { rows: relatedOrders } = await q.execute<{
       id: string;
       vendor_id: string | null;
-      date: string | null;
     }>(sql`
       SELECT
         p.id::text AS id,
-        p."vendorId"::text AS vendor_id,
-        p.date::text AS date
+        p."vendorId"::text AS vendor_id
       FROM "Purchase" p
       WHERE ${notDeleted("p")}
         AND p.id = ANY(${uuidArrayParam(purchaseIds)})
     `);
-    const purchaseOnlyVendors = new Set<string>();
-    const dates: string[] = [];
     for (const row of relatedOrders) {
-      splitTargetIds.add(row.id);
-      if (row.vendor_id && !vendorHintSet.has(row.vendor_id)) {
-        purchaseOnlyVendors.add(row.vendor_id);
+      if (!row.vendor_id) continue;
+      if (!representativeByVendor.has(row.vendor_id)) {
+        representativeByVendor.set(row.vendor_id, row.id);
       }
-      if (row.date) dates.push(row.date);
-    }
-    if (purchaseOnlyVendors.size && dates.length) {
-      dates.sort();
-      const minDate = shiftPlainDate(dates[0]!, -14);
-      const maxDate = shiftPlainDate(dates.at(-1)!, 14);
-      const { rows: sameVendorUnpaid } = await q.execute<{ id: string }>(sql`
-        SELECT p.id::text AS id
-        FROM "Purchase" p
-        WHERE ${notDeleted("p")}
-          AND p."vendorId" = ANY(${uuidArrayParam([...purchaseOnlyVendors])})
-          AND p.date BETWEEN ${minDate}::date AND ${maxDate}::date
-          AND NOT EXISTS (
-            SELECT 1 FROM "FinancialTransactionAllocation" fa
-            WHERE fa."purchaseId" = p.id AND ${notDeleted("fa")}
-          )
-        LIMIT 101
-      `);
-      if (sameVendorUnpaid.length > 100) incomplete = true;
-      for (const row of sameVendorUnpaid.slice(0, 100))
-        splitTargetIds.add(row.id);
+      remainingVendorHints.delete(row.vendor_id);
     }
   }
 
-  if (vendorHintSet.size) {
-    const { rows: vendorUnpaid } = await q.execute<{ id: string }>(sql`
-      SELECT p.id::text AS id
+  if (remainingVendorHints.size) {
+    const { rows: vendorRepresentatives } = await q.execute<{
+      vendor_id: string;
+      id: string;
+    }>(sql`
+      SELECT DISTINCT ON (p."vendorId")
+        p."vendorId"::text AS vendor_id,
+        p.id::text AS id
       FROM "Purchase" p
       WHERE ${notDeleted("p")}
-        AND p."vendorId" = ANY(${uuidArrayParam([...vendorHintSet])})
-        AND NOT EXISTS (
-          SELECT 1 FROM "FinancialTransactionAllocation" fa
-          WHERE fa."purchaseId" = p.id AND ${notDeleted("fa")}
-        )
-      ORDER BY p.date DESC NULLS LAST, p.id
-      LIMIT 101
+        AND p."vendorId" = ANY(${uuidArrayParam([...remainingVendorHints])})
+      ORDER BY p."vendorId", p.date DESC NULLS LAST, p.id
     `);
-    if (vendorUnpaid.length > 100) incomplete = true;
-    for (const row of vendorUnpaid.slice(0, 100)) splitTargetIds.add(row.id);
+    for (const row of vendorRepresentatives) {
+      representativeByVendor.set(row.vendor_id, row.id);
+    }
   }
 
-  for (const targetId of splitTargetIds) {
+  for (const targetId of representativeByVendor.values()) {
     const proposedList = await splitOrderPayments(
       db,
       parseEntityId("purchase", targetId),
@@ -1157,7 +1136,7 @@ async function convergeTargetedSplitOrderPayments(
       );
     }
   }
-  return incomplete;
+  return false;
 }
 
 async function convergeTargetedTwinTransactions(

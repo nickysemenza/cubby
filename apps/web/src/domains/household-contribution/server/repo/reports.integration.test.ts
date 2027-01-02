@@ -16,6 +16,7 @@ import { updatePurchase } from "~/domains/purchase/server/repo/purchase";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { expense, financialAccount } from "~/server/db/schema";
+import { drainStoredDerived } from "~/server/testing/derived-refresh";
 
 import { loadExpenseAllocations } from "./allocation";
 import { refreshExpenseContributions } from "./expense-contribution-store";
@@ -832,6 +833,7 @@ describe("household contribution reports", () => {
       expCancelOrigId,
       expCancelRevId,
     ]);
+    await drainStoredDerived(ctx.db);
 
     await unwrapDb(ctx.db).execute(sql`
       UPDATE "Expense" SET "productQuantityUnit" = ${productQuantityUnitSchema.enum.kilogram}
