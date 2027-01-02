@@ -16,7 +16,7 @@ import { not, present } from "~/server/generic/data-quality/repo/rules";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
-const SHIPMENT_QUALITY_RULES_VERSION = 6;
+const SHIPMENT_QUALITY_RULES_VERSION = 7;
 
 export const shipmentChecks = defineStoredEntityChecks({
   entity: "shipment",
@@ -43,10 +43,12 @@ export const shipmentChecks = defineStoredEntityChecks({
     shipment_tracking_progress: {
       pass: {
         custom: {
-          label: "has a movement event and a delivered event",
+          label: "has a dated movement event and a dated delivered event",
           test: (r) =>
-            r.events.some(movement) &&
-            r.events.some((event) => event.kind === "delivered"),
+            r.events.some((event) => movement(event) && dated(event)) &&
+            r.events.some(
+              (event) => event.kind === "delivered" && dated(event),
+            ),
         },
       },
     },

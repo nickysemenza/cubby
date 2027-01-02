@@ -1,10 +1,12 @@
 import {
   type DataCheck,
   dataCheck,
+  dataCheckEntity,
   dataCheckExemptible,
   dataChecksByEntity,
   dataException,
   type DataQuality,
+  type DataQualityBlankReason,
   type DataQualityException,
   dataCheckFacet,
   dataCheckKind,
@@ -14,6 +16,7 @@ import {
   dataCheckTier,
   dataCheckWeight,
   dataExceptionReasonLabel,
+  qualityScoringOptionsFor,
   scoredEntities,
   type QualityTerm,
   qualityStatusOf,
@@ -96,14 +99,22 @@ const exceptionOf = (
 /** What is missing, for a client to show verbatim. */
 const missingSummary = (
   terms: ReadonlyArray<QualityTerm & { check: DataCheck }>,
+  score: number | null,
+  blankReason: DataQualityBlankReason | null,
 ) => {
   const gaps = terms.filter((term) => term.state === "gap");
   if (gaps.length > 0)
     return `${gaps.length} unresolved: ${gaps.map((term) => dataCheckLabel[term.check]).join(", ")}.`;
+  if (score === 100)
+    return "Nothing is missing from the checks defined for this record.";
+  if (blankReason === "all_exempt" || terms.some((term) => term.state === "excepted"))
+    return "No open checks. Exempt checks are excluded from the score.";
+  if (blankReason === "not_checked")
+    return "Result was not checked yet.";
+  if (blankReason === "waiting")
+    return "Waiting to finish before scoring.";
   if (terms.length === 0)
     return "No applicable checks: quality is not assessed.";
-  if (terms.some((term) => term.state === "excepted"))
-    return "No open checks. Exempt checks are excluded from the score.";
   return terms.some((term) => term.assessed)
     ? "Nothing is missing from the checks defined for this record."
     : "No applicable assessed checks: quality is not assessed. Diagnostics remain visible below.";
@@ -123,6 +134,7 @@ export const buildQualityBreakdown = (
   unresolvedChecks: readonly DataCheck[],
   activeExceptions: readonly DataCheck[],
   recorded: readonly DataQualityException[] = [],
+  entity?: ScoredEntity,
 ): z.infer<typeof qualityBreakdown> => {
   const reasons = new Map(
     recorded
@@ -140,7 +152,12 @@ export const buildQualityBreakdown = (
     ],
     activeExceptions,
   );
-  const counts = qualityCompleteness(terms);
+  const resolvedEntity =
+    entity ?? (expectedChecks[0] ? dataCheckEntity[expectedChecks[0]] : undefined);
+  const scoring = resolvedEntity
+    ? qualityScoringOptionsFor(resolvedEntity)
+    : undefined;
+  const counts = qualityCompleteness(terms, scoring);
   const scoreHalved = counts.halved;
   const hasDefect = terms.some((term) => term.defect && term.state === "gap");
   const scoreCap =
@@ -151,13 +168,13 @@ export const buildQualityBreakdown = (
       : null;
   return qualityBreakdown.parse({
     ...counts,
-    status: qualityStatusOf(terms),
+    status: qualityStatusOf(terms, scoring),
     scoreHalved,
     weightedScore: null,
     scoreCap,
     expectedWeight: counts.totalWeight,
     satisfiedWeight: counts.earnedWeight,
-    summary: missingSummary(terms),
+    summary: missingSummary(terms, counts.score, counts.blankReason),
     checks: terms.map(({ check, state }) => {
       const exceptionReasons = exceptionReasonsFor(check)
         .filter((reason) => !isWaitingQualityReason(reason, check))
@@ -171,6 +188,7 @@ export const buildQualityBreakdown = (
               terms.map((term) =>
                 term.check === check ? { ...term, state: "excepted" } : term,
               ),
+              scoring,
             ).score
           : undefined;
       return {
@@ -274,6 +292,7 @@ const breakdownOf = async (
       )
       .map((exception) => dataCheck.parse(exception.check)),
     evaluation.exceptions,
+    entity,
   );
 };
 

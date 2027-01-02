@@ -651,7 +651,7 @@ describe("data quality: numeric score sort and score bands", () => {
       band: null,
     });
 
-    // 3. Defect-only system entity (spendingCategory): clean -> not_assessed + null; open defect -> defect + null.
+    // 3. Defect-only system entity (spendingCategory): clean -> complete + 100; open defect -> defect + null.
     const req = requireActor(
       createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
     );
@@ -676,9 +676,9 @@ describe("data quality: numeric score sort and score bands", () => {
     );
     await publishQualityFixtures(ctx.db, "spendingCategory");
     await expectScoreParity("spendingCategory", catCleanId, {
-      score: null,
-      status: "not_assessed",
-      band: null,
+      score: 100,
+      status: "complete",
+      band: "complete",
     });
 
     // Flip one defect check to gap on spendingCategory -> defect + null score + defect band.

@@ -19,8 +19,14 @@ const loadImageJobQualityRecords = qualityRecords(
   },
 );
 
+const FINISHED_IMAGE_JOB_STATES = [
+  imageProcessingJobState.enum.ready,
+  imageProcessingJobState.enum.skipped,
+  imageProcessingJobState.enum.failed,
+] as const;
+
 /** Bump when the rules or their declared scoring metadata change. */
-const IMAGE_JOB_QUALITY_RULES_VERSION = 3;
+const IMAGE_JOB_QUALITY_RULES_VERSION = 4;
 
 export const imageJobChecks = defineStoredEntityChecks({
   entity: "imageJob",
@@ -29,22 +35,25 @@ export const imageJobChecks = defineStoredEntityChecks({
   load: loadImageJobQualityRecords,
   facts: { supersededAt: "replacement job" },
   checks: {
-    // Waiting or leased work is operational state, not a quality gap.
+    // Waiting, queued, or leased jobs have not finished yet, so they stay
+    // unscored (blank) until they reach a terminal state. Superseded jobs are
+    // replaced history and neither fail nor claim 100/100.
     image_job_failed: {
+      when: {
+        supersededAt: null,
+        state: FINISHED_IMAGE_JOB_STATES,
+      },
       pass: {
-        any: [
-          { supersededAt: present },
-          { state: not(imageProcessingJobState.enum.failed) },
-        ],
+        state: not(imageProcessingJobState.enum.failed),
       },
     },
     image_job_unexplained_skip: {
+      when: {
+        supersededAt: null,
+        state: imageProcessingJobState.enum.skipped,
+      },
       pass: {
-        any: [
-          { state: not(imageProcessingJobState.enum.skipped) },
-          { lastError: present },
-          { resultReason: present },
-        ],
+        any: [{ lastError: present }, { resultReason: present }],
       },
     },
   },

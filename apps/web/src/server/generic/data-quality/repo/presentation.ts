@@ -1,6 +1,7 @@
 import {
   type DataCheck,
   dataCheck,
+  dataCheckEntity,
   dataException,
   type DataQuality,
   type DataQualityException,
@@ -14,6 +15,7 @@ import {
   dataCheckExemptible,
   dataQualityFacets,
   dataChecksByEntity,
+  qualityScoringOptionsFor,
   type QualityTerm,
   qualityStatusOf,
   qualityCompleteness,
@@ -55,12 +57,23 @@ export const qualityTerms = (
       : exceptions.has(check)
         ? "excepted"
         : "satisfied";
+    const scoring = qualityScoringOptionsFor(dataCheckEntity[check]);
     return {
       check,
       assessed: dataCheckAssessed[check],
       defect: dataCheckKind[check] === "defect",
       weight: dataCheckWeight[check],
       essential: dataCheckEssential[check],
+      ...(scoring.problemOnly ? { problemOnly: true } : {}),
+      ...(scoring.requiredPassCheck
+        ? {
+            requiresVerifiedResult: true,
+            ...(check === scoring.requiredPassCheck
+              ? { verifiedResult: true }
+              : {}),
+          }
+        : {}),
+      ...(scoring.waitingWhenUnassessed ? { waitingWhenUnassessed: true } : {}),
       state,
     };
   });
@@ -128,16 +141,23 @@ export const evaluateRow = (
     gaps.map((gap) => gap.check),
     activeChecks,
   );
+  const scoring = qualityScoringOptionsFor(entity);
   const facets = dataQualityFacets[entity].map((name) => ({
     name,
     status: qualityStatusOf(
       terms.filter((term) => dataCheckFacet[term.check] === name),
+      {
+        problemOnly: scoring.problemOnly,
+        ...(entity === "run" && name === "integrity"
+          ? { requiredPassCheck: scoring.requiredPassCheck }
+          : {}),
+      },
     ),
     gaps: gaps.filter((gap) => gap.facet === name),
   }));
   return {
-    status: qualityStatusOf(terms),
-    ...qualityCompleteness(terms),
+    status: qualityStatusOf(terms, scoring),
+    ...qualityCompleteness(terms, scoring),
     facets,
     gaps,
     exceptions,

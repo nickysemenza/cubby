@@ -9,7 +9,14 @@ import { type SQL } from "drizzle-orm";
 import { alias, PgDialect } from "drizzle-orm/pg-core";
 import { describe, expect, it } from "vite-plus/test";
 
-import { expense, product, purchase } from "~/server/db/schema";
+import {
+  expense,
+  imageProcessingJob,
+  product,
+  purchase,
+  run,
+  spendingCategory,
+} from "~/server/db/schema";
 
 import { storedEntryFor } from "./entry";
 import {
@@ -207,6 +214,35 @@ describe("gaps and status use published quality and waiver reasons", () => {
       >;
       expect(entityWeights[essentialCheck]).toBe(3);
     }
+
+    // Problem-only system types score 100 when every applicable check passes and NULL otherwise.
+    const catSql = render(scoreSql("spendingCategory", spendingCategory));
+    expect(catSql).toContain(
+      'WHEN s.defects = 0 AND s."activeWaivers" = 0 AND s."passedDefects" > 0 THEN 100',
+    );
+    expect(catSql).toContain("ELSE NULL END");
+    expect(catSql).not.toContain("verifiedResult");
+
+    // ImageJob uses the same problem-only SQL gate.
+    const jobSql = render(scoreSql("imageJob", imageProcessingJob));
+    expect(jobSql).toContain(
+      'WHEN s.defects = 0 AND s."activeWaivers" = 0 AND s."passedDefects" > 0 THEN 100',
+    );
+
+    // Run additionally requires run_target_outcomes to pass (`verifiedResult > 0`).
+    const runSql = render(scoreSql("run", run));
+    expect(runSql).toContain(
+      'WHEN s.defects = 0 AND s."activeWaivers" = 0 AND s."passedDefects" > 0 AND s."verifiedResult" > 0 THEN 100',
+    );
+    expect(dialect.sqlToQuery(scoreSql("run", run)).params).toContain(
+      "run_target_outcomes",
+    );
+    const runStatusRendered = render(statusSql("run", run));
+    expect(runStatusRendered).toContain("'complete'");
+    expect(runStatusRendered).toContain("'not_assessed'");
+    expect(dialect.sqlToQuery(statusSql("run", run)).params).toContain(
+      "run_target_outcomes",
+    );
   });
 });
 
