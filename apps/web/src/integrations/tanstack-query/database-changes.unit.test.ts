@@ -1,4 +1,14 @@
-import { QueryClient, QueryObserver, type Query } from "@tanstack/react-query";
+import { testShortcode } from "@cubby/schemas/testing";
+import {
+  type WorkLedgerOutput,
+  workLedgerRow,
+} from "@cubby/schemas/work-ledger";
+import {
+  InfiniteQueryObserver,
+  QueryClient,
+  QueryObserver,
+  type Query,
+} from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { ENTITY_ROOT_TAGS } from "~/contracts/cache-policy";
@@ -10,8 +20,10 @@ import { beginLocalWrite, claimLocalWrite } from "./mutation-origin";
 import {
   databaseChangeUrgency,
   invalidateDatabaseChanges,
+  invalidateOperationTags,
   matchesDatabaseChanges,
 } from "./operation-cache";
+import { overrideOperationDispatch } from "./operation-call";
 import type { OperationCacheTag } from "./operation-meta";
 
 function cached(
@@ -127,6 +139,172 @@ function stubBrowser(visibilityState: DocumentVisibilityState) {
 }
 
 describe("household change invalidation", () => {
+  it("reads only changed loaded Work records, preserves cursor boundaries and recovers unknown gaps", async () => {
+    vi.useFakeTimers();
+    stubBrowser("visible");
+    const client = new QueryClient();
+    const row = (seed: string, score: number) => {
+      const id = testShortcode("task", seed);
+      const row = workLedgerRow.parse({
+        id,
+        key: `${id}:synthetic-check`,
+        entity: "task",
+        name: seed,
+        family: "problem",
+        executor: "agent",
+        reason: "Synthetic test reason",
+        reasonKeys: [],
+        gaps: [],
+        dataQuality: null,
+        owners: [],
+        shared: true,
+        amount: null,
+        date: null,
+        link: { kind: "record" },
+        actions: [],
+        displayImages: [],
+        check: "synthetic-check",
+        priority: null,
+        rankReason: "Synthetic rank",
+        rank: { tier: 1, score },
+        resource: "Record review",
+        scoreAfter: null,
+      });
+      return { ...row, id };
+    };
+    const changed = row("Changed", 20);
+    const other = row("Other", 30);
+    const unseen = row("Unseen", 1);
+    const page = (
+      item: typeof changed,
+      cursor: string | null,
+    ): WorkLedgerOutput => ({
+      items: [item],
+      nextCursor: cursor,
+      boundary:
+        cursor && item.rank ? { ...item.rank, key: item.key } : undefined,
+      observedAt: "2026-12-31T20:00:00.000Z",
+      partial: [],
+    });
+    const ranked = cached(
+      client,
+      "workQueue.ledger",
+      { query: "task" },
+      [["task"]],
+      {
+        data: {
+          pages: [page(other, "first"), page(changed, "second")],
+          pageParams: [undefined, "first"],
+        },
+        infinite: true,
+      },
+    );
+    const demoted = { ...changed, rank: { tier: 1, score: 10 } };
+    const readPage = vi.fn(async (cursor: string | undefined) => {
+      if (cursor === "second") return page(demoted, null);
+      return page(other, null);
+    });
+    const observer = new InfiniteQueryObserver(client, {
+      queryKey: ranked.queryKey,
+      staleTime: Infinity,
+      initialPageParam: undefined as string | undefined,
+      getNextPageParam: (last: WorkLedgerOutput) =>
+        last.nextCursor ?? undefined,
+      queryFn: ({ pageParam }) => readPage(pageParam),
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    const scoped = observeCached(
+      client,
+      "workQueue.ledger",
+      { id: other.id },
+      [["task"]],
+      page(other, "unused"),
+    );
+    const readScoped = vi.fn();
+    let returned = [
+      { ...changed, name: "Updated", rank: { tier: 1, score: 40 } },
+    ];
+    let partial: string[] = [];
+    const restore = overrideOperationDispatch(async (operation, input) => {
+      readScoped(operation, input);
+      return {
+        ok: true,
+        data: {
+          items: returned,
+          nextCursor: null,
+          observedAt: "2026-12-31T20:00:00.000Z",
+          partial,
+        },
+      };
+    });
+    const stop = subscribeDatabaseChanges(client);
+    const flatten = () =>
+      client
+        .getQueryData<{ pages: WorkLedgerOutput[] }>(ranked.queryKey)
+        ?.pages.flatMap(({ items }) => items);
+    const ring = async (changes: DatabaseChanges, origin?: string) => {
+      Socket.current.ring(changes, origin);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.dynamicImportSettled();
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    try {
+      Socket.current.greet(initial, {});
+      const headers = new Headers();
+      const accept = beginLocalWrite(headers);
+      const receipt = {};
+      accept?.(receipt);
+      const tags = entityRipple("task");
+      await invalidateOperationTags(client, tags, { removeInactive: true });
+      claimLocalWrite(receipt)?.(tags);
+      expect(readPage).not.toHaveBeenCalled();
+      await ring(
+        { task: [changed.id, unseen.id] },
+        headers.get(MUTATION_ORIGIN_HEADER) ?? undefined,
+      );
+      expect(readScoped.mock.calls).toEqual([
+        ["workQueue.ledger", { id: changed.id, query: "task" }],
+      ]);
+      expect(flatten()).toEqual([returned[0], other]);
+      expect(readPage).not.toHaveBeenCalled();
+      expect(scoped.read).not.toHaveBeenCalled();
+      expect(client.getQueryData(ranked.queryKey)).toMatchObject({
+        pages: [{ nextCursor: "first" }, { nextCursor: "second" }],
+        pageParams: [undefined, "first"],
+      });
+
+      returned = [];
+      partial = ["Synthetic source unavailable."];
+      await ring({ task: [changed.id] });
+      expect(flatten()?.map(({ name }) => name)).toEqual(["Updated", "Other"]);
+
+      returned = [demoted];
+      partial = [];
+      await ring({ task: [changed.id] });
+      expect(flatten()).toEqual([other]);
+      expect(readPage).not.toHaveBeenCalled();
+      await observer.fetchNextPage();
+      expect(readPage.mock.calls).toEqual([["second"]]);
+      expect(flatten()).toEqual([other, demoted]);
+
+      await ring({ task: null });
+      expect(readPage.mock.calls).toEqual([["second"], [undefined]]);
+      Socket.current.ring({ task: [changed.id] }, undefined, latest, initial);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(readPage.mock.calls).toEqual([
+        ["second"],
+        [undefined],
+        [undefined],
+      ]);
+    } finally {
+      stop();
+      restore();
+      unsubscribe();
+      scoped.unsubscribe();
+      client.clear();
+    }
+  });
+
   it("narrows detail, report and connection reads while retaining lists, counts and null ripples", () => {
     const client = new QueryClient();
     const detailA = cached(
