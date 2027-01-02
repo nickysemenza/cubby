@@ -10,7 +10,6 @@ import {
   shortcodeEntities,
   type ShortcodeEntity,
 } from "@cubby/schemas/entity-manifest";
-import { entitySummary } from "@cubby/schemas/entity-summary";
 import { fieldEmptyReason } from "@cubby/schemas/field-envelope";
 import {
   type FieldResolutions,
@@ -100,9 +99,8 @@ async function resolutionSql(
   chain: GeneratedInherit,
   alias: string,
 ): Promise<SQL> {
-  const model = entityFieldByKey(entity, field);
-  if (!model?.resolution)
-    throw new Error(`${entity}.${field} has no resolution model`);
+  // A field that declares no reset keeps its own value for good.
+  const canReset = entityFieldByKey(entity, field)?.resolution != null;
   const own = inheritedOwnAssignmentSql(entity, field, alias);
   const source = sql`facts.fallback->${decisionKeys.source}`;
   const sourceId = sql`${source}->>${sourceKeys.entityId}`;
@@ -113,18 +111,6 @@ async function resolutionSql(
       return sql`WHEN ${sourceKind} = ${target} THEN (SELECT jsonb_build_object(${sourceKeys.entityKind}::text, ${target}::text, ${sourceKeys.entityId}::text, ${table.shortcode}, ${sourceKeys.name}::text, ${await labelSql(target, "r")}) FROM ${from} WHERE ${table.id} = (${sourceId})::uuid AND ${notDeleted(table)})`;
     }),
   );
-  const hierarchy = chain.from.find((item) => item.kind === "hierarchy");
-  const sourceLabel = sql`CASE ${sql.join(
-    sourceEntities(entity, chain).map((target) => {
-      const label = entitySummary[target].singular;
-      return sql`WHEN ${sourceKind} = ${target} THEN ${
-        target === entity && hierarchy
-          ? sql`CASE WHEN ${sourceId} = ${column(alias, hierarchy.parentColumn)}::text THEN ${`Parent ${label.toLowerCase()}`} ELSE ${`Ancestor ${label.toLowerCase()}`} END`
-          : sql`${`${label} default`}`
-      }`;
-    }),
-    sql` `,
-  )} ELSE ${chain.reference === null ? `No ${model.label.toLowerCase()} source` : "Unassigned"} END`;
   const stored = publicValue(chain, sql`facts.stored`);
   const value = publicValue(chain, sql`facts.value`);
   const fallback = publicValue(
@@ -139,10 +125,8 @@ async function resolutionSql(
   ) SELECT jsonb_build_object(
     ${resolutionKeys.mode}::text, CASE WHEN facts.explicit THEN CASE WHEN facts.stored IS NULL OR facts.stored = 'null'::jsonb THEN ${sqlEnumConstant(mode, mode.enum.none)} ELSE ${sqlEnumConstant(mode, mode.enum.explicit)} END ELSE ${sqlEnumConstant(mode, mode.enum.inherit)} END,
     ${resolutionKeys.storedValue}::text, ${stored}, ${resolutionKeys.value}::text, ${value}, ${resolutionKeys.fallbackValue}::text, ${fallback},
-    ${resolutionKeys.source}::text, CASE WHEN facts.explicit THEN ${`${entitySummary[entity].singular} override`} ELSE ${sourceLabel} END,
     ${resolutionKeys.sourceEntity}::text, CASE WHEN facts.explicit THEN NULL ELSE CASE ${sql.join(identities, sql` `)} END END,
-    ${resolutionKeys.matchesFallback}::text, facts.explicit AND facts.stored IS NOT NULL AND facts.stored <> 'null'::jsonb AND COALESCE(facts.stored = facts.fallback->${decisionKeys.value}, false),
-    ${resolutionKeys.canReset}::text, facts.explicit AND ${model.resolution.none ? sql`true` : sql`facts.fallback->>${decisionKeys.kind} = ${decision.shape.kind.value}`}
+    ${resolutionKeys.canReset}::text, facts.explicit AND ${canReset}
   ) || CASE WHEN NOT facts.explicit AND facts.fallback->>'reason' IN (${sqlEnumConstant(fieldEmptyReason, fieldEmptyReason.enum.explicit_none)}, ${sqlEnumConstant(fieldEmptyReason, fieldEmptyReason.enum.not_applicable)})
     THEN jsonb_build_object(${resolutionKeys.emptyReason}::text, facts.fallback->>'reason') ELSE '{}'::jsonb END
   FROM facts)`;

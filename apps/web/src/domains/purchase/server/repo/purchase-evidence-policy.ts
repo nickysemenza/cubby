@@ -42,7 +42,6 @@ import {
 import {
   type ChainInputs,
   chainSourceEntitySql,
-  chainSourceLabelSql,
   chainValueSql,
 } from "~/server/db/computed/declared-chain";
 import type { Database } from "~/server/db/database";
@@ -128,7 +127,6 @@ const evidenceFieldResolutionsSql = (values: {
   stored: SQL;
   value: SQL;
   fallback: SQL;
-  source: SQL;
   sourceEntity: SQL;
   allocated?: SQL;
   /** A fenced relation the values read instead of re-inlining shared inputs. */
@@ -137,10 +135,9 @@ const evidenceFieldResolutionsSql = (values: {
   SELECT jsonb_build_object('itemizationExpectation',jsonb_build_object(
     'mode',CASE WHEN policy.allocated THEN ${sqlEnumConstant(fieldResolutionSchema.shape.mode, fieldResolutionSchema.shape.mode.enum.allocated)} WHEN policy.stored IS NOT NULL THEN ${sqlEnumConstant(fieldResolutionSchema.shape.mode, fieldResolutionSchema.shape.mode.enum.explicit)} ELSE ${sqlEnumConstant(fieldResolutionSchema.shape.mode, fieldResolutionSchema.shape.mode.enum.inherit)} END,
     'storedValue',policy.stored,'value',policy.value,'fallbackValue',policy.fallback,
-    ${"source"}::text,policy.source,'sourceEntity',policy."sourceEntity",
-    'matchesFallback',policy.value IS NOT DISTINCT FROM policy.fallback,'canReset',policy.stored IS NOT NULL
+    'sourceEntity',policy."sourceEntity",'canReset',policy.stored IS NOT NULL
   )) FROM (SELECT ${values.stored} AS stored,${values.value} AS value,${values.fallback} AS fallback,
-    ${values.source} AS source,${values.sourceEntity} AS "sourceEntity",${values.allocated ?? sql`false`} AS allocated
+    ${values.sourceEntity} AS "sourceEntity",${values.allocated ?? sql`false`} AS allocated
     ${values.facts ? sql`FROM ${values.facts}` : sql``}) policy
 )`;
 
@@ -159,8 +156,6 @@ export const vendorEvidenceFieldResolutionsSql = (
     stored,
     value: vendorItemizationPolicySql(alias),
     fallback: implied,
-    source: sql`CASE WHEN ${stored} IS NOT NULL THEN 'vendor override'
-      WHEN ${implied} IS NOT NULL THEN 'order evidence' ELSE 'unclassified policy' END`,
     sourceEntity: sql`NULL::jsonb`,
   });
 };
@@ -190,12 +185,6 @@ export const purchaseEvidenceFieldResolutionsSql = (
     stored: column(alias, "itemizationExpectation"),
     value: purchaseItemizationExpectationSql(alias),
     fallback: purchaseEvidenceFallbackSql(alias),
-    source: chainSourceLabelSql(
-      "purchase",
-      "itemizationExpectation",
-      inputs,
-      sql`'unclassified policy'`,
-    ),
     // The explanation names what the Purchase would inherit, even under an
     // override, so a reset preview shows where the value would come from.
     sourceEntity: chainSourceEntitySql(
@@ -733,10 +722,6 @@ export const financialTransactionEvidenceFieldResolutionsSql = (
     ),
     fallback: transactionEvidenceExpectation(reimbursed, policy),
     allocated: sql`ep_ft_policy.reimbursed`,
-    source: sql`CASE WHEN ep_ft_policy.reimbursed THEN 'reviewed reimbursement'
-      WHEN ${stored} IS NOT NULL THEN 'transaction override'
-      WHEN ep_ft_policy.linked IS NOT NULL THEN 'linked purchase policies'
-      WHEN ep_ft_policy."categorySource" IS NOT NULL THEN 'spending category policy' ELSE 'unclassified policy' END`,
     sourceEntity: sql`CASE WHEN ep_ft_policy.reimbursed THEN NULL WHEN ep_ft_policy.linked IS NOT NULL THEN ${linkedPurchaseItemizationSourceSql(alias, purchaseOverride)} ELSE ep_ft_policy."categorySource" END`,
   });
 };

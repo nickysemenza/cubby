@@ -236,12 +236,6 @@ type EntityFieldChain = Readonly<{
     reads: string;
     hierarchy?: true;
     field: string;
-    label: string;
-    labelWhen?: Readonly<{
-      field: string;
-      value: string;
-      label: string;
-    }>;
     blocks?: true;
     explain?: "record" | "reference";
   }>[];

@@ -31,7 +31,7 @@ import { z } from "zod";
 import {
   type ChainInputs,
   chainSourceEntitySql,
-  chainSourceLabelSql,
+  chainWinnerSql,
   chainValueSql,
 } from "~/server/db/computed/declared-chain";
 import { type Database } from "~/server/db/database";
@@ -450,7 +450,7 @@ function expenseSpendingCategoryChoiceSql(
         g.id AS live_product_id, ${productCategory} AS product_category_id,
         override_category.id AS override_id,override_category.shortcode AS override_code,
         p.id AS purchase_id,p.shortcode AS purchase_code,COALESCE(p."displayLabel",p."orderId") AS purchase_name,
-        purchase_category.id AS purchase_category_id,purchase_category.shortcode AS purchase_category_code,p."spendingCategoryOrigin" AS purchase_category_origin,
+        purchase_category.id AS purchase_category_id,purchase_category.shortcode AS purchase_category_code,
         m."spendingCategoryMode" AS mapping_mode,m.shortcode AS mapping_code,m.name AS mapping_name,
         mapped_category.id AS mapped_id,
         v.id AS vendor_id,v.shortcode AS vendor_code,v.name AS vendor_name,${vendorProfile} AS profile,
@@ -498,7 +498,7 @@ function expenseSpendingCategoryChoiceSql(
  * (`offered` or `chosen`), with the record its explanation names. The
  * eligibility guards live in the `eligibility` relation above; the chain
  * declaration (`expense.spendingCategoryId.resolution.chain`) owns the order,
- * labels, and named records.
+ * and named records.
  */
 const categoryChainInputs = (
   draft?: ExpenseSpendingCategoryResolutionDraft,
@@ -515,7 +515,6 @@ const categoryChainInputs = (
     purchase: {
       value: sql`CASE WHEN f.principal THEN f.purchase_category_id END`,
       ref: { code: sql`f.purchase_code`, name: sql`f.purchase_name` },
-      labelField: sql`f.purchase_category_origin`,
     },
     merchant: { value: sql`f.merchant_id`, ref: vendor },
     blocked: {
@@ -550,10 +549,10 @@ export function expenseSpendingCategoryResolutionSql(
       'categoryId',c.id,'fallbackCategoryId',fallback.id,
       'mode',CASE WHEN f.override_id IS NOT NULL THEN ${explicitResolution} WHEN c.id IS NOT NULL THEN ${inheritResolution} ELSE ${noResolution} END,
       'storedValue',f.override_code,'value',c.shortcode,'fallbackValue',fallback.shortcode,
-      'source',${chainSourceLabelSql("expense", "spendingCategoryId", categoryChainInputs(draft), noResolution)},
+      'rung',${chainWinnerSql("expense", "spendingCategoryId", categoryChainInputs(draft))},
       'emptyReason',CASE WHEN c.id IS NULL AND f.mapping_mode=${blockedMode} THEN ${sqlEnumConstant(fieldEmptyReason, fieldEmptyReason.enum.blocked)} ELSE ${sqlEnumConstant(fieldEmptyReason, fieldEmptyReason.enum.unset)} END,
       'sourceEntity',${expenseCategorySourceSql(draft)},
-      'matchesFallback',c.id IS NOT DISTINCT FROM fallback.id,'canReset',f.override_id IS NOT NULL)
+      'canReset',f.override_id IS NOT NULL)
     FROM chosen f LEFT JOIN ${categoryCatalog} c ON c.id=f.category_id
       LEFT JOIN ${categoryCatalog} fallback ON fallback.id=f.fallback_id
   )`;
@@ -714,8 +713,6 @@ export const redundantExpenseCategoriesSql = (): SQL => sql`(
   SELECT count(*)::int FROM chosen WHERE override_id = fallback_id
 )`;
 
-export const fallbackExpenseSpendingCategorySql = (alias: string): SQL =>
-  sql`(${expenseSpendingCategoryChoiceSql(alias, { withoutSuggestions: true }, true)} SELECT category_id FROM chosen)`;
 export const parseExpenseCategoryResolution = (
   value: unknown,
 ): FieldResolution => fieldResolutionSchema.parse(value);

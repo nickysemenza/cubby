@@ -535,7 +535,9 @@ async function fieldSteps(
               entityId: purchase.data.shortcode,
               name: null,
             }
-          : (inherited?.fallbackSource ?? null),
+          : inherited?.fallbackSource
+            ? { ...inherited.fallbackSource, name: null }
+            : null,
     };
   }
   const declared = await declaredInheritanceSteps(db, entity, shortcode, field);

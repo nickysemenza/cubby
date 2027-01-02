@@ -1,3 +1,4 @@
+import pluralize from "pluralize";
 import { optionalFieldResolutionsSchema } from "../field-resolution";
 import { storedProjectionVersionsSchema } from "../field-envelope";
 import { displayImageQualityCheck } from "./data-quality-image";
@@ -5,11 +6,18 @@ import type {
   ShortcodeFor,
   ShortcodeType,
 } from "@cubby/schemas/values/shortcode";
+import { ENTITY_IDENTITIES } from "@cubby/schemas/values/entity-identities";
 import { z } from "zod";
 import { dataQuality } from "../data-quality-shape";
 import { createRelationships, fieldNavigation } from "./relationships";
 import { entitySchema } from "../entity-core";
-import { edgeDefinitionSchema, fkEdge, type EdgeDefinition } from "./edges";
+import {
+  edgeDefinitionSchema,
+  fkEdge,
+  resolveFkEdge,
+  type DeferredFkEdge,
+  type EdgeDefinition,
+} from "./edges";
 import { entityRelationMetadataSchema } from "./relationship-shape";
 import { createSchemaPrimitives } from "./definition/primitives";
 import { buildFieldModelSchemas } from "./definition/field-model-schema";
@@ -17,6 +25,27 @@ import { buildPresentationSchemas } from "./definition/presentation-schema";
 import { buildCapabilitiesSchemas } from "./definition/capabilities-schema";
 import { buildStorageFilterSchemas } from "./definition/storage-filter-schema";
 import { buildAnalyticsSchemas } from "./definition/analytics-schema";
+
+const IDENTITY_BY_KEY = new Map<string, (typeof ENTITY_IDENTITIES)[number]>(
+  ENTITY_IDENTITIES.map((entry) => [entry.key, entry]),
+);
+const pascalCase = (key: string): string =>
+  key
+    .split("-")
+    .map((segment) => segment[0]!.toUpperCase() + segment.slice(1))
+    .join("");
+const titleCaseWords = (key: string): string =>
+  key
+    .replace(/([a-z0-9])([A-Z])/gu, "$1 $2")
+    .replace(/-/gu, " ")
+    .split(/\s+/u)
+    .map((word) => word[0]!.toUpperCase() + word.slice(1))
+    .join(" ");
+const resolveSingularName = (
+  key: string,
+  names?: string | { singular?: string; plural?: string | null },
+): string =>
+  typeof names === "string" ? names : (names?.singular ?? titleCaseWords(key));
 
 const buildMetadataSchemas = () => {
   const p = createSchemaPrimitives();
@@ -46,13 +75,18 @@ const buildMetadataSchemas = () => {
   const entityDeclarationMetadataSchema = z
     .strictObject({
       key: nonEmptyString(),
-      names: z.strictObject({
-        singular: nonEmptyString(),
-        plural: nonEmptyString().nullable(),
-      }),
-      route: entityRouteMetadataSchema.nullable(),
-      table: nonEmptyString().nullable(),
-      identifiers: entityIdentifiersMetadataSchema,
+      names: z
+        .union([
+          nonEmptyString(),
+          z.strictObject({
+            singular: nonEmptyString().optional(),
+            plural: nonEmptyString().nullable().optional(),
+          }),
+        ])
+        .optional(),
+      route: entityRouteMetadataSchema.nullable().optional(),
+      table: nonEmptyString().nullable().optional(),
+      identifiers: entityIdentifiersMetadataSchema.optional(),
       presentation: entityPresentationMetadataSchema,
       fields: entityContractMetadataSchema.nullable().optional(),
       readSchemas: z
@@ -97,6 +131,8 @@ const buildMetadataSchemas = () => {
             resultRole: z.enum(["anchor", "activity", "place"]).optional(),
           }),
         ])
+        .optional()
+        .default(false)
         .transform((search) => {
           const mode = typeof search === "object" ? search.mode : search;
           return {
@@ -114,7 +150,53 @@ const buildMetadataSchemas = () => {
       extensions: entityExtensionsMetadataSchema,
     })
     .transform(({ extensions, ...declaration }, ctx) => {
-      const { model, identifiers, table } = declaration;
+      const identity = IDENTITY_BY_KEY.get(declaration.key);
+      const table =
+        declaration.table !== undefined
+          ? declaration.table
+          : pascalCase(declaration.key);
+      const singular = resolveSingularName(declaration.key, declaration.names);
+      const plural =
+        typeof declaration.names === "object" &&
+        declaration.names !== null &&
+        declaration.names.plural !== undefined
+          ? declaration.names.plural
+          : pluralize(singular);
+      const names = { singular, plural };
+      const rawIdentifiers = declaration.identifiers ?? {};
+      const identifiers = {
+        ...rawIdentifiers,
+        brand:
+          rawIdentifiers.brand !== undefined
+            ? rawIdentifiers.brand
+            : table === null
+              ? null
+              : `${pascalCase(declaration.key)}Id`,
+        shortcode:
+          rawIdentifiers.shortcode !== undefined
+            ? rawIdentifiers.shortcode
+            : (identity?.shortcode ?? null),
+      };
+      const resolvedCapabilities = resolveEntityCapabilities(
+        declaration.capabilities,
+        identity?.imageStorage,
+        table,
+      );
+      const rawRoute =
+        declaration.route === undefined
+          ? entityRouteMetadataSchema.parse({})
+          : declaration.route;
+      const resolvedBasePath =
+        rawRoute === null ? null : (rawRoute.basePath ?? identity?.basePath);
+      if (rawRoute !== null && !resolvedBasePath) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["route", "basePath"],
+          message: "is required",
+        });
+        return z.NEVER;
+      }
+      const { model } = declaration;
       if (model && table) {
         const brand = identifiers.storageBrandOverride ?? identifiers.brand;
         if (!brand) {
@@ -140,7 +222,7 @@ const buildMetadataSchemas = () => {
         (reports ||
           !table ||
           declaration.search.enabled ||
-          declaration.capabilities.merge)
+          resolvedCapabilities.merge)
       ) {
         ctx.addIssue({
           code: "custom",
@@ -149,8 +231,21 @@ const buildMetadataSchemas = () => {
             "stored requires a table and no custom search, report or merge operation",
         });
       }
+      const descriptors = resolveFilterDescriptors(
+        declaration.filters.descriptors,
+        declaration.model?.fields ?? [],
+        declaration.filters.schema == null,
+      );
       return {
         ...declaration,
+        names,
+        table,
+        identifiers,
+        capabilities: resolvedCapabilities,
+        filters: {
+          ...declaration.filters,
+          descriptors,
+        },
         extensions: {
           ...extensions,
           ports: {
@@ -178,18 +273,19 @@ const buildMetadataSchemas = () => {
           },
         },
         route:
-          declaration.route === null
+          rawRoute === null
             ? null
             : {
-                ...declaration.route,
+                ...rawRoute,
+                basePath: resolvedBasePath!,
                 create:
-                  declaration.route.create === undefined
+                  rawRoute.create === undefined
                     ? declaration.fields?.create !== null &&
                       declaration.fields !== null &&
                       declaration.model?.intents?.create.includes("capture")
                       ? ("dialog" as const)
                       : undefined
-                    : (declaration.route.create ?? undefined),
+                    : (rawRoute.create ?? undefined),
               },
       };
     });
@@ -202,6 +298,103 @@ const buildMetadataSchemas = () => {
     presentation: entityPresentationMetadataSchema,
   };
 };
+
+function resolveEntityCapabilities<
+  T extends {
+    readonly lifecycle: string;
+    readonly images: { readonly storage?: unknown };
+    readonly delete?: unknown;
+    readonly operationOwners?: unknown;
+    readonly merge?: unknown;
+    readonly dataQuality?: { readonly displayImage?: boolean } | null;
+  },
+>(capabilities: T, identityImageStorage: unknown, table: string | null) {
+  const resolvedImageStorage =
+    capabilities.images.storage ?? identityImageStorage ?? false;
+  const resolvedDelete =
+    capabilities.delete !== undefined
+      ? capabilities.delete
+      : capabilities.lifecycle === "readOnly" || table === null
+        ? null
+        : ({ mode: "soft", bulk: true } as const);
+  return {
+    ...capabilities,
+    images: {
+      ...capabilities.images,
+      storage: resolvedImageStorage,
+    },
+    delete: resolvedDelete,
+    operationOwners: capabilities.operationOwners ?? {
+      delete: resolvedDelete === null ? null : ("kernel" as const),
+      merge: capabilities.merge ? ("kernel" as const) : null,
+    },
+    dataQuality: capabilities.dataQuality
+      ? {
+          ...capabilities.dataQuality,
+          displayImage:
+            capabilities.dataQuality.displayImage ??
+            resolvedImageStorage !== false,
+        }
+      : null,
+  };
+}
+
+function resolveFilterDescriptors<
+  D extends {
+    readonly columnId: string;
+    readonly kind?: unknown;
+    readonly brandRef?: unknown;
+    readonly deriveSchema?: unknown;
+  },
+  F extends {
+    readonly key: string;
+    readonly kind?: string;
+    readonly reference?: {
+      readonly entity: string;
+      readonly multiple?: boolean;
+    } | null;
+  },
+>(
+  descriptors: readonly D[],
+  fields: readonly F[],
+  deriveSchemaDefault: boolean,
+) {
+  const fieldsByKey = new Map(fields.map((f) => [f.key, f]));
+  return descriptors.map((desc) => {
+    const modelField = fieldsByKey.get(desc.columnId);
+    const kind =
+      desc.kind ??
+      (modelField?.reference && !modelField.reference.multiple
+        ? "idMulti"
+        : modelField?.kind === "enum"
+          ? "multiselect"
+          : modelField?.kind === "boolean"
+            ? "boolean"
+            : modelField?.kind === "date" ||
+                modelField?.kind === "timestamp" ||
+                modelField?.kind === "number"
+              ? "range"
+              : undefined);
+    const brandRef =
+      desc.brandRef !== undefined
+        ? desc.brandRef
+        : kind === "idMulti" && modelField?.reference
+          ? { entity: modelField.reference.entity }
+          : undefined;
+    const deriveSchema =
+      desc.deriveSchema !== undefined
+        ? desc.deriveSchema
+        : deriveSchemaDefault
+          ? true
+          : undefined;
+    return {
+      ...desc,
+      ...(kind !== undefined ? { kind } : {}),
+      ...(brandRef !== undefined ? { brandRef } : {}),
+      ...(deriveSchema !== undefined ? { deriveSchema } : {}),
+    };
+  });
+}
 
 // Built lazily (the schemas are large) and once: rebuilding them per parse
 // made Zod re-JIT every object schema on each declaration.
@@ -303,10 +496,14 @@ function ownDataCheckSchema<
   const D extends Pick<EntityDeclaration, "key" | "capabilities">,
 >(declaration: D): ReadSchemaFacts<D>["ownDataCheck"] {
   const quality = declaration.capabilities.dataQuality;
+  const imageStorage =
+    declaration.capabilities.images?.storage ??
+    IDENTITY_BY_KEY.get(declaration.key)?.imageStorage ??
+    false;
   const ids = quality
     ? [
         ...quality.checks.map((check) => check.id),
-        ...(quality.displayImage !== false
+        ...((quality.displayImage ?? imageStorage !== false)
           ? [displayImageQualityCheck(declaration.key).id]
           : []),
       ]
@@ -338,7 +535,9 @@ export function defaultReadSchemas<
   return { output: base, list: base, detail: base };
 }
 
-type EntityInput = Omit<EntityDeclaration, "relations">;
+type EntityInput = Omit<EntityDeclaration, "relations" | "edges"> & {
+  edges?: readonly (EdgeDefinition | DeferredFkEdge)[];
+};
 type RelationshipInput = EntityDeclaration["relations"];
 type DefinedEntity<T> = Omit<T, "relations" | "edges"> & {
   edges: EdgeDefinition[];
@@ -358,41 +557,6 @@ export const defineEntityFilters = <
   value: T,
 ): T => value;
 
-/** Source facts and read schemas are inferred independently of relationship graph construction. */
-export function defineEntityModel<
-  const T extends EntityInput,
-  S extends RawReadSchemas,
->(
-  declaration: T &
-    (InvalidReferenceFields<NoInfer<T>> extends never
-      ? unknown
-      : { invalidReferenceField: InvalidReferenceFields<NoInfer<T>> }),
-  compose: (
-    base: BaseReadSchema<NoInfer<T>>,
-    facts: ReadSchemaFacts<NoInfer<T>>,
-  ) => S,
-): { definition: T; readSchemas: S };
-export function defineEntityModel<const T extends EntityInput>(
-  declaration: ValidDeclaration<T>,
-): { definition: T; readSchemas: DefaultReadSchemas<T> };
-export function defineEntityModel<const T extends EntityInput>(
-  declaration: T,
-  compose?: (
-    base: BaseReadSchema<T>,
-    facts: ReadSchemaFacts<T>,
-  ) => RawReadSchemas,
-) {
-  const schemas = defaultReadSchemas(declaration);
-  return {
-    definition: declaration,
-    readSchemas: compose
-      ? compose(schemas.output, {
-          ownDataCheck: ownDataCheckSchema(declaration),
-        })
-      : schemas,
-  };
-}
-
 const GALLERY_ATTACHMENT_COLUMN = "EntityAttachment.entityId";
 /** Marks the attachment edge a gallery declaration implies. */
 const DERIVED_GALLERY_EDGE_NOTE = "Derived from capabilities.images.storage.";
@@ -404,9 +568,15 @@ const DERIVED_GALLERY_EDGE_NOTE = "Derived from capabilities.images.storage.";
  * from `capabilities.images.storage` alone. An entity whose attachments need
  * different wording or a different disposition still declares the edge.
  */
-const galleryAttachmentEdge = (declaration: EntityInput): EdgeDefinition[] => {
-  if (declaration.capabilities?.images?.storage !== "gallery") return [];
-  const edges = declaration.edges ?? [];
+const galleryAttachmentEdge = (
+  declaration: EntityInput,
+  edges: readonly EdgeDefinition[],
+): EdgeDefinition[] => {
+  const storage =
+    declaration.capabilities?.images?.storage ??
+    IDENTITY_BY_KEY.get(declaration.key)?.imageStorage ??
+    false;
+  if (storage !== "gallery") return [];
   if (
     edges.some(
       (edge) =>
@@ -427,7 +597,10 @@ const galleryAttachmentEdge = (declaration: EntityInput): EdgeDefinition[] => {
           : [],
       ),
     ) + 1;
-  const noun = declaration.names.singular.toLowerCase();
+  const noun = resolveSingularName(
+    declaration.key,
+    declaration.names,
+  ).toLowerCase();
   return [
     fkEdge({
       column: GALLERY_ATTACHMENT_COLUMN,
@@ -450,7 +623,7 @@ const galleryAttachmentEdge = (declaration: EntityInput): EdgeDefinition[] => {
   ];
 };
 
-/** Relationship compilation and read schemas meet only after their independent source types exist. */
+/** Declares an entity, its relationships, and optional composed read schemas in one call. */
 export function defineEntity<
   const T extends EntityInput,
   S extends RawReadSchemas,
@@ -459,14 +632,19 @@ export function defineEntity<
     (InvalidReferenceFields<NoInfer<T>> extends never
       ? unknown
       : { invalidReferenceField: InvalidReferenceFields<NoInfer<T>> }),
-  relationships: (
-    self: ReturnType<typeof createRelationships<NoInfer<T>>>,
-  ) => RelationshipInput,
-  readSchemas: S,
+  relationships:
+    | ((
+        self: ReturnType<typeof createRelationships<NoInfer<T>>>,
+      ) => RelationshipInput)
+    | undefined,
+  compose: (
+    base: BaseReadSchema<NoInfer<T>>,
+    facts: ReadSchemaFacts<NoInfer<T>>,
+  ) => S,
 ): DefinedEntity<T> & { readSchemas: S };
 export function defineEntity<const T extends EntityInput>(
   declaration: ValidDeclaration<T>,
-  relationships: (
+  relationships?: (
     self: ReturnType<typeof createRelationships<NoInfer<T>>>,
   ) => RelationshipInput,
 ): DefinedEntity<T> & { readSchemas: DefaultReadSchemas<T> };
@@ -474,19 +652,30 @@ export function defineEntity<const T extends EntityInput>(
   declaration: T,
   relationships: (
     self: ReturnType<typeof createRelationships<NoInfer<T>>>,
-  ) => RelationshipInput,
-  readSchemas?: RawReadSchemas,
+  ) => RelationshipInput = () => [],
+  compose?: (
+    base: BaseReadSchema<T>,
+    facts: ReadSchemaFacts<T>,
+  ) => RawReadSchemas,
 ) {
   const input = relationships(createRelationships(declaration));
+  const resolvedEdges = (declaration.edges ?? []).map((edge) =>
+    resolveFkEdge(edge, entitySchema.parse(declaration.key)),
+  );
   const edges = [
-    ...(declaration.edges ?? []),
-    ...galleryAttachmentEdge(declaration),
+    ...resolvedEdges,
+    ...galleryAttachmentEdge(declaration, resolvedEdges),
   ];
+  const baseSchemas = defaultReadSchemas(declaration);
   return {
     ...declaration,
     edges,
     relations: [...fieldNavigation(declaration, input), ...input],
-    readSchemas: readSchemas ?? defaultReadSchemas(declaration),
+    readSchemas: compose
+      ? compose(baseSchemas.output, {
+          ownDataCheck: ownDataCheckSchema(declaration),
+        })
+      : baseSchemas,
   };
 }
 

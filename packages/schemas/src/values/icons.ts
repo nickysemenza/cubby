@@ -37,6 +37,10 @@ export type IconSpec = GlyphPair & {
    * notifications, share text): one emoji, required on every entity entry.
    */
   readonly emoji?: string;
+  /**
+   * Omit the web `.gen.tsx` module for icons that only Apple draws today.
+   */
+  readonly web?: false;
 };
 
 export const ICONS = {
@@ -156,6 +160,7 @@ export const ICONS = {
     iconify: "ph:warehouse",
     sfSymbol: "shippingbox",
     sameGlyphAs: "shipment",
+    web: false,
   },
   plan: { iconify: "ph:kanban", sfSymbol: "hammer", sameGlyphAs: "project" },
   garden: { iconify: "ph:plant", sfSymbol: "leaf", sameGlyphAs: "planting" },
@@ -236,8 +241,13 @@ export const ICONS = {
     iconify: "ph:app-window",
     sfSymbol: "macwindow.badge.plus",
     sameGlyphAs: "deviceInstall",
+    web: false,
   },
-  share: { iconify: "ph:export", sfSymbol: "square.and.arrow.up" },
+  share: {
+    iconify: "ph:export",
+    sfSymbol: "square.and.arrow.up",
+    web: false,
+  },
   download: {
     iconify: "ph:download-simple",
     sfSymbol: "square.and.arrow.down",
@@ -284,7 +294,7 @@ export const ICONS = {
   collapse: { iconify: "ph:arrows-in-line-vertical" },
   play: { iconify: "ph:play", sfSymbol: "play" },
   pause: { iconify: "ph:pause", sfSymbol: "pause" },
-  stop: { iconify: "ph:stop-circle", sfSymbol: "stop.circle" },
+  stop: { iconify: "ph:stop-circle", sfSymbol: "stop.circle", web: false },
   send: { iconify: "ph:paper-plane-tilt", sfSymbol: "paperplane" },
   signIn: { iconify: "ph:sign-in" },
   signOut: { iconify: "ph:sign-out" },
@@ -320,7 +330,11 @@ export const ICONS = {
   },
   settings: { iconify: "ph:gear", sfSymbol: "gearshape" },
   sidebar: { iconify: "ph:sidebar-simple", sfSymbol: "sidebar.left" },
-  inspector: { iconify: "ph:sidebar", sfSymbol: "sidebar.trailing" },
+  inspector: {
+    iconify: "ph:sidebar",
+    sfSymbol: "sidebar.trailing",
+    web: false,
+  },
   focus: { iconify: "ph:crosshair", sfSymbol: "scope" },
   selectTool: { iconify: "ph:cursor" },
   panTool: { iconify: "ph:hand" },
@@ -361,6 +375,7 @@ export const ICONS = {
   unfiled: {
     iconify: "ph:folder-simple-dashed",
     sfSymbol: "questionmark.folder",
+    web: false,
   },
   pending: { iconify: "ph:clock", sfSymbol: "clock" },
   time: { iconify: "ph:timer", sfSymbol: "timer" },
@@ -376,8 +391,12 @@ export const ICONS = {
   notStarted: { iconify: "ph:circle-dashed", sfSymbol: "circle.dashed" },
   inProgress: { iconify: "ph:circle-half", sfSymbol: "circle.lefthalf.filled" },
   incomplete: { iconify: "ph:circle", sfSymbol: "circle" },
-  checkbox: { iconify: "ph:square", sfSymbol: "square" },
-  checkboxChecked: { iconify: "ph:check-square", sfSymbol: "checkmark.square" },
+  checkbox: { iconify: "ph:square", sfSymbol: "square", web: false },
+  checkboxChecked: {
+    iconify: "ph:check-square",
+    sfSymbol: "checkmark.square",
+    web: false,
+  },
   paused: { iconify: "ph:pause-circle", sfSymbol: "pause.circle" },
   blocked: { iconify: "ph:prohibit", sfSymbol: "nosign" },
   excluded: {
@@ -400,7 +419,11 @@ export const ICONS = {
   },
   update: { iconify: "ph:arrow-circle-down", sfSymbol: "arrow.down.app" },
   noMatch: { iconify: "ph:question-mark", sfSymbol: "camera.metering.unknown" },
-  noLocation: { iconify: "ph:map-pin-line", sfSymbol: "mappin.slash" },
+  noLocation: {
+    iconify: "ph:map-pin-line",
+    sfSymbol: "mappin.slash",
+    web: false,
+  },
   brokenImage: {
     iconify: "ph:image-broken",
     sfSymbol: "photo.badge.exclamationmark",
@@ -409,8 +432,13 @@ export const ICONS = {
     iconify: "ph:calendar-x",
     sfSymbol: "calendar.badge.exclamationmark",
     sameGlyphAs: "overdue",
+    web: false,
   },
-  emptySlot: { iconify: "ph:selection-slash", sfSymbol: "square.dashed" },
+  emptySlot: {
+    iconify: "ph:selection-slash",
+    sfSymbol: "square.dashed",
+    web: false,
+  },
   valuePresent: {
     iconify: "ph:circle",
     sfSymbol: "circle.fill",
@@ -474,6 +502,7 @@ export const ICONS = {
     iconify: "ph:git-fork",
     sfSymbol: "arrow.triangle.branch",
     sameGlyphAs: "split",
+    web: false,
   },
   computed: {
     iconify: "ph:function",
@@ -488,10 +517,6 @@ export const ICONS = {
     sameGlyphAs: "ledgerParty",
   },
   account: { iconify: "ph:user-circle", sfSymbol: "person.crop.circle" },
-  portrait: {
-    iconify: "ph:identification-badge",
-    sfSymbol: "person.crop.rectangle",
-  },
   household: { iconify: "ph:couch", sfSymbol: "sofa" },
   web: { iconify: "ph:globe", sfSymbol: "globe" },
   mobile: {
@@ -510,6 +535,7 @@ export const ICONS = {
     iconify: "ph:app-window",
     sfSymbol: "macwindow",
     sameGlyphAs: "app",
+    web: false,
   },
   server: {
     iconify: "ph:hard-drives",
@@ -558,11 +584,6 @@ export const ICONS = {
     iconify: "ph:file-text",
     sfSymbol: "doc.text",
     sameGlyphAs: "sourceTransactionRecord",
-  },
-  archive: {
-    iconify: "ph:file-archive",
-    sfSymbol: "archivebox",
-    sameGlyphAs: "handled",
   },
   evidence: {
     iconify: "ph:file-magnifying-glass",
@@ -651,13 +672,16 @@ export const ICONS = {
     sfSymbol: "circle.lefthalf.filled",
     sameGlyphAs: "inProgress",
   },
-  layout: { iconify: "ph:layout", sfSymbol: "rectangle.3.group" },
+  layout: {
+    iconify: "ph:layout",
+    sfSymbol: "rectangle.3.group",
+    web: false,
+  },
   outline: {
     iconify: "ph:list-dashes",
     sfSymbol: "list.bullet.indent",
     sameGlyphAs: "schema",
   },
-  nextStep: { iconify: "ph:signpost", sfSymbol: "signpost.right" },
 
   // ── Household domains (product categories, location types, units, meals) ─
   food: { iconify: "ph:fork-knife", sfSymbol: "fork.knife" },
@@ -711,7 +735,7 @@ export const ICONS = {
   drawer: {
     iconify: "ph:file-archive",
     sfSymbol: "archivebox",
-    sameGlyphAs: ["archive", "handled"],
+    sameGlyphAs: "handled",
   },
   cabinet: { iconify: "ph:cube", sfSymbol: "cube" },
   bed: { iconify: "ph:plant", sfSymbol: "leaf", sameGlyphAs: "planting" },

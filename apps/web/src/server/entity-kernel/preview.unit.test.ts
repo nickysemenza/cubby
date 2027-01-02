@@ -37,9 +37,7 @@ describe("previewEntity field suggestions", () => {
         storedValue: null,
         value: null,
         fallbackValue: null,
-        source: "No trade source",
         sourceEntity: null,
-        matchesFallback: true,
         canReset: false,
       },
     });
@@ -231,9 +229,7 @@ describe("previewEntity field suggestions", () => {
         storedValue: null,
         value: null,
         fallbackValue: null,
-        source: "none",
         sourceEntity: null,
-        matchesFallback: true,
         canReset: false,
       },
     });
@@ -289,9 +285,7 @@ describe("previewEntity field suggestions", () => {
           storedValue: null,
           value: null,
           fallbackValue: "PRJ-PARENT",
-          source: "Task override",
           sourceEntity: null,
-          matchesFallback: false,
           canReset: true,
         },
         trade: {
@@ -299,9 +293,7 @@ describe("previewEntity field suggestions", () => {
           storedValue: null,
           value: null,
           fallbackValue: null,
-          source: "No trade source",
           sourceEntity: null,
-          matchesFallback: true,
           canReset: false,
         },
       };
@@ -426,9 +418,7 @@ describe("previewEntity field suggestions", () => {
         storedValue: null,
         value: null,
         fallbackValue: null,
-        source: "No trade source",
         sourceEntity: null,
-        matchesFallback: true,
         canReset: false,
       },
     });
@@ -507,9 +497,7 @@ describe("previewEntity field suggestions", () => {
         storedValue: null,
         value: null,
         fallbackValue: null,
-        source: "No trade source",
         sourceEntity: null,
-        matchesFallback: true,
         canReset: false,
       },
     });

@@ -1,14 +1,14 @@
 import { z } from "zod";
 import { artistShortcode, productShortcode } from "../identifier-fields.js";
-import { defineEntity, defineEntityModel } from "./definition.js";
+import { defineEntity } from "./definition.js";
 import { fkEdge } from "./edges";
 import {
-  aliasList,
-  defaultVal,
+  aliasesField,
+  detailsNotesField,
   hiddenField,
+  identityNameField,
   readField,
   recordBaseFields,
-  requiredVal,
 } from "./field-policy";
 
 const optionalText = z.string().trim().min(1).nullable();
@@ -23,13 +23,12 @@ const productRefSummary = z.object({
   name: z.string(),
 });
 
-const { definition, readSchemas } = defineEntityModel({
+export default defineEntity({
   key: "artist",
   edges: [
     fkEdge({
       column: "OutingSetArtist.artistId",
       from: "row:OutingSetArtist",
-      to: "artist",
       ownership: {
         kind: "via",
         column: "OutingSetArtist.outingSetId",
@@ -64,7 +63,6 @@ const { definition, readSchemas } = defineEntityModel({
     fkEdge({
       column: "EntityExternalId.entityId",
       from: "row:EntityExternalId",
-      to: "artist",
       partitioned: true,
       toEnd: {
         role: "metadata",
@@ -92,12 +90,6 @@ const { definition, readSchemas } = defineEntityModel({
       },
     }),
   ],
-  names: { singular: "Artist", plural: "Artists" },
-  route: {
-    basePath: "artists",
-  },
-  table: "Artist",
-  identifiers: { brand: "ArtistId", shortcode: "ART-" },
   presentation: {
     titleField: "name",
     domain: "plan",
@@ -154,7 +146,6 @@ const { definition, readSchemas } = defineEntityModel({
         fields: ["spotifyArtistId", "musicbrainzMbid"],
       },
     ],
-    detail: {},
     list: {
       rail: [{ field: "setCount" }],
     },
@@ -180,61 +171,25 @@ const { definition, readSchemas } = defineEntityModel({
   },
   model: {
     fields: [
-      {
-        key: "name",
-        column: true,
-        kind: "text",
-        control: { kind: "text" },
-        display: {
-          columnGroup: "Identity",
-          priority: "essential",
-          mobile: { slot: "title", priority: 1 },
-        },
-        validation: requiredVal(z.string().trim().min(1).max(200)),
-      },
-      {
-        key: "aliases",
-        column: {
-          defaultValue: "'{}'::text[]",
-          specialized: "text-array",
-        },
-        kind: "text-array",
-        collection: { key: "value" },
-        control: { kind: "specialized", renderer: "tag-list" },
-        display: {
+      identityNameField(),
+      aliasesField(
+        {
           preview: true,
           columnGroup: "Identity",
           format: "join",
           mobile: { slot: "subtitle", priority: 10 },
         },
-        validation: {
-          read: z.array(z.string()).default([]),
-          create: aliasList.default([]),
-          update: aliasList.optional(),
-        },
-      },
-      {
-        key: "notes",
-        column: true,
-        kind: "text",
-        nullable: true,
-        control: { kind: "textarea" },
-        display: {
-          columnGroup: "Details",
-          list: false,
-        },
-        validation: defaultVal(optionalText, null),
-      },
+        { textArray: true, defaultRead: true },
+      ),
+      detailsNotesField(optionalText),
       {
         key: "spotifyArtistId",
-        kind: "text",
-        nullable: true,
         label: "Spotify ID",
         provenance: {
           kind: "relation",
           sources: [{ label: "Spotify artist identifier" }],
         },
-        control: { kind: "text" },
+        control: true,
         display: {
           columnGroup: "External IDs",
           listHidden: true,
@@ -247,14 +202,12 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "musicbrainzMbid",
-        kind: "text",
-        nullable: true,
         label: "MusicBrainz MBID",
         provenance: {
           kind: "relation",
           sources: [{ label: "MusicBrainz artist identifier" }],
         },
-        control: { kind: "text" },
+        control: true,
         display: {
           columnGroup: "External IDs",
           listHidden: true,
@@ -283,15 +236,12 @@ const { definition, readSchemas } = defineEntityModel({
           update: z.array(artistShortcode).optional(),
         },
       },
-      hiddenField("members", "json", z.array(artistRefSummary)),
-      hiddenField("groups", "json", z.array(artistRefSummary)),
-      hiddenField("linkedProducts", "json", z.array(productRefSummary)),
-      readField("setCount", "number", z.number().int().min(0), {
+      hiddenField("members", z.array(artistRefSummary)),
+      hiddenField("groups", z.array(artistRefSummary)),
+      hiddenField("linkedProducts", z.array(productRefSummary)),
+      readField("setCount", z.number().int().min(0), {
         label: "Sets",
-        provenance: {
-          kind: "derived",
-          sources: [{ label: "OutingSetArtist credits" }],
-        },
+        provenance: "OutingSetArtist credits",
         display: {
           preview: true,
           columnGroup: "Activity",
@@ -327,7 +277,6 @@ const { definition, readSchemas } = defineEntityModel({
     indexes: [{ on: ["name"] }],
   },
   filters: {
-    audit: true,
     descriptors: [
       {
         columnId: "name",
@@ -335,19 +284,14 @@ const { definition, readSchemas } = defineEntityModel({
         urlKey: "q",
         kind: "text",
         placeholder: "Search artists...",
-        deriveSchema: true,
         anyOf: ["name", "aliases"],
       },
     ],
   },
-  search: false,
   capabilities: {
-    images: { storage: false },
-    delete: { mode: "soft", bulk: true },
     merge: true,
     dataQuality: {
       listHidden: true,
-      displayImage: false,
       checks: [
         {
           id: "artist_name",
@@ -367,5 +311,3 @@ const { definition, readSchemas } = defineEntityModel({
     },
   },
 });
-
-export default defineEntity(definition, () => [], readSchemas);

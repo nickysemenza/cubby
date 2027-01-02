@@ -417,10 +417,6 @@ export const mealContract = defineContract(
     }),
     /** Everything one person or table ate at once, on one meal. */
     logMeal: mutation({
-      native: {
-        method: "logDiaryMeal",
-        doc: "Log foods and recipe portions together under one retry key.",
-      },
       description:
         "Log one eating event in a single call: direct foods plus portions of existing or newly cooked recipe batches, for one or more eaters. Everything lands on the one Meal for `date` and `mealType` (or `targetMealId`), or nothing is written. `idempotencyKey` is required: reuse it only to retry the same event. Keep what the person originally said in a food's `evidence` (serving, grams, local time, label nutrients, estimate basis); it never changes the calculation. Omit unknown nutrients, and send 0 only for a known zero. Returns the new child ids in input order.",
       command: { label: "Log meal", confirmation: null },

@@ -23,5 +23,5 @@ export const chatgptContract = defineContract(
       output: chatGptStatus,
     }),
   },
-  { exposure: "view" },
+  { exposure: "view", browserDomain: false },
 );

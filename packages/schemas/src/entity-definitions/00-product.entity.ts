@@ -3,11 +3,9 @@ import { galleryImagesField } from "./image-fields";
 import {
   aliasList,
   defaultVal,
-  entitySelect,
   hiddenField,
   optionalVal,
   readField,
-  readOnly,
   timestampField,
 } from "./field-policy";
 import { PRODUCT_OWNERSHIP_INPUTS } from "./ownership-inputs";
@@ -27,7 +25,7 @@ import {
   productReadSchemas,
   productReadFacts,
 } from "../product-read-fields";
-import { defineEntity, defineEntityModel } from "./definition.js";
+import { defineEntity } from "./definition.js";
 import { PRODUCT_RESOLVE_CANDIDATE_LIMIT } from "./definition/primitives.js";
 import { productFilters } from "./00-product/filters.js";
 import { productPresentation } from "./00-product/presentation.js";
@@ -209,14 +207,13 @@ const captureFields = [
   "imageOrder",
 ] as const;
 
-const { definition, readSchemas } = defineEntityModel(
+const entity = defineEntity(
   {
     key: "product",
     edges: [
       fkEdge({
         column: "Cookbook.productId",
         from: "cookbook",
-        to: "product",
         toEnd: {
           role: "reference",
           label: "cookbooks",
@@ -247,7 +244,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "Location.productId",
         from: "location",
-        to: "product",
         toEnd: {
           role: "reference",
           label: "locations",
@@ -278,7 +274,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "InventoryEntry.productId",
         from: "inventory",
-        to: "product",
         toEnd: {
           role: "acquisition",
           label: "inventory entries",
@@ -314,7 +309,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "Task.subjectProductId",
         from: "task",
-        to: "product",
         toEnd: {
           role: "history",
           label: "tasks referencing them",
@@ -345,7 +339,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "Expense.productId",
         from: "expense",
-        to: "product",
         toEnd: {
           role: "acquisition",
           label: "expenses",
@@ -381,7 +374,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "Planting.sourceProductId",
         from: "planting",
-        to: "product",
         toEnd: {
           role: "history",
           label: "source products",
@@ -417,7 +409,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "Device.productId",
         from: "device",
-        to: "product",
         toEnd: {
           role: "reference",
           label: "devices",
@@ -440,7 +431,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "BrowserProductEvidence.productId",
         from: "row:BrowserProductEvidence",
-        to: "product",
         ownership: {
           kind: "excluded",
           reason:
@@ -474,7 +464,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "BrowserRepairProposal.productId",
         from: "row:BrowserRepairProposal",
-        to: "product",
         ownership: {
           kind: "excluded",
           reason: "Run-owned purchase repair proposal record.",
@@ -507,7 +496,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "ImportSourceProduct.productId",
         from: "row:ImportSourceProduct",
-        to: "product",
         ownership: {
           kind: "excluded",
           reason:
@@ -543,7 +531,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "MealFoodEntry.productId",
         from: "row:MealFoodEntry",
-        to: "product",
         ownership: { kind: "column", column: "MealFoodEntry.mealId" },
         toEnd: {
           role: "reference",
@@ -575,7 +562,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "ProductUnitMapping.productId",
         from: "row:ProductUnitMapping",
-        to: "product",
         ownership: { kind: "column", column: "ProductUnitMapping.productId" },
         toEnd: {
           role: "metadata",
@@ -605,7 +591,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "EntityAttachment.entityId",
         from: "row:EntityAttachment",
-        to: "product",
         partitioned: true,
         toEnd: {
           role: "media",
@@ -635,7 +620,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "ProductConversionCoverage.productId",
         from: "row:ProductConversionCoverage",
-        to: "product",
         ownership: {
           kind: "column",
           column: "ProductConversionCoverage.productId",
@@ -668,7 +652,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "ProductCatalogEntry.productId",
         from: "row:ProductCatalogEntry",
-        to: "product",
         ownership: {
           kind: "column",
           column: "ProductCatalogEntry.productId",
@@ -701,7 +684,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "PhotoGroupProposal.productId",
         from: "row:PhotoGroupProposal",
-        to: "product",
         ownership: { kind: "column", column: "PhotoGroupProposal.runId" },
         toEnd: {
           role: "reference",
@@ -726,7 +708,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "EntityExternalId.entityId",
         from: "row:EntityExternalId",
-        to: "product",
         partitioned: true,
         toEnd: {
           role: "metadata",
@@ -756,7 +737,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "ShipmentItem.productId",
         from: "row:ShipmentItem",
-        to: "product",
         ownership: { kind: "column", column: "ShipmentItem.shipmentId" },
         toEnd: {
           role: "reference",
@@ -780,7 +760,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "Price.productId",
         from: "price",
-        to: "product",
         toEnd: {
           role: "association",
           label: "prices",
@@ -801,7 +780,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "WishlistItem.productId",
         from: "wishlistItem",
-        to: "product",
         toEnd: {
           role: "association",
           label: "wishlist items",
@@ -829,7 +807,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "ProductExperience.productId",
         from: "row:ProductExperience",
-        to: "product",
         ownership: { kind: "column", column: "ProductExperience.productId" },
         toEnd: {
           role: "history",
@@ -866,7 +843,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "ProductExperience.previousProductId",
         from: "row:ProductExperience",
-        to: "product",
         ownership: { kind: "column", column: "ProductExperience.productId" },
         toEnd: {
           role: "metadata",
@@ -898,7 +874,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "RankingComparison.productAId",
         from: "row:RankingComparison",
-        to: "product",
         ownership: {
           kind: "excluded",
           reason: "Append-only pairwise ranking vote, not entity ownership.",
@@ -930,7 +905,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "RankingComparison.productBId",
         from: "row:RankingComparison",
-        to: "product",
         ownership: {
           kind: "excluded",
           reason: "Append-only pairwise ranking vote, not entity ownership.",
@@ -960,8 +934,6 @@ const { definition, readSchemas } = defineEntityModel(
         },
       }),
     ],
-
-    names: { singular: "Product", plural: "Products" },
     route: {
       listColumns: {
         module: "~/domains/product/ui/list-columns",
@@ -971,10 +943,7 @@ const { definition, readSchemas } = defineEntityModel(
         module: "~/domains/product/ui/list-read",
         export: "productListReadProjection",
       },
-      basePath: "products",
     },
-    table: "Product",
-    identifiers: { brand: "ProductId", shortcode: "PRD-" },
     presentation: productPresentation,
     model: {
       research: {
@@ -993,9 +962,7 @@ const { definition, readSchemas } = defineEntityModel(
             specialized: "enum:acquisitionOrigin",
             defaultValue: "unknown",
           },
-          kind: "enum",
           control: {
-            kind: "select",
             options: [...acquisitionOriginOptions],
           },
           display: {
@@ -1018,8 +985,7 @@ const { definition, readSchemas } = defineEntityModel(
         {
           key: "name",
           column: true,
-          kind: "text",
-          control: { kind: "text" },
+          control: true,
           display: { standard: "name" },
           validation: {
             read: z
@@ -1041,11 +1007,8 @@ const { definition, readSchemas } = defineEntityModel(
               .optional(),
           },
         },
-        {
+        readField("primaryPlacement", productPrimaryPlacement.nullable(), {
           output: false,
-          key: "primaryPlacement",
-          kind: "json",
-          nullable: true,
           label: "Where",
           provenance: {
             kind: "derived",
@@ -1058,8 +1021,7 @@ const { definition, readSchemas } = defineEntityModel(
             detailLabelPath: "primaryPlacement.path",
             mobile: { slot: "trailing", priority: 6 },
           },
-          validation: readOnly(productPrimaryPlacement.nullable()),
-        },
+        }),
         {
           display: { detail: false, list: false },
           key: "aliases",
@@ -1067,9 +1029,8 @@ const { definition, readSchemas } = defineEntityModel(
             defaultValue: "'{}'::text[]",
             specialized: "text-array",
           },
-          kind: "text-array",
           collection: { key: "value" },
-          control: { kind: "specialized", renderer: "tag-list" },
+          control: true,
           validation: {
             read: z.array(z.string()),
             create: aliasList.default([]),
@@ -1082,11 +1043,9 @@ const { definition, readSchemas } = defineEntityModel(
             defaultValue: "'{}'::text[]",
             specialized: "text-array",
           },
-          kind: "text-array",
           collection: { key: "value" },
           description: COMPATIBILITY_TAG_DESCRIPTION,
           control: {
-            kind: "specialized",
             renderer: "product-tags",
             suggest: {
               basis: ["brandId", "categoryId", "aliases"],
@@ -1148,8 +1107,6 @@ Rules:
         {
           key: "fdc_id",
           column: true,
-          kind: "number",
-          nullable: true,
           control: { kind: "specialized", renderer: "usda-food" },
           display: {
             columnGroup: "Food",
@@ -1163,8 +1120,6 @@ Rules:
         {
           key: "brandId",
           column: true,
-          kind: "identifier",
-          nullable: true,
           reference: { entity: "vendor" },
           explanation: {
             ruleId: "product.brand",
@@ -1172,12 +1127,12 @@ Rules:
               "The marketed brand. Generic / Unbranded is an explicit brand; null means unknown. This does not identify the physical factory or imply a commodity.",
             sourceDependencies: [{ path: "brandId", label: "Stored brand" }],
           },
-          control: entitySelect({
+          control: {
             width: "half",
             // Product fields need independent, held-out calibration for the
             // specific field and variant before Cubby can apply them on its own.
             suggest: { basis: ["name", "model", "notes"], apply: "review" },
-          }),
+          },
           display: {
             icon: "brand",
             columnGroup: "Catalog",
@@ -1188,9 +1143,8 @@ Rules:
           },
           validation: defaultVal(vendorShortcode.nullable(), null),
         },
-        readField("brandName", "text", z.string().nullable(), {
+        readField("brandName", z.string().nullable(), {
           display: { columnGroup: "Catalog" },
-          nullable: true,
         }),
         {
           key: "model",
@@ -1201,9 +1155,7 @@ Rules:
               "The current model and retained evidence identifying the selected variant.",
             sourceDependencies: [{ path: "model", label: "Stored model" }],
           },
-          kind: "text",
-          nullable: true,
-          control: { kind: "text", width: "half" },
+          control: { width: "half" },
           display: { columnGroup: "Catalog", width: "md", listHidden: true },
           validation: clearableText,
         },
@@ -1216,9 +1168,7 @@ Rules:
               "The printed size label for this exact product variant (e.g. US 7.5, IT 38, UK 6, M, 32x30).",
             sourceDependencies: [{ path: "size", label: "Stored size" }],
           },
-          kind: "text",
-          nullable: true,
-          control: { kind: "text", renderer: "product-size", width: "half" },
+          control: { renderer: "product-size", width: "half" },
           display: {
             columnGroup: "Apparel",
             width: "sm",
@@ -1236,9 +1186,7 @@ Rules:
               "The maker's own name for this product's color. Its brand and this name decide the shade shown.",
             sourceDependencies: [{ path: "color", label: "Stored color" }],
           },
-          kind: "text",
-          nullable: true,
-          control: { kind: "text", width: "half" },
+          control: { width: "half" },
           display: {
             columnGroup: "Apparel",
             width: "sm",
@@ -1257,7 +1205,6 @@ Rules:
               export: "ProductAttributes",
             },
           },
-          kind: "json",
           description:
             "Confirmed facts for this product by attribute key, such as vintage or region. Its category's rating profile names the usual keys. Leave out a value nobody confirmed; an update replaces the whole record.",
           display: { list: false, detailLabelPath: "attributesLabel" },
@@ -1272,10 +1219,7 @@ Rules:
           column: true,
           // Edited as one color, through the color tools.
           bulk: false,
-          kind: "enum",
-          nullable: true,
           control: {
-            kind: "select",
             options: colorFamilyOptions,
             suggest: {
               // A Product's own color, which overrides its brand's: Cubby
@@ -1293,10 +1237,7 @@ Rules:
           key: "secondaryColorFamily",
           column: true,
           bulk: false,
-          kind: "enum",
-          nullable: true,
           control: {
-            kind: "select",
             options: colorFamilyOptions,
             suggest: {
               basis: ["categoryId", "colorFamily"],
@@ -1310,10 +1251,7 @@ Rules:
         {
           key: "garmentType",
           column: true,
-          kind: "enum",
-          nullable: true,
           control: {
-            kind: "select",
             options: apparelOptions(garmentType.options),
             suggest: {
               basis: ["categoryId", "name"],
@@ -1328,17 +1266,12 @@ Rules:
           display: { columnGroup: "Apparel", listHidden: true },
           validation: optionalVal(garmentType.nullable()),
         },
-        {
-          key: "colorSwatchHex",
+        readField("colorSwatchHex", productSwatchHex.nullable(), {
           column: true,
           label: "Own shade",
-          kind: "text",
-          nullable: true,
-          // Not editable as text, but setting a product's own color writes it.
           audit: true,
           display: { list: false },
-          validation: readOnly(productSwatchHex.nullable()),
-        },
+        }),
         {
           key: "fit",
           column: true,
@@ -1348,9 +1281,7 @@ Rules:
               "The cut or fit profile (e.g. slim, regular, relaxed, athletic).",
             sourceDependencies: [{ path: "fit", label: "Stored fit" }],
           },
-          kind: "text",
-          nullable: true,
-          control: { kind: "text", width: "half" },
+          control: { width: "half" },
           display: { columnGroup: "Apparel", width: "sm", listHidden: true },
           validation: clearableText,
         },
@@ -1368,9 +1299,7 @@ Rules:
               },
             ],
           },
-          kind: "text",
-          nullable: true,
-          control: { kind: "text" },
+          control: true,
           display: { columnGroup: "Apparel", width: "lg", listHidden: true },
           validation: clearableText,
         },
@@ -1388,9 +1317,7 @@ Rules:
               },
             ],
           },
-          kind: "text",
-          nullable: true,
-          control: { kind: "text" },
+          control: true,
           display: { columnGroup: "Apparel", width: "lg", listHidden: true },
           validation: clearableText,
         },
@@ -1403,9 +1330,7 @@ Rules:
               "The intended wear season or collection (e.g. All-season, Winter, SS26).",
             sourceDependencies: [{ path: "season", label: "Stored season" }],
           },
-          kind: "text",
-          nullable: true,
-          control: { kind: "text", width: "half" },
+          control: { width: "half" },
           display: { columnGroup: "Apparel", width: "sm", listHidden: true },
           validation: optionalVal(z.string().nullable()),
         },
@@ -1413,9 +1338,7 @@ Rules:
           key: "tareGrams",
           column: { specialized: "real" },
           label: "Empty weight (g)",
-          kind: "number",
-          nullable: true,
-          control: { kind: "number", width: "half" },
+          control: { width: "half" },
           display: { columnGroup: "Kitchen", width: "sm", listHidden: true },
           validation: optionalVal(z.number().positive().nullable()),
           description:
@@ -1425,9 +1348,7 @@ Rules:
           key: "usableCapacityMl",
           column: { specialized: "real" },
           label: "Usable capacity (mL)",
-          kind: "number",
-          nullable: true,
-          control: { kind: "number", width: "half" },
+          control: { width: "half" },
           display: { columnGroup: "Kitchen", width: "sm", listHidden: true },
           validation: optionalVal(z.number().positive().nullable()),
           description:
@@ -1437,8 +1358,6 @@ Rules:
           audit: false,
           key: "notes",
           column: true,
-          kind: "text",
-          nullable: true,
           control: { kind: "textarea" },
           display: { columnGroup: "Catalog", width: "xl", listHidden: true },
           validation: optionalVal(z.string().nullable()),
@@ -1447,9 +1366,7 @@ Rules:
           display: { detail: false, list: false },
           key: "expectedQuantity",
           column: true,
-          kind: "number",
-          nullable: true,
-          control: { kind: "number", width: "half" },
+          control: { width: "half" },
           // The list now shows the ledger's computed expectedQuantity
           // (`ledgerExpectedQuantity`, aliased to this same "expectedQuantity"
           // column id) instead of this raw stored override — this field stays
@@ -1467,10 +1384,8 @@ Rules:
               { path: "categoryId", label: "Stored category" },
             ],
           },
-          kind: "identifier",
-          nullable: true,
           reference: { entity: "productCategory" },
-          control: entitySelect({
+          control: {
             suggest: {
               basis: [
                 "name",
@@ -1481,7 +1396,7 @@ Rules:
               ],
               apply: "review",
             },
-          }),
+          },
           display: {
             columnGroup: "Catalog",
             listOrder: 1,
@@ -1494,8 +1409,6 @@ Rules:
         {
           display: { detail: false, list: false },
           key: "category",
-          kind: "json",
-          nullable: true,
           validation: {
             read: rawProductCategorySummary.nullable(),
             publicRead: productCategorySummary.nullable(),
@@ -1503,13 +1416,9 @@ Rules:
             update: null,
           },
         },
-        {
-          key: "categoryFeature",
+        readField("categoryFeature", productCategoryFeature.nullable(), {
           kind: "text",
-          nullable: true,
-          validation: readOnly(productCategoryFeature.nullable()),
           label: "Category family",
-          // Saved views expose this column; use the inherited family matched by its filter.
           display: {
             columnGroup: "Catalog",
             detail: false,
@@ -1520,11 +1429,9 @@ Rules:
             kind: "derived",
             sources: [{ entity: "productCategory", relation: "category" }],
           },
-        },
-        {
+        }),
+        readField("linkedArtists", z.array(productArtistRefOut).optional(), {
           output: false,
-          key: "linkedArtists",
-          kind: "json",
           label: "Artists",
           provenance: {
             kind: "relation",
@@ -1533,28 +1440,22 @@ Rules:
           display: {
             renderer: { detail: "product-artists" },
           },
-          validation: readOnly(z.array(productArtistRefOut).optional()),
-        },
-        hiddenField("classificationEvidence", "text", z.string()),
-        hiddenField("itemImageCount", "number", z.number().int().nonnegative()),
-        hiddenField(
-          "labelImageCount",
-          "number",
-          z.number().int().nonnegative(),
-        ),
+        }),
+        hiddenField("classificationEvidence", z.string()),
+        hiddenField("itemImageCount", z.number().int().nonnegative()),
+        hiddenField("labelImageCount", z.number().int().nonnegative()),
         {
           output: false,
           key: "ingredientId",
           column: true,
-          kind: "identifier",
           nullable: true,
           reference: { entity: "ingredient" },
-          control: entitySelect({
+          control: {
             suggest: {
               basis: ["name", "brandId", "categoryId", "notes"],
               apply: "review",
             },
-          }),
+          },
           display: {
             list: false,
             readPath: "ingredient.id",
@@ -1569,81 +1470,76 @@ Rules:
         {
           key: "growsPlantId",
           column: true,
-          kind: "identifier",
-          nullable: true,
           reference: { entity: "plant" },
-          control: entitySelect({
+          control: {
             suggest: {
               basis: ["name", "brandId", "categoryId", "notes"],
               apply: "review",
             },
-          }),
+          },
           display: { list: false },
           validation: optionalVal(plantShortcode.nullable()),
         },
-        {
-          key: "price",
-          kind: "number",
-          nullable: true,
-          label: "Valuation price",
-          display: {
-            columnGroup: "Purchasing",
-            listHidden: true,
-            format: "currency",
-          },
-          provenance: {
-            kind: "derived",
-            sources: [
-              { entity: "expense", relation: "expenses" },
-              { entity: "price", relation: "prices" },
-            ],
-          },
-          explanation: {
-            evidence: { kind: "price" },
-            ruleId: "product.effective-valuation-price",
-            description:
-              "Valuation price uses the Expense-derived item price (including any share of a purchased kit), else the best saved Price. It is not applicable to services; their descriptive charge average is a separate Cost result.",
-            projections: {
-              list: "price",
-              detail: "price",
-              summary: "price",
-            },
-            sourceDependencies: [
-              {
-                path: "storedEvidence.knownCost",
-                label: "Weighted acquisition cost",
-              },
-              {
-                path: "storedEvidence.knownUnitCount",
-                label: "Weighted acquired units",
-              },
-              {
-                path: "storedEvidence.unknownExpenseCount",
-                label: "Expenses missing quantity",
-              },
-              {
-                path: "storedEvidence.recordedPrice",
-                label: "Best saved Price",
-              },
-              {
-                path: "storedEvidence.measuredPrices",
-                label: "Measured prices",
-              },
-              {
-                path: "storedEvidence.service",
-                label: "Service pricing policy",
-              },
-            ],
-          },
-          validation: readOnly(
-            moneyNullable.describe(
-              "Derived valuation price: weighted average paid (including kit shares), else the best saved Price, else null. To record a price without a purchase, create a Price entity for this Product.",
-            ),
+        readField(
+          "price",
+          moneyNullable.describe(
+            "Derived valuation price: weighted average paid (including kit shares), else the best saved Price, else null. To record a price without a purchase, create a Price entity for this Product.",
           ),
-        },
+          {
+            label: "Valuation price",
+            display: {
+              columnGroup: "Purchasing",
+              listHidden: true,
+              format: "currency",
+            },
+            provenance: {
+              kind: "derived",
+              sources: [
+                { entity: "expense", relation: "expenses" },
+                { entity: "price", relation: "prices" },
+              ],
+            },
+            explanation: {
+              evidence: { kind: "price" },
+              ruleId: "product.effective-valuation-price",
+              description:
+                "Valuation price uses the Expense-derived item price (including any share of a purchased kit), else the best saved Price. It is not applicable to services; their descriptive charge average is a separate Cost result.",
+              projections: {
+                list: "price",
+                detail: "price",
+                summary: "price",
+              },
+              sourceDependencies: [
+                {
+                  path: "storedEvidence.knownCost",
+                  label: "Weighted acquisition cost",
+                },
+                {
+                  path: "storedEvidence.knownUnitCount",
+                  label: "Weighted acquired units",
+                },
+                {
+                  path: "storedEvidence.unknownExpenseCount",
+                  label: "Expenses missing quantity",
+                },
+                {
+                  path: "storedEvidence.recordedPrice",
+                  label: "Best saved Price",
+                },
+                {
+                  path: "storedEvidence.measuredPrices",
+                  label: "Measured prices",
+                },
+                {
+                  path: "storedEvidence.service",
+                  label: "Service pricing policy",
+                },
+              ],
+            },
+          },
+        ),
         {
           key: "cost",
-          kind: "json",
           display: {
             columnGroup: "Purchasing",
             listOrder: 4,
@@ -1688,6 +1584,7 @@ Rules:
               },
             ],
           },
+          nullable: false,
         },
         {
           output: false,
@@ -1718,8 +1615,6 @@ Rules:
               export: "ProductLabelNutrition",
             },
           },
-          kind: "json",
-          nullable: true,
           // Label nutrition is stored on the Product and read by the API.
           // Unit mappings are written through their related collection.
           control: { kind: "specialized", renderer: "label-nutrition" },
@@ -1738,7 +1633,7 @@ Rules:
           // strings here — the `external-ids` renderer owns the real
           // `ExternalIdInput[]` shape end to end.
           kind: "text-array",
-          control: { kind: "specialized", renderer: "external-ids" },
+          control: { renderer: "external-ids" },
           provenance: {
             kind: "relation",
             sources: [{ label: "Product identifiers" }],
@@ -1770,9 +1665,7 @@ Rules:
           audit: false,
           key: "usdaUnavailable",
           column: true,
-          kind: "boolean",
-          nullable: true,
-          control: { kind: "checkbox" },
+          control: true,
           display: { columnGroup: "Food", detail: false, listHidden: true },
           validation: optionalVal(z.boolean().nullable()),
         },
@@ -1780,9 +1673,7 @@ Rules:
           audit: false,
           key: "stockTracked",
           column: true,
-          kind: "boolean",
-          nullable: true,
-          control: { kind: "checkbox" },
+          control: true,
           display: { columnGroup: "Stock", listHidden: true },
           // "intentional": a Product's own decision that matches its category
           // is still a decision, so bulk "Let Cubby decide" never clears it.
@@ -1826,10 +1717,7 @@ Rules:
           // worklist filters; it never rewrites existing Expenses.
           key: "kind",
           column: { specialized: "enum:productKind" },
-          kind: "enum",
-          nullable: true,
           control: {
-            kind: "select",
             options: selectControlOptions.productKind,
           },
           display: { columnGroup: "Catalog", listHidden: true },
@@ -1843,10 +1731,7 @@ Rules:
           // penalized by data-quality checks.
           key: "packageForm",
           column: { specialized: "enum:productPackageForm" },
-          kind: "enum",
-          nullable: true,
           control: {
-            kind: "select",
             options: selectControlOptions.productPackageForm,
           },
           display: { columnGroup: "Catalog", listHidden: true },
@@ -1862,10 +1747,9 @@ Rules:
           // effective `commodity` decision.
           key: "commodity",
           column: { defaultValue: false },
-          kind: "boolean",
           description:
             "For interchangeable goods like loose produce, a brand or product code isn’t expected. A commodity category also turns this on.",
-          control: { kind: "checkbox" },
+          control: true,
           display: {
             columnGroup: "Catalog",
             columnLabel: "Commodity",
@@ -1885,7 +1769,6 @@ Rules:
           // this key (`entity-edit-dialog-content.tsx`) — same convention as
           // meal/location's `pendingImageIds`.
           key: "pendingImageIds",
-          kind: "identifier",
           reference: { entity: "image", multiple: true },
           validation: {
             read: null,
@@ -1909,7 +1792,6 @@ Rules:
           output: false,
           audit: false,
           key: "removeImageIds",
-          kind: "identifier",
           reference: { entity: "image", multiple: true },
           validation: {
             read: null,
@@ -1934,23 +1816,18 @@ Rules:
             update: z.array(imageShortcode).optional(),
           },
         },
-        readField("id", "identifier", productShortcode, {
+        readField("id", productShortcode, {
+          kind: "identifier",
           display: { list: false, renderer: { detail: "product-id" } },
         }),
-        {
-          key: "primaryGtin",
-          kind: "text",
-          nullable: true,
+        readField("primaryGtin", storedGtin.nullable(), {
           display: {
             columnGroup: "Catalog",
             listHidden: true,
             width: "sm",
             renderer: { detail: "product-primary-gtin" },
           },
-          provenance: {
-            kind: "derived",
-            sources: [{ label: "Product identifiers" }],
-          },
+          provenance: "Product identifiers",
           explanation: {
             ruleId: "product.primary-gtin",
             description:
@@ -1960,9 +1837,8 @@ Rules:
               { path: "externalIds", label: "Product identifiers" },
             ],
           },
-          validation: readOnly(storedGtin.nullable()),
-        },
-        hiddenField("labelImages", "json", z.array(productAttachmentImageOut)),
+        }),
+        hiddenField("labelImages", z.array(productAttachmentImageOut)),
         galleryImagesField(
           "product",
           "Product",
@@ -1973,7 +1849,6 @@ Rules:
           key: "pricing",
           storedKey: "readFacts",
           storedPath: ["pricing"],
-          kind: "json",
           validation: {
             read: productPricingOut,
             publicRead: productPricingEvidence,
@@ -1994,10 +1869,7 @@ Rules:
             detailLabelPath: "unitPriceDetailLabel",
             width: "lg",
           },
-          provenance: {
-            kind: "derived",
-            sources: [{ label: "Purchases, saved Prices, and unit mappings" }],
-          },
+          provenance: "Purchases, saved Prices, and unit mappings",
           explanation: {
             ruleId: "product.unit-price",
             description:
@@ -2024,12 +1896,9 @@ Rules:
             ],
           },
         },
-        {
+        readField("food", foodSummary.nullable(), {
           output: false,
-          key: "food",
           storedKey: "food",
-          kind: "json",
-          nullable: true,
           label: "USDA Food",
           display: {
             columnGroup: "Food",
@@ -2061,8 +1930,7 @@ Rules:
               { path: "storedEvidence.lookup", label: "Published USDA lookup" },
             ],
           },
-          validation: readOnly(foodSummary.nullable()),
-        },
+        }),
         {
           output: false,
           key: "modelPresence",
@@ -2120,10 +1988,7 @@ Rules:
             optionRole: "status",
             optionColor: "neutral-status",
           },
-          provenance: {
-            kind: "derived",
-            sources: [{ label: "Product identifiers" }],
-          },
+          provenance: "Product identifiers",
           explanation: {
             ruleId: "product.upc-presence",
             description:
@@ -2167,12 +2032,10 @@ Rules:
             sourceDependencies: [{ path: "notes", label: "Product notes" }],
           },
         },
-        {
+        readField("owners", resolvedListSchema.nullable(), {
           output: false,
-          key: "owners",
           storedKey: "ownership",
           storedPath: ["owners"],
-          kind: "json",
           label: "Owner",
           display: {
             columnGroup: "Stock",
@@ -2204,18 +2067,16 @@ Rules:
               summary: "owners",
             },
           },
-          validation: readOnly(resolvedListSchema.nullable()),
-        },
+          nullable: false,
+        }),
         // Read-only, list-only computed values carried on `ProductListItem`
         // (never a stored `Product` column) — each needs the override
         // `productlist.tsx` supplies, because the entity declaration wins.
-        {
+        readField("expenseTotal", money, {
           output: false,
-          key: "expenseTotal",
           label: "Product expense total",
           description:
             "Sum of this Product's live Expenses, including refunds, disposals and planned lines. A Product in several groups contributes its whole total to each matching group.",
-          kind: "number",
           display: {
             columnGroup: "Purchasing",
             columnLabel: "Total spent",
@@ -2239,22 +2100,18 @@ Rules:
               { path: "expenseCount", label: "Live expense count" },
             ],
           },
-          validation: readOnly(money),
-        },
+        }),
         {
           output: false,
           key: "sellers",
           description:
             "Vendors this Product was acquired from. Refunds on those acquisitions stay included. Planned lines, reimbursements and ambiguous counterparties do not establish a seller.",
-          kind: "identifier",
           nullable: true,
           reference: { entity: "vendor", multiple: true },
           display: { emptyLabel: "No seller" },
         },
-        {
+        readField("componentCount", z.number().int().nonnegative(), {
           output: false,
-          key: "componentCount",
-          kind: "number",
           display: {
             columnGroup: "Stock",
             detail: false,
@@ -2273,8 +2130,7 @@ Rules:
               "The component count is the number of live component relationships for this product.",
             projections: { list: "componentCount", summary: "componentCount" },
           },
-          validation: readOnly(z.number().int().nonnegative()),
-        },
+        }),
         {
           output: false,
           key: "servingAsLocations",
@@ -2313,13 +2169,8 @@ Rules:
             ],
           },
         },
-        {
+        readField("ledgerExpectedQuantity", z.number(), {
           output: false,
-          key: "ledgerExpectedQuantity",
-          kind: "number",
-          // Nested under `quantityLedger.expectedQuantity` on the list row; the
-          // server-composed label discloses the ledger's unquantified lines
-          // beside the number.
           display: {
             columnGroup: "Stock",
             detail: false,
@@ -2346,13 +2197,9 @@ Rules:
               { path: "quantityLedger", label: "Expense quantity ledger" },
             ],
           },
-          validation: readOnly(z.number()),
-        },
-        {
+        }),
+        readField("totalBought", z.string().nullish(), {
           output: false,
-          key: "totalBought",
-          kind: "text",
-          // Shown above the page's Expenses, so an untracked Product states it too.
           display: { columnGroup: "Stock", listHidden: true, width: "sm" },
           provenance: {
             kind: "derived",
@@ -2368,12 +2215,10 @@ Rules:
               { path: "quantityLedger", label: "Expense quantity ledger" },
             ],
           },
-          validation: readOnly(z.string().nullish()),
-        },
-        {
+          nullable: false,
+        }),
+        readField("stockStatus", z.string().nullish(), {
           output: false,
-          key: "stockStatus",
-          kind: "text",
           label: "Inventory status",
           display: { columnGroup: "Stock", listHidden: true, width: "md" },
           provenance: {
@@ -2395,8 +2240,8 @@ Rules:
               { path: "inventoryEntry", label: "Recorded inventory" },
             ],
           },
-          validation: readOnly(z.string().nullish()),
-        },
+          nullable: false,
+        }),
         {
           output: false,
           ...displayItemsField("stockStatusItems", "Inventory evaluation"),
@@ -2442,13 +2287,8 @@ Rules:
           ...labelField("attributesLabel", "Product attributes"),
           output: false,
         },
-        {
+        readField("quantityVariance", z.number().nullable(), {
           output: false,
-          key: "quantityVariance",
-          kind: "number",
-          nullable: true,
-          // Shelf minus ledger; the label is absent when the product isn't
-          // stocked or its entries carry more than one unit.
           display: {
             columnGroup: "Stock",
             detail: false,
@@ -2475,13 +2315,9 @@ Rules:
               },
             ],
           },
-          validation: readOnly(z.number().nullable()),
-        },
-        {
+        }),
+        readField("purchaseDate", plainDate.nullable(), {
           output: false,
-          key: "purchaseDate",
-          kind: "date",
-          nullable: true,
           display: {
             columnGroup: "Purchasing",
             columnLabel: "Purchased",
@@ -2502,12 +2338,9 @@ Rules:
               { path: "expenseCount", label: "Live expense count" },
             ],
           },
-          validation: readOnly(plainDate.nullable()),
-        },
-        {
+        }),
+        readField("expenseCount", z.number().int(), {
           output: false,
-          key: "expenseCount",
-          kind: "number",
           display: {
             columnGroup: "Purchasing",
             columnBar: true,
@@ -2525,16 +2358,9 @@ Rules:
               "Expense count is the number of live expenses linked to this product.",
             projections: { list: "expenseCount", summary: "expenseCount" },
           },
-          validation: readOnly(z.number().int()),
-        },
-        {
+        }),
+        readField("onHandUnits", z.number().nullable(), {
           output: false,
-          // Never its own column before this migration — a plain, generic,
-          // hidden-by-default addition (same shape as the task entity's
-          // `dueEndDate`/`sortOrder`), not part of the read-only cluster above.
-          key: "onHandUnits",
-          kind: "number",
-          nullable: true,
           display: {
             columnGroup: "Stock",
             columnLabel: "On hand",
@@ -2562,8 +2388,7 @@ Rules:
               },
             ],
           },
-          validation: readOnly(z.number().nullable()),
-        },
+        }),
         timestampField("createdAt", { detail: false, list: false }),
         timestampField("updatedAt", { detail: false, list: false }),
         { output: false, key: "shortcode", kind: "text" },
@@ -3492,7 +3317,6 @@ Rules:
         ],
       },
       images: {
-        storage: "gallery",
         excludedDisplayPurpose: "label",
         preserveGalleryProjection: true,
         displaySources: [
@@ -3519,7 +3343,6 @@ Rules:
           ],
         },
       },
-      delete: { mode: "soft", bulk: true },
       merge: true,
       mergeUndo: true,
       // Receipt lines name products loosely; a miss is the caller's decision
@@ -3561,11 +3384,6 @@ Rules:
       },
     },
   },
-  productReadSchemas,
-);
-
-export default defineEntity(
-  definition,
   (r) => [
     // The Emails behind the Purchases on this Product's lines (#2264).
     r
@@ -3721,7 +3539,8 @@ export default defineEntity(
       ])
       .named("usda-food", "USDA food"),
   ],
-  readSchemas,
+  productReadSchemas,
 );
 
-export { readSchemas };
+export default entity;
+export const readSchemas = entity.readSchemas;

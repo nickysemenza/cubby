@@ -6,21 +6,12 @@ export const runFilters = defineEntityFilters({
   descriptors: [
     {
       columnId: "retirementReason",
-      kind: "multiselect",
-      deriveSchema: true,
-      placeholder: "Filter by retirement reason...",
     },
     {
       columnId: "cause",
-      kind: "multiselect",
-      deriveSchema: true,
-      placeholder: "Filter by cause...",
     },
     {
       columnId: "status",
-      kind: "multiselect",
-      placeholder: "Filter by status...",
-      deriveSchema: true,
       schemaFromRead: true,
       options: [
         {
@@ -72,79 +63,55 @@ export const runFilters = defineEntityFilters({
     },
     {
       columnId: "purpose",
-      kind: "multiselect",
-      placeholder: "Filter by purpose...",
-      deriveSchema: true,
       schemaFromRead: true,
     },
     {
       columnId: "trigger",
-      kind: "multiselect",
       placeholder: "Filter by trigger...",
-      deriveSchema: true,
       schemaFromRead: true,
     },
     {
       columnId: "needsAttention",
       kind: "boolean",
       placeholder: "Needs attention",
-      deriveSchema: true,
       derived: true,
       options: booleanOptions("Needs attention", "No attention needed"),
     },
     {
       columnId: "stalled",
-      kind: "boolean",
       placeholder: "Stalled",
-      deriveSchema: true,
       derived: true,
       options: booleanOptions("Stalled", "Not stalled"),
     },
     {
       columnId: "routine",
       field: "routine",
-      kind: "boolean",
       placeholder: "Filter routine runs...",
-      deriveSchema: true,
       schemaDescription:
         "Filter scheduled runs that completed without finding anything",
       options: booleanOptions("Routine", "Not routine"),
     },
     {
       columnId: "ledgerPartyId",
-      kind: "idMulti",
       placeholder: "Filter by member...",
-      brandRef: { entity: "ledgerParty" },
       currentMember: true,
-      deriveSchema: true,
     },
     {
       columnId: "vendorId",
-      kind: "idMulti",
-      placeholder: "Filter by vendor...",
-      brandRef: { entity: "vendor" },
-      deriveSchema: true,
     },
     {
       columnId: "parentRunId",
-      kind: "idMulti",
       placeholder: "Filter by parent Run...",
-      brandRef: { entity: "run" },
-      deriveSchema: true,
     },
     {
       columnId: "startedAt",
       label: "Started",
-      kind: "range",
-      deriveSchema: true,
       stored: true,
       placeholder: "Filter by start time...",
     },
     {
       columnId: "endedAt",
       label: "Ended",
-      kind: "range",
-      deriveSchema: true,
       stored: true,
       wire: {
         kind: "range",
@@ -158,8 +125,6 @@ export const runFilters = defineEntityFilters({
     {
       columnId: "retiredAt",
       label: "Retired",
-      kind: "range",
-      deriveSchema: true,
       stored: true,
       wire: {
         kind: "range",
@@ -173,8 +138,6 @@ export const runFilters = defineEntityFilters({
     {
       columnId: "coordinatorStartedAt",
       label: "Coordinator started",
-      kind: "range",
-      deriveSchema: true,
       stored: true,
       wire: {
         kind: "range",
@@ -188,8 +151,6 @@ export const runFilters = defineEntityFilters({
     {
       columnId: "auditedAt",
       label: "Audited",
-      kind: "range",
-      deriveSchema: true,
       stored: true,
       wire: {
         kind: "range",
@@ -203,16 +164,12 @@ export const runFilters = defineEntityFilters({
     {
       columnId: "createdAt",
       label: "Created",
-      kind: "range",
-      deriveSchema: true,
       stored: true,
       placeholder: "Filter by created date...",
     },
     {
       columnId: "updatedAt",
       label: "Updated",
-      kind: "range",
-      deriveSchema: true,
       stored: true,
       placeholder: "Filter by updated date...",
     },

@@ -336,12 +336,6 @@ export type GeneratedChainRung<E extends string = Entity> = {
   readonly field: string;
   readonly column: string;
   readonly reference: E | null;
-  readonly label: string;
-  readonly labelWhen: {
-    readonly column: string;
-    readonly value: string;
-    readonly label: string;
-  } | null;
   readonly blocks: boolean;
   readonly explains: E;
 };

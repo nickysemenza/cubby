@@ -32,14 +32,7 @@ export const resolveRecipeServings = (
       storedValue,
       value,
       fallbackValue,
-      source:
-        storedValue !== null
-          ? "Explicit servings"
-          : fallbackValue !== null
-            ? "Recipe yield"
-            : "No serving yield",
       sourceEntity: null,
-      matchesFallback: value === fallbackValue,
       canReset: storedValue !== null,
     },
   };

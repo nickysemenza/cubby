@@ -19,6 +19,8 @@ import type {
   ValidRelationshipPath,
   RelationshipEntityKey,
 } from "./relationship-catalog";
+import type { EntityFieldKind } from "./definition/primitives";
+import type { EntityTableByKey } from "./child-edges.gen";
 
 import {
   entityRelationMetadataSchema,
@@ -173,23 +175,35 @@ type Field = {
 };
 type Owner = {
   readonly key: string;
-  readonly table: string | null;
+  readonly table?: string | null;
   readonly storage?: object;
   readonly model?: {
     readonly fields: readonly Field[];
   };
 };
+type OwnerTable<O extends Owner> = O extends { table: infer T extends string }
+  ? T
+  : O extends { table: null }
+    ? never
+    : O["key"] extends RelationshipEntityKey
+      ? EntityTableByKey[O["key"]]
+      : never;
+const ownerTable = (owner: Owner): string | null =>
+  owner.table !== undefined
+    ? owner.table
+    : owner.key
+        .split("-")
+        .map((segment) => segment[0]!.toUpperCase() + segment.slice(1))
+        .join("");
 type Fields<O extends Owner> = O extends {
   model: { fields: infer F extends readonly Field[] };
 }
   ? F[number]
   : never;
 type ReferenceField<O extends Owner> = Exclude<
-  Extract<
-    Fields<O>,
-    { key: StorageKey<O>; kind: "identifier"; reference: { entity: string } }
-  >,
-  { reference: { multiple: true } }
+  Extract<Fields<O>, { key: StorageKey<O>; reference: { entity: string } }>,
+  | { reference: { multiple: true } }
+  | { kind: Exclude<EntityFieldKind, "identifier"> }
 >;
 type Target<F> = F extends { reference: { entity: infer E extends string } }
   ? E
@@ -225,7 +239,8 @@ type QueryDestination<
  * Longer paths, including paths starting on the same column, are independent. */
 export function fieldNavigation(owner: Owner, explicit: readonly Relation[]) {
   const relations: Relation[] = [];
-  if (!owner.table) return relations;
+  const table = ownerTable(owner);
+  if (!table) return relations;
   const covered = new Set(
     explicit.flatMap(({ provenance }) => {
       if (provenance.kind !== "local-path" || provenance.steps.length !== 1)
@@ -236,7 +251,7 @@ export function fieldNavigation(owner: Owner, explicit: readonly Relation[]) {
   );
   for (const field of owner.model?.fields ?? []) {
     if (
-      field.kind !== "identifier" ||
+      (field.kind !== undefined && field.kind !== "identifier") ||
       !field.reference ||
       field.reference.multiple ||
       !field.column ||
@@ -244,7 +259,7 @@ export function fieldNavigation(owner: Owner, explicit: readonly Relation[]) {
       !field.key.endsWith("Id")
     )
       continue;
-    const edge = `${owner.table}.${field.key}`;
+    const edge = `${table}.${field.key}`;
     if (covered.has(edge)) continue;
     const name = field.key.slice(0, -2);
     relations.push(
@@ -269,6 +284,7 @@ export const createRelationships = <const O extends Owner>(owner: O) => ({
     const field = owner.model?.fields.find(
       (candidate) => candidate.key === key,
     );
+    const table = ownerTable(owner);
     const stored =
       (field?.column &&
         (field.column === true || field.column.reference !== null)) ||
@@ -279,9 +295,9 @@ export const createRelationships = <const O extends Owner>(owner: O) => ({
     if (
       !stored ||
       !field?.reference ||
-      field.kind !== "identifier" ||
+      (field.kind !== undefined && field.kind !== "identifier") ||
       field.reference.multiple ||
-      owner.table === null
+      table === null
     )
       throw new Error(
         `${owner.key}.${key} must be a singular stored reference field.`,
@@ -292,7 +308,7 @@ export const createRelationships = <const O extends Owner>(owner: O) => ({
     >;
     return traversable(owner.key, target, "one", {
       kind: "local-path",
-      steps: [{ edge: `${owner.table}.${key}`, direction: "outgoing" }],
+      steps: [{ edge: `${table}.${key}`, direction: "outgoing" }],
     });
   },
   link<const K extends EntityLinkKind, const D extends LinkDirection>(
@@ -334,7 +350,7 @@ export const createRelationships = <const O extends Owner>(owner: O) => ({
   >(
     target: T,
     cardinality: C,
-    steps: Steps & ValidRelationshipPath<Extract<O["table"], string>, T, Steps>,
+    steps: Steps & ValidRelationshipPath<OwnerTable<O>, T, Steps>,
   ) {
     return traversable(owner.key, target, cardinality, {
       kind: "local-path",

@@ -8,7 +8,7 @@
  * one query per Project. loadProjectSubtreeRollups remains the live policy for
  * consumers whose financial scope cannot be replaced by a cached portfolio.
  */
-import type { LedgerPartyId, ProjectId } from "@cubby/schemas/identifiers";
+import type { ProjectId } from "@cubby/schemas/identifiers";
 import {
   MAX_PROJECT_TREE_DEPTH,
   type ProjectDateWindow,
@@ -20,19 +20,14 @@ import {
 } from "@cubby/schemas/project-fields";
 import { projectRollupResult } from "@cubby/schemas/project-output-fields";
 import { cents, dollars } from "@cubby/schemas/values/money";
-import type { RawProjectOut } from "@cubby/schemas/work-raw-read";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { asc, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
-import {
-  effectiveSourceSql,
-  inheritedSourceSql,
-} from "~/server/db/computed/effective-field";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { ledgerParty, project } from "~/server/db/schema";
+import { project } from "~/server/db/schema";
 import { loadStoredDerived } from "~/server/generic/derived/repo/read";
 import { hierarchyDescendantsSql } from "~/server/generic/list/repo/hierarchy";
 
@@ -71,31 +66,6 @@ export type ProjectParentRow = {
   status: ProjectStatus;
   /** Completion-year fallback when the folded effective end is null. */
   updatedAt: Date;
-  assigneeId: LedgerPartyId | null;
-  assigneeMode: "inherit" | "explicit";
-  assigneeShortcode: string | null;
-  assigneeName: string | null;
-  locations: string[];
-  locationsMode: "inherit" | "explicit";
-  defaultTrade: RawProjectOut["defaultTrade"];
-  /**
-   * The project whose own decision each inherited setting reads
-   * (`resolution.inherit`), and the one it would fall back to without its
-   * own; null when nothing decides.
-   */
-  sources: Record<
-    "assigneeId" | "locations" | "defaultTrade",
-    { effective: ProjectId | null; withoutOwn: ProjectId | null }
-  >;
-};
-
-const inheritedSources = () => {
-  const of = (field: "assigneeId" | "locations" | "defaultTrade") =>
-    sql`json_build_object('effective', ${effectiveSourceSql("project", field)}->>'id', 'withoutOwn', ${inheritedSourceSql("project", field)}->>'id')`;
-  return sql<ProjectParentRow["sources"]>`json_build_object(
-    'assigneeId', ${of("assigneeId")},
-    'locations', ${of("locations")},
-    'defaultTrade', ${of("defaultTrade")})`;
 };
 
 /**
@@ -116,24 +86,8 @@ async function allProjectParentRows(db: Database): Promise<ProjectParentRow[]> {
       endDate: project.endDate,
       status: project.status,
       updatedAt: project.updatedAt,
-      assigneeId: project.assigneeId,
-      assigneeMode: project.assigneeMode,
-      assigneeShortcode: ledgerParty.shortcode,
-      assigneeName: ledgerParty.name,
-      locations: project.locations,
-      locationsMode: project.locationsMode,
-      defaultTrade: project.defaultTrade,
-      sources: inheritedSources(),
     })
     .from(project)
-    .leftJoin(
-      ledgerParty,
-      and(
-        eq(ledgerParty.id, project.assigneeId),
-        eq(ledgerParty.kind, "member"),
-        notDeleted(ledgerParty),
-      ),
-    )
     .where(notDeleted(project))
     .orderBy(asc(project.name));
 }
@@ -358,11 +312,10 @@ export function aggregateSubtreeDates(
   return out;
 }
 
-/** The whole live project tree in the three shapes callers read it in. */
+/** The whole live project tree in the shapes callers read it in. */
 export type ProjectTree = {
   allRows: ProjectParentRow[];
   rowsById: ReadonlyMap<ProjectId, ProjectParentRow>;
-  rowsByShortcode: ReadonlyMap<string, ProjectParentRow>;
   childrenByParent: Map<ProjectId, ProjectId[]>;
   nameById: Map<ProjectId, string>;
   shortcodeById: Map<ProjectId, string>;
@@ -414,7 +367,6 @@ export async function loadProjectTree(db: Database): Promise<ProjectTree> {
   return {
     allRows,
     rowsById: new Map(allRows.map((row) => [row.id, row])),
-    rowsByShortcode: new Map(allRows.map((row) => [row.shortcode, row])),
     childrenByParent: buildChildrenMap(allRows),
     nameById: new Map(allRows.map((r) => [r.id, r.name])),
     shortcodeById: new Map(allRows.map((r) => [r.id, r.shortcode])),

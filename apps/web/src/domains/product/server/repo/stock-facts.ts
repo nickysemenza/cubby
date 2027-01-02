@@ -95,7 +95,6 @@ export const loadProductStockFacts = async (
       const tracking = resolveCategoryDecisionField(
         row.stockTracked,
         row.categoryStockTracking,
-        "product decision",
       ).value;
       const stockTracked =
         tracking === true ? true : tracking === false ? false : null;

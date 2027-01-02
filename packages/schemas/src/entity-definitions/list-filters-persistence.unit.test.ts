@@ -33,7 +33,11 @@ describe("Expense text filter persistence", () => {
     const searchDescriptor = expenseFilters.descriptors.find(
       (descriptor) => descriptor.columnId === "name",
     );
-    if (searchDescriptor?.kind !== "text") {
+    if (
+      !searchDescriptor ||
+      !("kind" in searchDescriptor) ||
+      searchDescriptor.kind !== "text"
+    ) {
       throw new Error("Expected the Expense name filter to be a text filter");
     }
     const descriptors = [searchDescriptor];

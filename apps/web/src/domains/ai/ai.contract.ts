@@ -109,7 +109,6 @@ export const aiContract = defineContract(
       invalidates: [],
     }),
     estimateMealFood: mutation({
-      native: { method: "estimateMealFood" },
       note: "Interactive photo/voice/text food estimate helper for member logging; never exposed as an agent tool and writes no meal records",
       input: mealFoodEstimateInput,
       output: mealFoodEstimateOut,
@@ -240,12 +239,16 @@ export const aiContract = defineContract(
   { exposure: "view" },
 );
 
-export const aiStreamsContract = defineContract("ai", {
-  backfillLocationDescriptions: subscription({
-    input: zod.undefined(),
-    event: aiBackfillLocationDescriptionsEventSchema,
-  }),
-});
+export const aiStreamsContract = defineContract(
+  "ai",
+  {
+    backfillLocationDescriptions: subscription({
+      input: zod.undefined(),
+      event: aiBackfillLocationDescriptionsEventSchema,
+    }),
+  },
+  { browserDomain: false },
+);
 
 /** Household-wide frontier AI funding (ADR 0045), shared by every feature. */
 export const aiFundingContract = defineContract(

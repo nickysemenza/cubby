@@ -13,8 +13,8 @@ export const buildStorageFilterSchemas = (p: SchemaPrimitives) => {
     urlKey: optText(),
     /** A reference filter's independent descendant-mode parameter. */
     subtreeParam: nonEmptyString().optional(),
-    kind: nonEmptyString(),
-    placeholder: nonEmptyString(),
+    kind: nonEmptyString().optional(),
+    placeholder: nonEmptyString().optional(),
     options: z
       .array(
         z.strictObject({

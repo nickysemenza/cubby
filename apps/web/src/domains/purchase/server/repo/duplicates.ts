@@ -2,6 +2,10 @@ import { emailLinkEvidenceKind } from "@cubby/schemas/email-fields";
 import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import { expenseLineBasisSchema } from "@cubby/schemas/expense-line-kind";
 import {
+  financialTransactionKind,
+  financialTransactionStatus,
+} from "@cubby/schemas/financial-transaction-fields";
+import {
   parseEntityId,
   parseShortcodeFor,
   type PurchaseId,
@@ -55,6 +59,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   entityLink,
   expense,
+  financialTransaction,
   financialTransactionAllocation,
   purchase,
   purchasePaymentEvidence,
@@ -112,8 +117,27 @@ export function hasPurchaseOrderEvidenceSql(alias: string): SQL {
       WHERE epl."purchaseId" = ${t}.id
         AND epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
         AND jsonb_typeof(e."orderKeys") = 'array'
-        AND jsonb_array_length(e."orderKeys") > 0
+        AND EXISTS (
+          SELECT 1
+          FROM jsonb_array_elements_text(e."orderKeys") AS k(val)
+          WHERE ${normalizedOrderIdSql(sql`k.val`)} <> ''
+        )
     )
+  )`;
+}
+
+/** SQL predicate matching `isBankOnly`: has live allocation(s), no itemized lines, and no order evidence. */
+function isBankOnlyPurchaseSql(alias: string): SQL {
+  const t = sql.identifier(alias);
+  return sql`(
+    EXISTS (
+      SELECT 1 FROM "FinancialTransactionAllocation" fa
+      WHERE fa."purchaseId" = ${t}.id AND ${notDeleted("fa")}
+    ) AND NOT EXISTS (
+      SELECT 1 FROM "Expense" ex
+      WHERE ex."purchaseId" = ${t}.id AND ${notDeleted("ex")}
+        AND ex."lineBasis" = ${expenseLineBasisSchema.enum.item_line}
+    ) AND NOT ${hasPurchaseOrderEvidenceSql(alias)}
   )`;
 }
 
@@ -121,17 +145,16 @@ export function hasPurchaseOrderEvidenceSql(alias: string): SQL {
 export function effectivePurchaseTotalSql(alias: string): SQL {
   const t = sql.identifier(alias);
   return sql`CASE
-    WHEN EXISTS (
-      SELECT 1 FROM "FinancialTransactionAllocation" fa
-      WHERE fa."purchaseId" = ${t}.id AND ${notDeleted("fa")}
-    ) AND NOT EXISTS (
-      SELECT 1 FROM "Expense" ex
-      WHERE ex."purchaseId" = ${t}.id AND ${notDeleted("ex")}
-        AND ex."lineBasis" = ${expenseLineBasisSchema.enum.item_line}
-    ) AND NOT ${hasPurchaseOrderEvidenceSql(alias)} THEN COALESCE(
-      (SELECT sum(fa."amountMinor") FROM "FinancialTransactionAllocation" fa
-       WHERE fa."purchaseId" = ${t}.id AND ${notDeleted("fa")}),
-      ${t}."statedTotalMinor"
+    WHEN ${isBankOnlyPurchaseSql(alias)} THEN (
+      SELECT sum(fa."amountMinor")
+      FROM "FinancialTransactionAllocation" fa
+      JOIN "FinancialTransaction" ft
+        ON ft.id = fa."transactionId"
+        AND ${notDeleted("ft")}
+        AND ft.status <> ${financialTransactionStatus.enum.void}
+      WHERE fa."purchaseId" = ${t}.id
+        AND ${notDeleted("fa")}
+        AND fa."amountMinor" > 0
     )
     ELSE COALESCE(
       ${t}."statedTotalMinor",
@@ -140,6 +163,34 @@ export function effectivePurchaseTotalSql(alias: string): SQL {
          AND NOT ex.future AND ex."economicRole" = ${expenseEconomicRoleSchema.enum.vendor}
          AND ex."costMinor" IS NOT NULL)
     )
+  END`;
+}
+
+/** Earliest refund date (`transactionDate ?? postedDate`) for a bank-only Purchase, or NULL. */
+export function firstBankRefundDateSql(alias: string): SQL {
+  const t = sql.identifier(alias);
+  return sql`CASE
+    WHEN ${isBankOnlyPurchaseSql(alias)} THEN (
+      SELECT min(coalesce(ft."transactionDate", ft."postedDate"))
+      FROM "FinancialTransactionAllocation" fa
+      JOIN "FinancialTransaction" ft
+        ON ft.id = fa."transactionId"
+        AND ${notDeleted("ft")}
+        AND ft.status <> ${financialTransactionStatus.enum.void}
+        AND ft.kind = ${financialTransactionKind.enum.refund}
+      WHERE fa."purchaseId" = ${t}.id
+        AND ${notDeleted("fa")}
+        AND fa."amountMinor" < 0
+    )
+    ELSE NULL::date
+  END`;
+}
+
+/** Extract the raw tracking string from one element of `Shipment.extraTrackingNumbers`. */
+function extraTrackingNumberSql(refExpr: SQL): SQL {
+  return sql`CASE
+    WHEN jsonb_typeof(${refExpr}) = 'string' THEN ${refExpr} #>> '{}'
+    ELSE ${refExpr}->>'trackingNumber'
   END`;
 }
 
@@ -167,6 +218,7 @@ export function buildPurchaseCandidatePairsSql(
       ? sql`${left} AS left_id, ${right} AS right_id`
       : sql`LEAST(${left}, ${right}) AS left_id, GREATEST(${left}, ${right}) AS right_id`;
   const effB = effectivePurchaseTotalSql("b");
+  const refundDateB = firstBankRefundDateSql("b");
 
   return sql`
     WITH anchors AS MATERIALIZED (
@@ -178,6 +230,7 @@ export function buildPurchaseCandidatePairsSql(
         (p."sourceCurrency" IS NOT NULL) AS is_foreign,
         CASE WHEN p."orderId" IS NOT NULL THEN ${normP} ELSE '' END AS norm_order_id,
         ${effectivePurchaseTotalSql("p")} AS eff_total,
+        ${firstBankRefundDateSql("p")} AS first_refund_date,
         EXISTS (
           SELECT 1 FROM "FinancialTransactionAllocation" fa
           WHERE fa."purchaseId" = p.id AND ${notDeleted("fa")}
@@ -216,12 +269,21 @@ export function buildPurchaseCandidatePairsSql(
       WHERE s."purchaseId" IN (SELECT id FROM anchors)
         AND ${notDeleted("s")}
         AND s."trackingNumber" IS NOT NULL
-        AND btrim(s."trackingNumber") <> ''
+        AND ${shipmentTrackingComparisonKeySql(sql`s."trackingNumber"`)} <> ''
+      UNION
+      SELECT DISTINCT s."purchaseId", ${shipmentTrackingComparisonKeySql(extraTrackingNumberSql(sql`ref`))} AS tracking_num
+      FROM "Shipment" s
+      CROSS JOIN LATERAL jsonb_array_elements(
+        CASE WHEN jsonb_typeof(s."extraTrackingNumbers") = 'array' THEN s."extraTrackingNumbers" ELSE '[]'::jsonb END
+      ) AS ref
+      WHERE s."purchaseId" IN (SELECT id FROM anchors)
+        AND ${notDeleted("s")}
+        AND ${shipmentTrackingComparisonKeySql(extraTrackingNumberSql(sql`ref`))} <> ''
       UNION
       SELECT DISTINCT aml."purchaseId", ${shipmentTrackingComparisonKeySql(sql`etr."normalizedNumber"`)} AS tracking_num
       FROM anchor_mail_links aml
       JOIN "EmailTrackingRef" etr ON etr."emailId" = aml."emailId"
-      WHERE btrim(etr."normalizedNumber") <> ''
+      WHERE ${shipmentTrackingComparisonKeySql(sql`etr."normalizedNumber"`)} <> ''
     ),
     same_order_number AS (
       SELECT ${emitPair(sql`a.id`, sql`b.id`)}
@@ -293,6 +355,20 @@ export function buildPurchaseCandidatePairsSql(
       UNION
       SELECT ${emitPair(sql`at."purchaseId"`, sql`b.id`)}
       FROM anchor_tracking at
+      JOIN "Shipment" s
+        ON ${notDeleted("s")}
+        AND s."purchaseId" IS NOT NULL
+        AND jsonb_typeof(s."extraTrackingNumbers") = 'array'
+        AND EXISTS (
+          SELECT 1
+          FROM jsonb_array_elements(s."extraTrackingNumbers") AS ref
+          WHERE ${shipmentTrackingComparisonKeySql(extraTrackingNumberSql(sql`ref`))} = at.tracking_num
+        )
+      JOIN "Purchase" b ON b.id = s."purchaseId" AND ${activeGuard("b")}
+      WHERE ${pairOrder(sql`at."purchaseId"`, sql`b.id`)}
+      UNION
+      SELECT ${emitPair(sql`at."purchaseId"`, sql`b.id`)}
+      FROM anchor_tracking at
       JOIN "EmailTrackingRef" etr
         ON ${shipmentTrackingComparisonKeySql(sql`etr."normalizedNumber"`)} = at.tracking_num
       JOIN "Email" e ON e.id = etr."emailId" AND ${notDeleted("e")}
@@ -343,14 +419,24 @@ export function buildPurchaseCandidatePairsSql(
           )
         )
         AND (
-          b."statedTotalMinor" = a.eff_total
-          OR (
-            (b."statedTotalMinor" IS NULL OR EXISTS (
+          a.has_alloc
+          OR ${refundDateB} IS NULL
+          OR a.date <= ${refundDateB}
+        )
+        AND (
+          NOT a.has_alloc
+          OR a.first_refund_date IS NULL
+          OR b.date <= a.first_refund_date
+        )
+        AND (
+          (
+            b."statedTotalMinor" = a.eff_total
+            AND NOT EXISTS (
               SELECT 1 FROM "FinancialTransactionAllocation" fa
               WHERE fa."purchaseId" = b.id AND ${notDeleted("fa")}
-            ))
-            AND ${effB} = a.eff_total
+            )
           )
+          OR ${effB} = a.eff_total
           OR (
             (a.is_foreign OR b."sourceCurrency" IS NOT NULL)
             AND b.date BETWEEN a.date - ${PURCHASE_CROSS_STORE_EXACT_STRONG_WINDOW_DAYS}::int
@@ -451,11 +537,29 @@ export function buildPurchaseSplitChargeGroupsSql(
     candidate_donors AS MATERIALIZED (
       SELECT
         o.id AS target_id,
+        o.date AS target_date,
         o.target_total,
         o.stored_value_minor,
         d.id AS donor_id,
-        (SELECT sum(fa."amountMinor") FROM "FinancialTransactionAllocation" fa
-         WHERE fa."purchaseId" = d.id AND ${notDeleted("fa")}) AS donor_total
+        (SELECT sum(fa."amountMinor")
+         FROM "FinancialTransactionAllocation" fa
+         JOIN "FinancialTransaction" ft
+           ON ft.id = fa."transactionId"
+           AND ${notDeleted("ft")}
+           AND ft.status <> ${financialTransactionStatus.enum.void}
+         WHERE fa."purchaseId" = d.id
+           AND ${notDeleted("fa")}
+           AND fa."amountMinor" > 0) AS donor_total,
+        (SELECT min(coalesce(ft."transactionDate", ft."postedDate"))
+         FROM "FinancialTransactionAllocation" fa
+         JOIN "FinancialTransaction" ft
+           ON ft.id = fa."transactionId"
+           AND ${notDeleted("ft")}
+           AND ft.status <> ${financialTransactionStatus.enum.void}
+           AND ft.kind = ${financialTransactionKind.enum.refund}
+         WHERE fa."purchaseId" = d.id
+           AND ${notDeleted("fa")}
+           AND fa."amountMinor" < 0) AS donor_first_refund_date
       FROM eligible_targets o
       JOIN "Purchase" d
         ON ${activeGuard("d")}
@@ -484,6 +588,8 @@ export function buildPurchaseSplitChargeGroupsSql(
       AND d1.donor_id < d2.donor_id
     WHERE d1.donor_total IS NOT NULL AND d1.donor_total > 0 AND d1.donor_total < d1.target_total
       AND d2.donor_total IS NOT NULL AND d2.donor_total > 0 AND d2.donor_total < d2.target_total
+      AND (d1.donor_first_refund_date IS NULL OR d1.target_date <= d1.donor_first_refund_date)
+      AND (d2.donor_first_refund_date IS NULL OR d2.target_date <= d2.donor_first_refund_date)
       AND (
         abs((d1.donor_total + d2.donor_total) - d1.target_total) <= ${PURCHASE_NEAR_TOTAL_TOLERANCE_MINOR}::bigint
         OR (
@@ -516,6 +622,64 @@ const ADJUSTMENT_LINE_KINDS = new Set([
   "tip",
   "other_adjustment",
 ]);
+
+type PurchaseAllocationSummary = {
+  readonly count: number;
+  readonly hasPositive: boolean;
+  readonly positiveTotal: bigint;
+  readonly firstRefundDate: string | null;
+};
+
+function summarizePurchaseAllocations(
+  rows: readonly {
+    readonly purchaseId: PurchaseId;
+    readonly amountMinor: bigint;
+    readonly transactionDate: string | null;
+    readonly postedDate: string | null;
+    readonly txDeletedAt: Date | null;
+    readonly txStatus: string | null;
+    readonly txKind: string | null;
+  }[],
+): Map<string, PurchaseAllocationSummary> {
+  const byPurchase = new Map<string, PurchaseAllocationSummary>();
+  for (const row of rows) {
+    const prev = byPurchase.get(row.purchaseId) ?? {
+      count: 0,
+      hasPositive: false,
+      positiveTotal: 0n,
+      firstRefundDate: null,
+    };
+    const isLiveTx =
+      row.txDeletedAt === null &&
+      row.txStatus !== null &&
+      row.txStatus !== financialTransactionStatus.enum.void;
+    let { hasPositive, positiveTotal, firstRefundDate } = prev;
+    if (isLiveTx) {
+      if (row.amountMinor > 0n) {
+        hasPositive = true;
+        positiveTotal += row.amountMinor;
+      } else if (
+        row.amountMinor < 0n &&
+        row.txKind === financialTransactionKind.enum.refund
+      ) {
+        const refundDate = row.transactionDate ?? row.postedDate;
+        if (
+          refundDate !== null &&
+          (firstRefundDate === null || refundDate < firstRefundDate)
+        ) {
+          firstRefundDate = refundDate;
+        }
+      }
+    }
+    byPurchase.set(row.purchaseId, {
+      count: prev.count + 1,
+      hasPositive,
+      positiveTotal,
+      firstRefundDate,
+    });
+  }
+  return byPurchase;
+}
 
 async function hydratePurchaseRecords(
   db: Database,
@@ -593,8 +757,20 @@ async function hydratePurchaseRecords(
       .select({
         purchaseId: financialTransactionAllocation.purchaseId,
         amountMinor: financialTransactionAllocation.amountMinor,
+        transactionDate: financialTransaction.transactionDate,
+        postedDate: financialTransaction.postedDate,
+        txDeletedAt: financialTransaction.deletedAt,
+        txStatus: financialTransaction.status,
+        txKind: financialTransaction.kind,
       })
       .from(financialTransactionAllocation)
+      .leftJoin(
+        financialTransaction,
+        eq(
+          financialTransaction.id,
+          financialTransactionAllocation.transactionId,
+        ),
+      )
       .where(
         and(
           inArray(financialTransactionAllocation.purchaseId, purchaseIds),
@@ -702,20 +878,7 @@ async function hydratePurchaseRecords(
     else productLinksByPurchase.set(row.purchaseId, [row.productId]);
   }
 
-  const allocationsByPurchase = new Map<
-    string,
-    { count: number; total: bigint }
-  >();
-  for (const row of allocationRows) {
-    const prev = allocationsByPurchase.get(row.purchaseId) ?? {
-      count: 0,
-      total: 0n,
-    };
-    allocationsByPurchase.set(row.purchaseId, {
-      count: prev.count + 1,
-      total: prev.total + row.amountMinor,
-    });
-  }
+  const allocationsByPurchase = summarizePurchaseAllocations(allocationRows);
 
   const storedValueByPurchase = new Map<string, bigint>();
   for (const row of storedValueRows) {
@@ -784,7 +947,12 @@ async function hydratePurchaseRecords(
         ? pricedVendorLines.reduce((acc, line) => acc + line.cost!, 0n)
         : null;
 
-    const alloc = allocationsByPurchase.get(row.id) ?? { count: 0, total: 0n };
+    const alloc = allocationsByPurchase.get(row.id) ?? {
+      count: 0,
+      hasPositive: false,
+      positiveTotal: 0n,
+      firstRefundDate: null,
+    };
     const obs = observationByPurchase.get(row.id);
     const linkedMailOrderKeys = [
       ...(mailOrderKeysByPurchase.get(row.id) ?? []),
@@ -793,6 +961,8 @@ async function hydratePurchaseRecords(
       normalizeOrderKey(row.orderId ?? "") !== "" ||
       linkedMailOrderKeys.length > 0 ||
       obs !== undefined;
+    const isBankOnly =
+      alloc.count > 0 && !hasItemizedLines && !hasOrderEvidence;
     const mailParties = mailPartiesByPurchase.get(row.id);
     const soleMailParty =
       mailParties && mailParties.size === 1 ? [...mailParties][0]! : null;
@@ -826,10 +996,11 @@ async function hydratePurchaseRecords(
       isReplacementOrder: obs?.isReplacement ?? false,
       statedTotalMinor: row.statedTotal,
       expenseTotalMinor,
-      bankAllocationTotalMinor: alloc.total,
+      bankOriginalChargeMinor: alloc.hasPositive ? alloc.positiveTotal : null,
+      firstRefundDate: isBankOnly ? alloc.firstRefundDate : null,
       allocationCount: alloc.count,
       hasItemizedLines,
-      isBankOnly: alloc.count > 0 && !hasItemizedLines && !hasOrderEvidence,
+      isBankOnly,
       storedValueMinor: storedValueByPurchase.get(row.id) ?? 0n,
       linkedMailOrderKeys,
       trackingNumbers: [...(trackingByPurchase.get(row.id) ?? [])].sort(),
@@ -1129,6 +1300,7 @@ export async function countLikelyCrossStorePurchasePairs(
         p."orderId",
         CASE WHEN p."orderId" IS NOT NULL THEN ${normP} ELSE '' END AS norm_order_id,
         ${effectivePurchaseTotalSql("p")} AS eff_total,
+        ${firstBankRefundDateSql("p")} AS first_refund_date,
         EXISTS (
           SELECT 1 FROM "FinancialTransactionAllocation" fa
           WHERE fa."purchaseId" = p.id AND ${notDeleted("fa")}
@@ -1148,6 +1320,8 @@ export async function countLikelyCrossStorePurchasePairs(
         AND a.eff_total IS NOT NULL AND a.eff_total > 0
         AND a.eff_total = b.eff_total
         AND (NOT a.has_alloc OR NOT b.has_alloc)
+        AND (a.has_alloc OR b.first_refund_date IS NULL OR a.date < b.first_refund_date)
+        AND (b.has_alloc OR a.first_refund_date IS NULL OR b.date < a.first_refund_date)
     ),
     same_order_equal_total AS (
       SELECT LEAST(a.id, b.id) AS left_id, GREATEST(a.id, b.id) AS right_id

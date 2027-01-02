@@ -5,11 +5,7 @@ import {
   type ExpenseLineKind,
   resolveExpenseLineKind,
 } from "@cubby/schemas/expense-line-kind";
-import { fieldResolutionSchema } from "@cubby/schemas/field-resolution";
-import type {
-  FieldResolution,
-  FieldResolutions,
-} from "@cubby/schemas/field-resolution";
+import type { FieldResolutions } from "@cubby/schemas/field-resolution";
 import type {
   OutingId,
   ProductId,
@@ -23,17 +19,13 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { isStandaloneExpenseDiscard } from "~/domains/expense/server/policy/expense-discard";
 import {
   effectiveExpenseSpendingCategorySql,
-  fallbackExpenseSpendingCategorySql,
   expenseSpendingCategoryResolutionSql,
 } from "~/domains/expense/server/repo/expense-category-resolution";
+import { expenseFieldResolutions } from "~/domains/expense/server/repo/expense-field-resolution";
 import { categoryFeatureSql } from "~/domains/product-category/server/repo/category-feature";
 import { assertClassificationPolicies } from "~/domains/spending-category/server/repo/classification-field-policy";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import {
-  chainRung,
-  chainSourceLabelSql,
-  chainValueSql,
-} from "~/server/db/computed/declared-chain";
+import { chainValueSql } from "~/server/db/computed/declared-chain";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -42,10 +34,6 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
-const noSource = sqlEnumConstant(
-  fieldResolutionSchema.shape.mode,
-  fieldResolutionSchema.shape.mode.enum.none,
-);
 const principalLine = sqlEnumConstant(
   expenseLineKindSchema,
   expenseLineKindSchema.enum.principal,
@@ -229,7 +217,6 @@ export const effectiveExpenseTradeSql = (
 /** Scalar extras used by relational Expense reads. */
 const expenseInheritanceReadProjection = (alias: string) => {
   const spendingCategoryId = effectiveExpenseSpendingCategorySql(alias);
-  const fallbackSpendingCategoryId = fallbackExpenseSpendingCategorySql(alias);
   const projectId = effectiveExpenseProjectSql(alias);
   const outingId = effectiveExpenseOutingSql(alias);
   const lineKind = column(alias, "lineKind");
@@ -248,12 +235,6 @@ const expenseInheritanceReadProjection = (alias: string) => {
   const fallbackOutingId = sql<OutingId | null>`CASE
     WHEN ${lineKind} NOT IN (${principalLine}, ${unclassifiedLine}) THEN NULL
     ELSE ${purchaseOutingId}
-  END`;
-  const outingSource = sql<string>`CASE
-    WHEN ${column(alias, "outingId")} IS NOT NULL THEN ${chainRung("expense", "outingId", "override").label}
-    WHEN ${lineKind} NOT IN (${principalLine}, ${unclassifiedLine}) THEN ${noSource}
-    WHEN ${purchaseOutingId} IS NOT NULL THEN ${chainRung("expense", "outingId", "purchase").label}
-    ELSE ${noSource}
   END`;
   const purchaseProjectId = sql`(SELECT purchase_project."id" FROM "Purchase" inherited_purchase
        JOIN "Project" purchase_project
@@ -281,34 +262,6 @@ const expenseInheritanceReadProjection = (alias: string) => {
          AND ${notDeleted("inherited_purchase")}),
       ${effectiveProjectTradeSql(projectId)}
     ) END`;
-  const projectSource = sql<string>`CASE
-    WHEN ${lineKind} = ${sqlEnumConstant(expenseLineKindSchema, expenseLineKindSchema.enum.unclassified)} THEN ${sqlEnumConstant(fieldResolutionSchema.shape.mode, fieldResolutionSchema.shape.mode.enum.none)}
-    WHEN ${lineKind} <> ${principalLine} THEN 'purchase allocation'
-    ELSE ${chainSourceLabelSql(
-      "expense",
-      "projectId",
-      {
-        // The stored override names its source even when its Project is gone.
-        override: { value: column(alias, "projectId") },
-        purchase: { value: purchaseProjectId },
-        // Reached only after both rungs above declined.
-        householdFood: { value: projectId },
-      },
-      noSource,
-    )}
-  END`;
-  const tradeSource = sql<string>`CASE
-    WHEN ${column(alias, "trade")} IS NOT NULL THEN 'expense override'
-    WHEN ${lineKind} <> ${principalLine} THEN ${noSource}
-    WHEN EXISTS (
-      SELECT 1 FROM "Purchase" inherited_purchase
-      WHERE inherited_purchase."id" = ${purchaseId}
-        AND ${notDeleted("inherited_purchase")}
-        AND inherited_purchase."defaultTrade" IS NOT NULL
-    ) THEN 'purchase default'
-    WHEN ${effectiveExpenseTradeSql(alias)} IS NOT NULL THEN 'project default'
-    ELSE ${noSource}
-  END`;
   return {
     spendingCategoryResolution: expenseSpendingCategoryResolutionSql(alias).as(
       "spendingCategoryResolution",
@@ -322,16 +275,6 @@ const expenseInheritanceReadProjection = (alias: string) => {
       string | null
     >`(SELECT c.name FROM "SpendingCategory" c WHERE c.id = ${spendingCategoryId} AND ${notDeleted("c")})`.as(
       "spendingCategoryName",
-    ),
-    storedSpendingCategoryShortcode: sql<
-      string | null
-    >`(SELECT c.shortcode FROM "SpendingCategory" c WHERE c.id = ${column(alias, "spendingCategoryId")} AND ${notDeleted("c")})`.as(
-      "storedSpendingCategoryShortcode",
-    ),
-    fallbackSpendingCategoryShortcode: sql<
-      string | null
-    >`(SELECT c.shortcode FROM "SpendingCategory" c WHERE c.id = ${fallbackSpendingCategoryId} AND ${notDeleted("c")})`.as(
-      "fallbackSpendingCategoryShortcode",
     ),
     effectiveProjectId: projectId.as("effectiveProjectId"),
     effectiveProjectShortcode: sql<
@@ -360,7 +303,6 @@ const expenseInheritanceReadProjection = (alias: string) => {
     >`(SELECT o."shortcode" FROM "Outing" o WHERE o."id" = ${fallbackOutingId} AND ${notDeleted("o")})`.as(
       "fallbackOutingShortcode",
     ),
-    outingResolutionSource: outingSource.as("outingResolutionSource"),
     effectiveTrade: effectiveExpenseTradeSql(alias).as("effectiveTrade"),
     fallbackProjectShortcode: sql<
       string | null
@@ -368,8 +310,15 @@ const expenseInheritanceReadProjection = (alias: string) => {
       "fallbackProjectShortcode",
     ),
     fallbackTrade: fallbackTrade.as("fallbackTrade"),
-    projectResolutionSource: projectSource.as("projectResolutionSource"),
-    tradeResolutionSource: tradeSource.as("tradeResolutionSource"),
+    projectFromPurchase: sql<boolean>`${purchaseProjectId} IS NOT NULL`.as(
+      "projectFromPurchase",
+    ),
+    tradeFromPurchase: sql<boolean>`EXISTS (
+      SELECT 1 FROM "Purchase" inherited_purchase
+      WHERE inherited_purchase."id" = ${purchaseId}
+        AND ${notDeleted("inherited_purchase")}
+        AND inherited_purchase."defaultTrade" IS NOT NULL
+    )`.as("tradeFromPurchase"),
   };
 };
 
@@ -392,10 +341,6 @@ export const expenseInheritanceReadExtras = () => {
     spendingCategoryResolution: select("spendingCategoryResolution"),
     spendingCategoryShortcode: select("spendingCategoryShortcode"),
     spendingCategoryName: select("spendingCategoryName"),
-    storedSpendingCategoryShortcode: select("storedSpendingCategoryShortcode"),
-    fallbackSpendingCategoryShortcode: select(
-      "fallbackSpendingCategoryShortcode",
-    ),
     effectiveProjectId: select("effectiveProjectId"),
     effectiveProjectShortcode: select("effectiveProjectShortcode"),
     effectiveProjectName: select("effectiveProjectName"),
@@ -403,12 +348,11 @@ export const expenseInheritanceReadExtras = () => {
     effectiveOutingShortcode: select("effectiveOutingShortcode"),
     effectiveOutingName: select("effectiveOutingName"),
     fallbackOutingShortcode: select("fallbackOutingShortcode"),
-    outingResolutionSource: select("outingResolutionSource"),
     effectiveTrade: select("effectiveTrade"),
     fallbackProjectShortcode: select("fallbackProjectShortcode"),
     fallbackTrade: select("fallbackTrade"),
-    projectResolutionSource: select("projectResolutionSource"),
-    tradeResolutionSource: select("tradeResolutionSource"),
+    projectFromPurchase: select("projectFromPurchase"),
+    tradeFromPurchase: select("tradeFromPurchase"),
   };
 };
 
@@ -455,126 +399,6 @@ type DraftResolutionRow = {
   purchaseDefaultProjectShortcode: string | null;
   purchaseDefaultTrade: Trade | null;
 };
-
-const draftReferences = (draft: ExpenseFieldDraft, row: DraftResolutionRow) => {
-  const purchaseRef = draft.purchaseId
-    ? {
-        entityKind: "purchase" as const,
-        entityId: draft.purchaseId,
-        name: row.purchaseName,
-      }
-    : null;
-  const projectRef = row.effectiveProjectShortcode
-    ? {
-        entityKind: "project" as const,
-        entityId: row.effectiveProjectShortcode,
-        name: row.effectiveProjectName,
-      }
-    : null;
-  return { purchaseRef, projectRef };
-};
-
-const draftProjectResolution = (
-  draft: ExpenseFieldDraft,
-  row: DraftResolutionRow,
-  lineKind: ExpenseLineKind,
-  hasExplicitProject: boolean,
-  { purchaseRef, projectRef }: ReturnType<typeof draftReferences>,
-): FieldResolution => {
-  const purchaseDefault = chainRung("expense", "projectId", "purchase");
-  let mode: FieldResolution["mode"] = "inherit";
-  let source = "none";
-  if (lineKind === "unclassified") {
-    mode = "none";
-  } else if (isPurchaseAdjustmentExpense({ lineKind })) {
-    mode = "allocated";
-    source = "purchase allocation";
-  } else if (hasExplicitProject) {
-    mode = "explicit";
-    source = chainRung("expense", "projectId", "override").label;
-  } else if (row.effectiveProjectShortcode) {
-    source = row.purchaseDefaultProjectShortcode
-      ? purchaseDefault.label
-      : chainRung("expense", "projectId", "householdFood").label;
-  }
-  return {
-    mode,
-    storedValue: draft.projectId ?? null,
-    value: row.effectiveProjectShortcode,
-    fallbackValue: row.fallbackProjectShortcode,
-    source,
-    sourceEntity: source === purchaseDefault.label ? purchaseRef : projectRef,
-    matchesFallback:
-      row.effectiveProjectShortcode === row.fallbackProjectShortcode,
-    canReset: hasExplicitProject,
-  };
-};
-
-const draftTradeResolution = (
-  draft: ExpenseFieldDraft,
-  row: DraftResolutionRow,
-  trade: Trade | null,
-  lineKind: ExpenseLineKind,
-  { purchaseRef, projectRef }: ReturnType<typeof draftReferences>,
-): FieldResolution => {
-  if (lineKind === "unclassified") {
-    return {
-      mode: "none",
-      storedValue: null,
-      value: null,
-      fallbackValue: null,
-      source: "none",
-      sourceEntity: null,
-      matchesFallback: true,
-      canReset: false,
-    };
-  }
-  const source = trade
-    ? "expense override"
-    : row.purchaseDefaultTrade
-      ? "purchase default"
-      : row.effectiveTrade
-        ? "project default"
-        : "none";
-  const standaloneDiscard = isStandaloneExpenseDiscard({ ...draft, lineKind });
-  return {
-    mode: trade
-      ? "explicit"
-      : standaloneDiscard && row.effectiveTrade === null
-        ? "none"
-        : "inherit",
-    storedValue: trade,
-    value: row.effectiveTrade,
-    fallbackValue: row.fallbackTrade,
-    source,
-    sourceEntity:
-      source === "purchase default"
-        ? purchaseRef
-        : source === "project default"
-          ? projectRef
-          : null,
-    matchesFallback: row.effectiveTrade === row.fallbackTrade,
-    canReset:
-      trade !== null &&
-      (lineKind !== "principal" ||
-        row.fallbackTrade !== null ||
-        standaloneDiscard),
-  };
-};
-
-/** An adjustment with no trade of its own follows its principals' shares for
- * trade and cost type, so a draft cannot name either value for it. Its own
- * stored value stays the editing baseline. */
-const draftAllocatedShare = (storedValue: string | null): FieldResolution => ({
-  mode: "allocated",
-  storedValue,
-  value: null,
-  fallbackValue: null,
-  source: "Follows items",
-  sourceEntity: null,
-  matchesFallback: true,
-  canReset: false,
-});
 
 /** Resolve preview/editor provenance without materializing inherited values. */
 export async function resolveDraftExpenseFields(
@@ -679,60 +503,36 @@ export async function resolveDraftExpenseFields(
     row = result.rows[0];
   }
   if (!row) throw new Error("Draft Expense inheritance must yield one row.");
-  const projectExplicit = lineKind === "principal" && projectId !== null;
-  const outingExplicit = outingId !== null;
-
-  const references = draftReferences(draft, row);
-  const projectResolution = draftProjectResolution(
-    draft,
-    row,
-    lineKind,
-    projectExplicit,
-    references,
-  );
-  const purchaseDefaultOuting = chainRung("expense", "outingId", "purchase");
-  const outingSource = outingExplicit
-    ? chainRung("expense", "outingId", "override").label
-    : row.effectiveOutingShortcode
-      ? purchaseDefaultOuting.label
-      : "none";
-  const outingResolution: FieldResolution = {
-    mode: outingExplicit
-      ? "explicit"
-      : row.effectiveOutingShortcode
-        ? "inherit"
-        : "none",
-    storedValue: draft.outingId ?? null,
-    value: row.effectiveOutingShortcode,
-    fallbackValue: row.fallbackOutingShortcode,
-    source: outingSource,
-    sourceEntity:
-      outingSource === purchaseDefaultOuting.label && references.purchaseRef
-        ? references.purchaseRef
-        : row.effectiveOutingShortcode
-          ? {
-              entityKind: "outing",
-              entityId: row.effectiveOutingShortcode,
-              name: row.effectiveOutingName,
-            }
-          : null,
-    matchesFallback:
-      row.effectiveOutingShortcode === row.fallbackOutingShortcode,
-    canReset: outingExplicit,
-  };
-  if (isPurchaseAdjustmentExpense({ lineKind }) && trade === null) {
-    return {
-      projectId: projectResolution,
-      outingId: outingResolution,
-      trade: draftAllocatedShare(null),
-      costType: draftAllocatedShare(draft.costType ?? null),
-    };
-  }
-  return {
-    projectId: projectResolution,
-    outingId: outingResolution,
-    trade: draftTradeResolution(draft, row, trade, lineKind, references),
-  };
+  return expenseFieldResolutions({
+    line: { ...draft, lineKind },
+    purchase: draft.purchaseId
+      ? {
+          entityKind: "purchase",
+          entityId: draft.purchaseId,
+          name: row.purchaseName,
+        }
+      : null,
+    project: {
+      stored: draft.projectId ?? null,
+      value: row.effectiveProjectShortcode,
+      fallback: row.fallbackProjectShortcode,
+      name: row.effectiveProjectName,
+      fromPurchase: row.purchaseDefaultProjectShortcode !== null,
+    },
+    outing: {
+      stored: draft.outingId ?? null,
+      value: row.effectiveOutingShortcode,
+      fallback: row.fallbackOutingShortcode,
+      name: row.effectiveOutingName,
+    },
+    trade: {
+      // An unclassified draft has no trade to keep.
+      stored: lineKind === "unclassified" ? null : trade,
+      value: row.effectiveTrade,
+      fallback: row.fallbackTrade,
+      fromPurchase: row.purchaseDefaultTrade !== null,
+    },
+  });
 }
 
 type ResolutionRow = {

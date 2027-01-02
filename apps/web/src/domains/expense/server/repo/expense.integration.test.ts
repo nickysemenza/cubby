@@ -1135,7 +1135,7 @@ describe("expense repository — expenseAnalytics", () => {
     });
     expect(
       (await readExpense(ctx.db, shipping.id))?.fieldResolutions?.costType,
-    ).toMatchObject({ mode: "explicit", value: "services", source: "expense" });
+    ).toMatchObject({ mode: "explicit", value: "services" });
     const names = async (filters: ExpenseFilters) =>
       (
         await expenseScaffold.read(ctx.db, {

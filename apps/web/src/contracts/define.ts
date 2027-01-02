@@ -55,6 +55,8 @@ interface OperationContractDefaults {
   readonly exposure?: OperationExposure;
   /** MCP action group; defaults to the contract's domain converted to snake_case. */
   readonly mcpToolGroup?: string;
+  /** Set `false` for server, MCP, or native-only contracts with no browser query callers. */
+  readonly browserDomain?: false;
 }
 
 /**
@@ -163,6 +165,7 @@ export interface OperationContract<
   readonly ops: Ops;
   readonly exposure?: OperationExposure;
   readonly mcpToolGroup?: string;
+  readonly browserDomain?: false;
 }
 
 /** Member names whose kind is `query` or `mutation`. */

@@ -221,7 +221,6 @@ describe("Product valuation price resolution on canonical reads", () => {
       storedValue: null,
       value: 8,
       fallbackValue: 8,
-      source: "saved price",
       sourceEntity: {
         entityKind: "price",
         entityId: saved.output.id,
@@ -232,7 +231,6 @@ describe("Product valuation price resolution on canonical reads", () => {
         entityId: saved.output.id,
         name: null,
       },
-      matchesFallback: false,
       canReset: false,
       assignmentAllowed: true,
     });
@@ -279,10 +277,8 @@ describe("Product valuation price resolution on canonical reads", () => {
       storedValue: null,
       value: 5,
       fallbackValue: 5,
-      source: "average paid per item",
       sourceEntity: null,
       fallbackSource: null,
-      matchesFallback: false,
       canReset: false,
       assignmentAllowed: true,
     });
@@ -337,10 +333,8 @@ describe("Product valuation price resolution on canonical reads", () => {
       storedValue: null,
       value: null,
       fallbackValue: null,
-      source: "no valuation price",
       sourceEntity: null,
       fallbackSource: null,
-      matchesFallback: false,
       canReset: false,
       assignmentAllowed: true,
     });
@@ -417,7 +411,6 @@ describe("Product valuation price resolution on canonical reads", () => {
     expect(estimatedRead?.fieldResolutions?.price).toMatchObject({
       value: 30,
       fallbackValue: 30,
-      source: "saved price estimate",
       sourceEntity: { entityKind: "price", entityId: estimateId, name: null },
     });
     const estimatedGraph = await loadEntityProvenanceGraph(context, {
@@ -482,7 +475,6 @@ describe("Product valuation price resolution on canonical reads", () => {
       storedValue: null,
       value: 18,
       fallbackValue: 18,
-      source: "saved price",
       sourceEntity: {
         entityKind: "price",
         entityId: newerRealId,
@@ -493,7 +485,6 @@ describe("Product valuation price resolution on canonical reads", () => {
         entityId: newerRealId,
         name: "Synthetic Corner Market",
       },
-      matchesFallback: false,
       canReset: false,
       assignmentAllowed: true,
     });
@@ -574,7 +565,6 @@ describe("Product valuation price resolution on canonical reads", () => {
     expect(boughtRead?.fieldResolutions?.price).toMatchObject({
       value: 12,
       fallbackValue: 12,
-      source: "average paid per item",
       sourceEntity: null,
       fallbackSource: null,
     });
@@ -614,7 +604,6 @@ describe("Product valuation price resolution on canonical reads", () => {
     expect(freeRead?.fieldResolutions?.price).toMatchObject({
       value: 0,
       fallbackValue: 0,
-      source: "saved price",
       sourceEntity: { entityKind: "price", entityId: freePriceId },
     });
     const pricedList = await listProductsFixture(

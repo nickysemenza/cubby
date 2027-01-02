@@ -819,7 +819,6 @@ export const renderFieldEnvelopeArtifacts = (
         { type: string; optional: boolean }
       >,
       media: "list" | "detail" | null | undefined,
-      exportInterface: boolean,
     ): { fieldsInterfaceName: string; presentFieldKeys: Set<string> } => {
       const fieldLines: string[] = [];
       const presentFieldKeys = new Set<string>();
@@ -865,7 +864,7 @@ export const renderFieldEnvelopeArtifacts = (
       }
       const fieldsInterfaceName = `${typePrefix}Fields`;
       typeDecls.push(
-        `${exportInterface ? "export " : ""}type ${fieldsInterfaceName} = {\n${fieldLines.join("\n")}\n};`,
+        `type ${fieldsInterfaceName} = {\n${fieldLines.join("\n")}\n};`,
       );
       return { fieldsInterfaceName, presentFieldKeys };
     };
@@ -952,7 +951,6 @@ export const renderFieldEnvelopeArtifacts = (
           effectiveKeys,
           embeddedOverrides,
           options.media,
-          options.exportInterface,
         );
 
       const isOmittedOrdinary = (key: string) =>
@@ -1101,7 +1099,7 @@ export const renderFieldEnvelopeArtifacts = (
         interfaceName: `${pascal}OutputEnvelope`,
         media: null,
         embeddedBindings: embeddedSpecByProjection.get("output"),
-        exportInterface: true,
+        exportInterface: false,
       },
     );
 
@@ -1115,7 +1113,7 @@ export const renderFieldEnvelopeArtifacts = (
         interfaceName: `${pascal}ListEnvelope`,
         media: "list",
         embeddedBindings: embeddedSpecByProjection.get("list"),
-        exportInterface: true,
+        exportInterface: false,
       },
     );
 
@@ -1134,13 +1132,13 @@ export const renderFieldEnvelopeArtifacts = (
           media: null,
           embeddedBindings: embeddedSpecByProjection.get("detail"),
           recursiveEdges: detailRecursive,
-          exportInterface: true,
+          exportInterface: false,
         },
       );
       detailArrayKeys = [...detailNodeArrayKeys, "attachments"];
       usesEntityDetailMediaFields = true;
       typeDecls.push(
-        `export type ${pascal}DetailEnvelope = ${pascal}DetailNode & EntityDetailMediaFields;`,
+        `type ${pascal}DetailEnvelope = ${pascal}DetailNode & EntityDetailMediaFields;`,
       );
     } else {
       detailArrayKeys = renderEnvelopedInterface(
@@ -1152,7 +1150,7 @@ export const renderFieldEnvelopeArtifacts = (
           interfaceName: `${pascal}DetailEnvelope`,
           media: "detail",
           embeddedBindings: embeddedSpecByProjection.get("detail"),
-          exportInterface: true,
+          exportInterface: false,
         },
       );
     }
@@ -1172,7 +1170,7 @@ export const renderFieldEnvelopeArtifacts = (
           interfaceName: mcpOutputType,
           media: null,
           embeddedBindings: embeddedSpecByProjection.get("mcpOutput"),
-          exportInterface: true,
+          exportInterface: false,
         },
       );
     }
@@ -1191,7 +1189,7 @@ export const renderFieldEnvelopeArtifacts = (
           interfaceName: mcpListType,
           media: "list",
           embeddedBindings: embeddedSpecByProjection.get("mcpList"),
-          exportInterface: true,
+          exportInterface: false,
         },
       );
     }
@@ -1221,7 +1219,7 @@ export const renderFieldEnvelopeArtifacts = (
         ];
         usesEntityDetailMediaFields = true;
         typeDecls.push(
-          `export type ${mcpDetailType} = ${pascal}McpDetailNode & EntityDetailMediaFields;`,
+          `type ${mcpDetailType} = ${pascal}McpDetailNode & EntityDetailMediaFields;`,
         );
       } else {
         mcpDetailArrayKeys = renderEnvelopedInterface(
@@ -1233,7 +1231,7 @@ export const renderFieldEnvelopeArtifacts = (
             interfaceName: mcpDetailType,
             media: "detail",
             embeddedBindings: embeddedSpecByProjection.get("mcpDetail"),
-            exportInterface: true,
+            exportInterface: false,
           },
         );
       }
@@ -1302,7 +1300,7 @@ export const renderFieldEnvelopeArtifacts = (
       "",
       ...typeDecls,
       "",
-      `export interface ${pascal}FieldEnvelopeSchemas {`,
+      `interface ${pascal}FieldEnvelopeSchemas {`,
       `  readonly output: ${envelopeSchemaType(`${pascal}OutputEnvelope`, outputArrayKeys)};`,
       `  readonly list: ${envelopeSchemaType(`${pascal}ListEnvelope`, listArrayKeys)};`,
       `  readonly detail: ${envelopeSchemaType(`${pascal}DetailEnvelope`, detailArrayKeys)};`,

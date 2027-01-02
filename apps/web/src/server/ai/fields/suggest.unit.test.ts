@@ -1059,13 +1059,11 @@ describe("suggestFields", () => {
         storedValue: null,
         value: "plumbing",
         fallbackValue: "plumbing",
-        source: "Project default",
         sourceEntity: {
           entityKind: "project" as const,
           entityId: "PRJ-AAAA",
           name: null,
         },
-        matchesFallback: true,
         canReset: false,
       },
     };
@@ -1116,13 +1114,11 @@ describe("suggestFields", () => {
         storedValue: null,
         value: "PRJ-AAAA",
         fallbackValue: "PRJ-AAAA",
-        source: "Parent task",
         sourceEntity: {
           entityKind: "task" as const,
           entityId: "TSK-PARENT",
           name: null,
         },
-        matchesFallback: true,
         canReset: false,
       },
       trade: {
@@ -1130,9 +1126,7 @@ describe("suggestFields", () => {
         storedValue: null,
         value: null,
         fallbackValue: null,
-        source: "No trade source",
         sourceEntity: null,
-        matchesFallback: true,
         canReset: false,
       },
     };
@@ -1171,9 +1165,7 @@ describe("suggestFields", () => {
       storedValue: null,
       value: "electrical",
       fallbackValue: null,
-      source: "Principal line allocation",
       sourceEntity: null,
-      matchesFallback: true,
       canReset: false,
     };
     const result = await suggestFields(
@@ -1303,9 +1295,7 @@ describe("suggestFields", () => {
             storedValue: null,
             value: null,
             fallbackValue: null,
-            source: "Follows items",
             sourceEntity: null,
-            matchesFallback: true,
             canReset: false,
           },
         }),
@@ -1326,9 +1316,7 @@ describe("suggestFields", () => {
         storedValue: null,
         value: null,
         fallbackValue: "PRJ-BBBB",
-        source: "Task override",
         sourceEntity: null,
-        matchesFallback: false,
         canReset: true,
       },
       trade: {
@@ -1336,9 +1324,7 @@ describe("suggestFields", () => {
         storedValue: null,
         value: null,
         fallbackValue: null,
-        source: "No trade source",
         sourceEntity: null,
-        matchesFallback: true,
         canReset: false,
       },
     };
@@ -1376,9 +1362,7 @@ describe("suggestFields", () => {
       storedValue: null,
       value: null,
       fallbackValue: null,
-      source: "No source",
       sourceEntity: null,
-      matchesFallback: true,
       canReset: false,
     };
     const result = await suggestFields(

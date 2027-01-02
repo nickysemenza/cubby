@@ -2,13 +2,11 @@ import { presenceOptions, relatedFilterTriplet } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import {
   defaultVal,
-  entitySelect,
   hiddenField,
   inheritanceModeField,
   idField,
   optionalVal,
   readField,
-  readOnly,
   requiredVal,
   timestampField,
 } from "./field-policy";
@@ -24,7 +22,7 @@ import {
 } from "../date-range";
 import { recordEmojiField } from "../emoji";
 import type { DerivedStoredInput } from "./definition/primitives.js";
-import { defineEntity, defineEntityModel } from "./definition.js";
+import { defineEntity } from "./definition.js";
 import { selectControlOptions } from "./select-control-options.js";
 import {
   ledgerPartyShortcode,
@@ -256,470 +254,456 @@ const PROJECT_ROLLUP_INPUTS: DerivedStoredInput[] = [
     targetWhere: { shortcode: HOUSEHOLD_PROJECT_SHORTCODE },
   },
 ];
-const { definition, readSchemas } = defineEntityModel({
-  key: "project",
-  edges: [
-    fkEdge({
-      column: "Project.parentProjectId",
-      from: "project",
-      to: "project",
-      toEnd: {
-        role: "hierarchy",
-        label: "sub-projects",
-        description:
-          "A project nested under this one; sub-project dates and totals roll up into the parent's derived window.",
-      },
-      order: 0,
-      onDelete: {
-        code: "block-live-child",
-        effect: "block",
-        description:
-          "A project with live sub-projects can't be deleted — delete or reparent them first.",
-      },
-    }),
-    fkEdge({
-      column: "Task.projectId",
-      from: "task",
-      to: "project",
-      toEnd: {
-        role: "owned-child",
-        label: "tasks",
-        description:
-          "Reassign or remove every live task before deleting its project.",
-      },
-      order: 1,
-      onDelete: {
-        code: "block-live-task",
-        effect: "block",
-        description:
-          "A project with live tasks can't be deleted — delete or reassign them first.",
-        handler: {
-          module: "~/domains/project/server/repo/crud",
-          export: "refuseProjectTaskMembership",
+const entity = defineEntity(
+  {
+    key: "project",
+    edges: [
+      fkEdge({
+        column: "Project.parentProjectId",
+        from: "project",
+        toEnd: {
+          role: "hierarchy",
+          label: "sub-projects",
+          description:
+            "A project nested under this one; sub-project dates and totals roll up into the parent's derived window.",
         },
-      },
-    }),
-    fkEdge({
-      column: "Purchase.defaultProjectId",
-      from: "purchase",
-      to: "project",
-      toEnd: {
-        role: "ledger",
-        label: "purchase defaults",
-        description:
-          "The default project inherited by purchase items without an override.",
-      },
-      order: 2,
-      onDelete: {
-        code: "block-live-purchase-default",
-        effect: "block",
-        description:
-          "A project selected as a live purchase default cannot be deleted until the purchase is reassigned.",
-      },
-    }),
-    fkEdge({
-      column: "Expense.projectId",
-      from: "expense",
-      to: "project",
-      toEnd: {
-        role: "ledger",
-        label: "expenses",
-        description:
-          "A spend-ledger line rolled up under this project — all money lives on Expense, so this is the source of the project's cost total.",
-      },
-      order: 3,
-      onDelete: {
-        code: "block-live-expense",
-        effect: "block",
-        description:
-          "A project with live expenses can't be deleted — delete or reassign them first.",
-        handler: {
-          module: "~/domains/project/server/repo/crud",
-          export: "refuseProjectExpenseMembership",
+        order: 0,
+        onDelete: {
+          code: "block-live-child",
+          effect: "block",
+          description:
+            "A project with live sub-projects can't be deleted — delete or reparent them first.",
         },
-      },
-    }),
-    fkEdge({
-      column: "EntityAttachment.entityId",
-      from: "row:EntityAttachment",
-      to: "project",
-      partitioned: true,
-      toEnd: {
-        role: "media",
-        label: "project photos",
-        description: "A photo or document attached to this project.",
-      },
-      order: 4,
-      onDelete: {
-        code: "soft-delete-association",
-        effect: "soft-delete",
-        description:
-          "Image associations are soft-deleted with the project. Each file is deleted when nothing else references it.",
-      },
-    }),
-    fkEdge({
-      column: "EntityExternalId.entityId",
-      from: "row:EntityExternalId",
-      to: "project",
-      partitioned: true,
-      toEnd: {
-        role: "metadata",
-        label: "external ids",
-        description:
-          "An identifier another system gives this record (an ASIN, a barcode, a Drive folder); says nothing about ownership or spend.",
-      },
-      order: 5,
-      onDelete: {
-        code: "soft-delete-metadata",
-        effect: "soft-delete",
-        description:
-          "Outside identifiers (such as a Drive folder) are soft-deleted with the record, releasing them to be recorded again.",
-      },
-    }),
-    fkEdge({
-      column: "Outing.projectId",
-      from: "outing",
-      to: "project",
-      toEnd: {
-        role: "reference",
-        label: "outings",
-        description:
-          "Outings linked to this trip or household project for shared context.",
-      },
-      order: 6,
-      onDelete: {
-        code: "clear-outing-project",
-        effect: "detach",
-        description:
-          "Deleting a project detaches its linked outings rather than deleting them.",
-      },
-    }),
-    fkEdge({
-      column: "ProjectReportDraft.projectId",
-      from: "row:ProjectReportDraft",
-      to: "project",
-      ownership: { kind: "column", column: "ProjectReportDraft.projectId" },
-      toEnd: {
-        role: "metadata",
-        label: "report drafts",
-        description:
-          "Saved revisions of the project report's phase outline and hands-off estimate; meaningless without the project.",
-      },
-      order: 7,
-      onDelete: {
-        code: "soft-delete-report-drafts",
-        effect: "soft-delete",
-        description:
-          "The project's saved report outline and estimate are soft-deleted with it.",
-      },
-    }),
-  ],
-
-  names: { singular: "Project", plural: "Projects" },
-  route: { basePath: "projects" },
-  table: "Project",
-  identifiers: { brand: "ProjectId", shortcode: "PRJ-" },
-  presentation: {
-    searchFacts: ["dates", "spent"],
-    edit: {
-      sections: [
-        {
-          id: "identity",
-          title: "Identity",
-          fields: ["name", "emoji", "status", "kind"],
+      }),
+      fkEdge({
+        column: "Task.projectId",
+        from: "task",
+        toEnd: {
+          role: "owned-child",
+          label: "tasks",
+          description:
+            "Reassign or remove every live task before deleting its project.",
         },
-        {
-          id: "connections",
-          title: "Connections",
-          fields: ["parentProjectId", "blockedByIds"],
+        order: 1,
+        onDelete: {
+          code: "block-live-task",
+          effect: "block",
+          description:
+            "A project with live tasks can't be deleted — delete or reassign them first.",
+          handler: {
+            module: "~/domains/project/server/repo/crud",
+            export: "refuseProjectTaskMembership",
+          },
         },
-        {
-          id: "defaults",
-          title: "Defaults",
-          fields: ["locations", "assigneeId", "defaultTrade"],
+      }),
+      fkEdge({
+        column: "Purchase.defaultProjectId",
+        from: "purchase",
+        toEnd: {
+          role: "ledger",
+          label: "purchase defaults",
+          description:
+            "The default project inherited by purchase items without an override.",
         },
-        {
-          id: "budget",
-          title: "Budget",
-          fields: ["costEstimate", "costEstimateUpper", "estimateMode"],
+        order: 2,
+        onDelete: {
+          code: "block-live-purchase-default",
+          effect: "block",
+          description:
+            "A project selected as a live purchase default cannot be deleted until the purchase is reassigned.",
         },
-        {
-          id: "schedule",
-          title: "Schedule",
-          fields: ["dates"],
+      }),
+      fkEdge({
+        column: "Expense.projectId",
+        from: "expense",
+        toEnd: {
+          role: "ledger",
+          label: "expenses",
+          description:
+            "A spend-ledger line rolled up under this project — all money lives on Expense, so this is the source of the project's cost total.",
         },
-        {
-          id: "details",
-          title: "Details",
-          fields: ["notes", "googleDriveFolderUrl", "portfolioUrl"],
+        order: 3,
+        onDelete: {
+          code: "block-live-expense",
+          effect: "block",
+          description:
+            "A project with live expenses can't be deleted — delete or reassign them first.",
+          handler: {
+            module: "~/domains/project/server/repo/crud",
+            export: "refuseProjectExpenseMembership",
+          },
         },
-      ],
-    },
-    recordEmojiField: "emoji",
-    titleField: "name",
-    domain: "house",
-    description: "Household work grouped into durable projects.",
-    emptyState: {
-      title: "No projects yet",
-      description:
-        "Track household projects from planning to done \u2014 budget, timeline, and every task and expense along the way.",
-      actionLabel: "New Project",
-    },
-    sameOutput: [["field:blockedByIds", "relation:blocked-by"]],
-    sections: [
-      {
-        kind: "figures",
-        id: "totals",
-        title: "Totals",
-        figures: [
-          { title: "Spent", show: "report:project.budget", jump: "analytics" },
-          { title: "Progress", show: "field:taskProgress", jump: "tasks" },
+      }),
+      fkEdge({
+        column: "EntityAttachment.entityId",
+        from: "row:EntityAttachment",
+        partitioned: true,
+        toEnd: {
+          role: "media",
+          label: "project photos",
+          description: "A photo or document attached to this project.",
+        },
+        order: 4,
+        onDelete: {
+          code: "soft-delete-association",
+          effect: "soft-delete",
+          description:
+            "Image associations are soft-deleted with the project. Each file is deleted when nothing else references it.",
+        },
+      }),
+      fkEdge({
+        column: "EntityExternalId.entityId",
+        from: "row:EntityExternalId",
+        partitioned: true,
+        toEnd: {
+          role: "metadata",
+          label: "external ids",
+          description:
+            "An identifier another system gives this record (an ASIN, a barcode, a Drive folder); says nothing about ownership or spend.",
+        },
+        order: 5,
+        onDelete: {
+          code: "soft-delete-metadata",
+          effect: "soft-delete",
+          description:
+            "Outside identifiers (such as a Drive folder) are soft-deleted with the record, releasing them to be recorded again.",
+        },
+      }),
+      fkEdge({
+        column: "Outing.projectId",
+        from: "outing",
+        toEnd: {
+          role: "reference",
+          label: "outings",
+          description:
+            "Outings linked to this trip or household project for shared context.",
+        },
+        order: 6,
+        onDelete: {
+          code: "clear-outing-project",
+          effect: "detach",
+          description:
+            "Deleting a project detaches its linked outings rather than deleting them.",
+        },
+      }),
+      fkEdge({
+        column: "ProjectReportDraft.projectId",
+        from: "row:ProjectReportDraft",
+        ownership: { kind: "column", column: "ProjectReportDraft.projectId" },
+        toEnd: {
+          role: "metadata",
+          label: "report drafts",
+          description:
+            "Saved revisions of the project report's phase outline and hands-off estimate; meaningless without the project.",
+        },
+        order: 7,
+        onDelete: {
+          code: "soft-delete-report-drafts",
+          effect: "soft-delete",
+          description:
+            "The project's saved report outline and estimate are soft-deleted with it.",
+        },
+      }),
+    ],
+    presentation: {
+      searchFacts: ["dates", "spent"],
+      edit: {
+        sections: [
           {
-            title: "Spend, 12 mo",
-            show: "chart:relation:expenses",
-            jump: "analytics",
+            id: "identity",
+            title: "Identity",
+            fields: ["name", "emoji", "status", "kind"],
+          },
+          {
+            id: "connections",
+            title: "Connections",
+            fields: ["parentProjectId", "blockedByIds"],
+          },
+          {
+            id: "defaults",
+            title: "Defaults",
+            fields: ["locations", "assigneeId", "defaultTrade"],
+          },
+          {
+            id: "budget",
+            title: "Budget",
+            fields: ["costEstimate", "costEstimateUpper", "estimateMode"],
+          },
+          {
+            id: "schedule",
+            title: "Schedule",
+            fields: ["dates"],
+          },
+          {
+            id: "details",
+            title: "Details",
+            fields: ["notes", "googleDriveFolderUrl", "portfolioUrl"],
           },
         ],
       },
-      {
-        kind: "custom",
-        id: "report",
-        title: "Report",
-        weight: "answer",
-        surfaces: ["page"],
-        draws: ["view:project-report", "field:notes"],
-        reads: ["report:project.budget", "report:project.schedule"],
+      recordEmojiField: "emoji",
+      titleField: "name",
+      domain: "house",
+      description: "Household work grouped into durable projects.",
+      emptyState: {
+        title: "No projects yet",
+        description:
+          "Track household projects from planning to done \u2014 budget, timeline, and every task and expense along the way.",
+        actionLabel: "New Project",
       },
-      {
-        kind: "relation",
-        id: "tasks",
-        title: "Tasks",
-        relation: "tasks",
-        filter: { descriptor: "projectId" },
-        groupBy: "status",
-        sort: { field: "dueDate", direction: "desc" },
-      },
-      {
-        kind: "custom",
-        id: "schedule",
-        title: "Schedule",
-        weight: "content",
-        tab: "always",
-        draws: ["report:project.schedule"],
-      },
-      {
-        kind: "custom",
-        id: "analytics",
-        title: "Analytics",
-        weight: "content",
-        tab: "always",
-        draws: [
-          "report:project.analytics",
-          "report:project.budget",
-          "report:project.contribution",
-        ],
-      },
-      {
-        kind: "facts",
-        id: "estimate",
-        title: "This project's own estimate",
-        fields: ["costEstimate", "costEstimateUpper", "estimateMode"],
-      },
-      {
-        kind: "facts",
-        id: "about",
-        title: "About",
-        fields: [
-          "dates",
-          "assigneeId",
-          "kind",
-          "parentProjectId",
-          "locations",
-          "defaultTrade",
-        ],
-      },
-      {
-        kind: "facts",
-        id: "dependencies",
-        title: "Dependencies",
-        fields: ["blockedByIds", "blockingIds"],
-      },
-      {
-        kind: "facts",
-        id: "resource-links",
-        title: "Links",
-        fields: ["googleDriveFolderUrl", "portfolioUrl"],
-      },
-      {
-        kind: "facts",
-        id: "notes",
-        title: "Notes",
-        weight: "content",
-        surfaces: ["inspector", "native"],
-        fields: ["notes"],
-      },
-    ],
-    detail: {
-      quickFields: ["status", "assigneeId"],
-      activityRelations: [
-        { relation: "purchases", dateField: "date" },
-        { relation: "defaultPurchases", dateField: "date" },
-        { relation: "tasks", dateField: "dueDate" },
-        { relation: "expenses", dateField: "date" },
-        { relation: "images", dateField: "capturedAt" },
-      ],
-      relationFilterOverrides: {
-        purchases: { descriptor: "related:purchase.projects" },
-        "purchased-products": { descriptor: "related:product.projects" },
-        resources: { descriptor: "usedOnProjectId" },
-      },
-      omitRelations: {
-        "task-products":
-          "The Tasks table shows each task's subject product; Resources and Purchased products cover the rest.",
-        defaultPurchases:
-          "A subset of the Purchases table; each purchase shows its default project as a field.",
-      },
-      hero: {
-        chip: "status",
-        extraActions: ["setStatus"],
-      },
-    },
-    list: {
-      embeddedColumns: [
-        "status",
-        "assigneeId",
-        "spent",
-        "costEstimate",
-        "taskProgress",
-        "startDate",
-      ],
-      rail: [{ field: "spent" }, { field: "costEstimate" }],
-      quickActions: ["setStatus"],
-      savedViews: [
+      sameOutput: [["field:blockedByIds", "relation:blocked-by"]],
+      sections: [
         {
-          id: "active",
-          label: "Active",
-          description: "Projects that have not been completed",
-          filters: [
+          kind: "figures",
+          id: "totals",
+          title: "Totals",
+          figures: [
             {
-              id: "status",
-              value: [...LIVE_PROJECT_STATUSES],
+              title: "Spent",
+              show: "report:project.budget",
+              jump: "analytics",
+            },
+            { title: "Progress", show: "field:taskProgress", jump: "tasks" },
+            {
+              title: "Spend, 12 mo",
+              show: "chart:relation:expenses",
+              jump: "analytics",
             },
           ],
         },
         {
-          id: "completed",
-          label: "Completed",
-          description: "Finished projects, including sub-projects",
-          filters: [{ id: "status", value: ["done"] }],
+          kind: "custom",
+          id: "report",
+          title: "Report",
+          weight: "answer",
+          surfaces: ["page"],
+          draws: ["view:project-report", "field:notes"],
+          reads: ["report:project.budget", "report:project.schedule"],
         },
-      ],
-      totals: [
         {
-          id: "costEstimate",
-          label: "Estimates",
-          keys: ["costEstimate"],
-          format: "currency",
-        },
-      ],
-      views: [
-        "table",
-        {
-          kind: "board",
-          id: "board",
-          label: "Board",
-          webOnly: true,
+          kind: "relation",
+          id: "tasks",
+          title: "Tasks",
+          relation: "tasks",
+          filter: { descriptor: "projectId" },
           groupBy: "status",
-          groupings: ["status"],
-          cardFields: ["dates", "taskProgress"],
-          pageSize: 50,
-          sort: [{ orderBy: "updatedAt", direction: "desc" }],
+          sort: { field: "dueDate", direction: "desc" },
         },
         {
-          kind: "slot",
-          id: "calendar",
-          label: "Calendar",
-          searchKeys: ["period", "calendarDate"],
-        },
-        {
-          kind: "slot",
+          kind: "custom",
           id: "schedule",
-          label: "Schedule",
-          searchKeys: ["rows"],
+          title: "Schedule",
+          weight: "content",
+          tab: "always",
+          draws: ["report:project.schedule"],
         },
         {
-          kind: "slot",
-          id: "overview",
-          label: "Overview",
-          searchKeys: ["rows"],
+          kind: "custom",
+          id: "analytics",
+          title: "Analytics",
+          weight: "content",
+          tab: "always",
+          draws: [
+            "report:project.analytics",
+            "report:project.budget",
+            "report:project.contribution",
+          ],
         },
-        { kind: "slot", id: "analytics", label: "Analytics" },
+        {
+          kind: "facts",
+          id: "estimate",
+          title: "This project's own estimate",
+          fields: ["costEstimate", "costEstimateUpper", "estimateMode"],
+        },
+        {
+          kind: "facts",
+          id: "about",
+          title: "About",
+          fields: [
+            "dates",
+            "assigneeId",
+            "kind",
+            "parentProjectId",
+            "locations",
+            "defaultTrade",
+          ],
+        },
+        {
+          kind: "facts",
+          id: "dependencies",
+          title: "Dependencies",
+          fields: ["blockedByIds", "blockingIds"],
+        },
+        {
+          kind: "facts",
+          id: "resource-links",
+          title: "Links",
+          fields: ["googleDriveFolderUrl", "portfolioUrl"],
+        },
+        {
+          kind: "facts",
+          id: "notes",
+          title: "Notes",
+          weight: "content",
+          surfaces: ["inspector", "native"],
+          fields: ["notes"],
+        },
       ],
-      viewAliases: { gallery: "shelf" },
-      extraActions: ["setStatus"],
+      detail: {
+        quickFields: ["status", "assigneeId"],
+        activityRelations: [
+          { relation: "purchases", dateField: "date" },
+          { relation: "defaultPurchases", dateField: "date" },
+          { relation: "tasks", dateField: "dueDate" },
+          { relation: "expenses", dateField: "date" },
+          { relation: "images", dateField: "capturedAt" },
+        ],
+        relationFilterOverrides: {
+          purchases: { descriptor: "related:purchase.projects" },
+          "purchased-products": { descriptor: "related:product.projects" },
+          resources: { descriptor: "usedOnProjectId" },
+        },
+        omitRelations: {
+          "task-products":
+            "The Tasks table shows each task's subject product; Resources and Purchased products cover the rest.",
+          defaultPurchases:
+            "A subset of the Purchases table; each purchase shows its default project as a field.",
+        },
+        hero: {
+          chip: "status",
+          extraActions: ["setStatus"],
+        },
+      },
+      list: {
+        embeddedColumns: [
+          "status",
+          "assigneeId",
+          "spent",
+          "costEstimate",
+          "taskProgress",
+          "startDate",
+        ],
+        rail: [{ field: "spent" }, { field: "costEstimate" }],
+        quickActions: ["setStatus"],
+        savedViews: [
+          {
+            id: "active",
+            label: "Active",
+            description: "Projects that have not been completed",
+            filters: [
+              {
+                id: "status",
+                value: [...LIVE_PROJECT_STATUSES],
+              },
+            ],
+          },
+          {
+            id: "completed",
+            label: "Completed",
+            description: "Finished projects, including sub-projects",
+            filters: [{ id: "status", value: ["done"] }],
+          },
+        ],
+        totals: [
+          {
+            id: "costEstimate",
+            label: "Estimates",
+            keys: ["costEstimate"],
+            format: "currency",
+          },
+        ],
+        views: [
+          "table",
+          {
+            kind: "board",
+            id: "board",
+            label: "Board",
+            webOnly: true,
+            groupBy: "status",
+            groupings: ["status"],
+            cardFields: ["dates", "taskProgress"],
+            pageSize: 50,
+            sort: [{ orderBy: "updatedAt", direction: "desc" }],
+          },
+          {
+            kind: "slot",
+            id: "calendar",
+            label: "Calendar",
+            searchKeys: ["period", "calendarDate"],
+          },
+          {
+            kind: "slot",
+            id: "schedule",
+            label: "Schedule",
+            searchKeys: ["rows"],
+          },
+          {
+            kind: "slot",
+            id: "overview",
+            label: "Overview",
+            searchKeys: ["rows"],
+          },
+          { kind: "slot", id: "analytics", label: "Analytics" },
+        ],
+        viewAliases: { gallery: "shelf" },
+        extraActions: ["setStatus"],
+      },
     },
-  },
-  model: {
-    hierarchy: {
-      parentField: "parentProjectId",
-      maxDepth: MAX_PROJECT_TREE_DEPTH,
-    },
-    fields: [
-      {
-        column: true,
-        audit: false,
-        ...recordEmojiField,
-        control: {
-          ...recordEmojiField.control,
-          suggest: {
-            ...recordEmojiField.control.suggest,
-            basis: ["name", "notes", "kind"],
+    model: {
+      hierarchy: {
+        parentField: "parentProjectId",
+        maxDepth: MAX_PROJECT_TREE_DEPTH,
+      },
+      fields: [
+        {
+          column: true,
+          audit: false,
+          ...recordEmojiField,
+          control: {
+            ...recordEmojiField.control,
+            suggest: {
+              ...recordEmojiField.control.suggest,
+              basis: ["name", "notes", "kind"],
+            },
           },
         },
-      },
-      {
-        key: "name",
-        column: true,
-        kind: "text",
-        control: { kind: "text", placeholder: "What are you working on?" },
-        display: { standard: "name" },
-        validation: {
-          ...requiredVal(z.string().trim().min(1)),
-          read: z.string().min(1),
+        {
+          key: "name",
+          column: true,
+          control: { placeholder: "What are you working on?" },
+          display: { standard: "name" },
+          validation: {
+            ...requiredVal(z.string().trim().min(1)),
+            read: z.string().min(1),
+          },
         },
-      },
-      {
-        key: "status",
-        column: {
-          defaultValue: "'planning'",
-          specialized: "enum:status",
+        {
+          key: "status",
+          column: {
+            defaultValue: "'planning'",
+            specialized: "enum:status",
+          },
+          control: {
+            width: "half",
+            options: selectControlOptions.projectStatus,
+          },
+          display: {
+            columnGroup: "Plan",
+            listOrder: 1,
+            mobile: { slot: "subtitle", priority: 10 },
+          },
+          validation: defaultVal(projectStatusSchema, "planning"),
         },
-        kind: "enum",
-        control: {
-          kind: "select",
-          width: "half",
-          options: selectControlOptions.projectStatus,
-        },
-        display: {
-          columnGroup: "Plan",
-          listOrder: 1,
-          mobile: { slot: "subtitle", priority: 10 },
-        },
-        validation: defaultVal(projectStatusSchema, "planning"),
-      },
-      {
-        key: "kind",
-        column: { specialized: "enum:kind" },
-        kind: "enum",
-        nullable: true,
-        control: {
-          kind: "select",
-          width: "half",
-          options: selectControlOptions.projectKind,
-          suggest: {
-            basis: ["name", "notes"],
-            rules: [
-              `You are a project classification assistant. Given a project name and notes, determine the most appropriate kind.
+        {
+          key: "kind",
+          column: { specialized: "enum:kind" },
+          control: {
+            width: "half",
+            options: selectControlOptions.projectKind,
+            suggest: {
+              basis: ["name", "notes"],
+              rules: [
+                `You are a project classification assistant. Given a project name and notes, determine the most appropriate kind.
 
 Rules:
 1. Match the primary subject of the project, not incidental tasks within it.
@@ -728,1084 +712,1042 @@ Rules:
 4. Growing plants and caring for them is "garden". Permanent outdoor construction, including paving, retaining walls, and irrigation infrastructure, is "renovation".
 5. Use "residence" for a period of living at one address. A move, furnishing project, or repair at that address keeps its own kind.
 6. Building, maintaining, or hosting software, apps, homelab infrastructure, or technical tooling is "software".`,
+              ],
+            },
+          },
+          display: { columnGroup: "Plan" },
+          validation: defaultVal(projectKindSchema.nullable(), null),
+        },
+        {
+          key: "locations",
+          column: {
+            defaultValue: "'{}'::text[]",
+            specialized: "text-array",
+          },
+          collection: { key: "value" },
+          control: true,
+          display: { list: false },
+          resolution: {
+            reset: { locationsMode: "inherit", locations: [] },
+            none: { locationsMode: "explicit", locations: [] },
+            redundancy: "eligible",
+            inherit: {
+              mode: { field: "locationsMode", inherit: "inherit" },
+              from: ["hierarchy"],
+            },
+          },
+          explanation: {
+            ruleId: "project.effective-locations",
+            description:
+              "Explicit project locations win; otherwise the nearest parent project with explicit locations supplies them.",
+            ...inheritedFieldExplanationPaths("locations"),
+          },
+          validation: {
+            read: z.array(z.string()).describe("House/site names, free-form"),
+            create: z.array(z.string()).default([]),
+            update: z.array(z.string()).optional(),
+          },
+        },
+        inheritanceModeField("locationsMode"),
+        {
+          key: "assigneeId",
+          column: true,
+          label: "Default assignee",
+          reference: {
+            entity: "ledgerParty",
+            filters: [{ field: "kind", values: ["member"] }],
+          },
+          control: true,
+          display: {
+            columnGroup: "Responsibility",
+            columnLabel: "Assignee",
+            listOrder: 2,
+            width: "md",
+            mobile: { slot: "meta", priority: 40, interactive: true },
+          },
+          resolution: {
+            reset: { assigneeMode: "inherit", assigneeId: null },
+            none: { assigneeMode: "explicit", assigneeId: null },
+            redundancy: "eligible",
+            inherit: {
+              mode: { field: "assigneeMode", inherit: "inherit" },
+              from: ["hierarchy"],
+            },
+          },
+          explanation: {
+            ruleId: "project.effective-assignee",
+            description:
+              "An explicit default assignee or None wins; otherwise follow the parent project default.",
+            ...inheritedFieldExplanationPaths("assigneeId"),
+          },
+          validation: optionalVal(ledgerPartyShortcode.nullable()),
+        },
+        inheritanceModeField("assigneeMode"),
+        hiddenField("assigneeName", z.string().nullable(), { nullable: false }),
+        {
+          key: "defaultTrade",
+          column: { specialized: "enum:defaultTrade" },
+          control: {
+            width: "half",
+            options: selectControlOptions.trade,
+            // Project has no vendor field, unlike `expense.trade`/
+            // `purchase.defaultTrade` — `name`/`notes`/`kind` are the only
+            // signal available.
+            suggest: {
+              fillOnly: true,
+              basis: ["name", "notes", "kind"],
+              rules: [TRADE_SUGGEST_RULE],
+            },
+          },
+          display: { list: false },
+          resolution: {
+            reset: { defaultTrade: null },
+            redundancy: "eligible",
+            inherit: { from: ["hierarchy"] },
+          },
+          explanation: {
+            ruleId: "project.effective-default-trade",
+            description:
+              "A project trade override wins; otherwise the nearest parent project with a default trade supplies it.",
+            ...inheritedFieldExplanationPaths("defaultTrade"),
+          },
+          validation: defaultVal(tradeSchema.nullable(), null),
+        },
+        {
+          key: "costEstimate",
+          column: { specialized: "double-precision" },
+          control: {
+            renderer: "money",
+            width: "half",
+            placeholder: "e.g. 500",
+          },
+          display: {
+            columnGroup: "Plan",
+            columnBar: true,
+            listOrder: 4,
+            format: "currency",
+            mobile: { slot: "trailing", priority: 10 },
+            columnLabel: "Estimate",
+            preview: true,
+          },
+          validation: {
+            read: positiveMoneyNullable
+              .describe("Budget estimate in dollars")
+              .nullable(),
+            create: positiveMoneyNullable.default(null),
+            update: positiveMoneyNullable.optional(),
+          },
+        },
+        {
+          key: "costEstimateUpper",
+          column: { specialized: "double-precision" },
+          label: "Upper estimate",
+          description:
+            "Optional top of the estimate range. The plan uses the cost estimate; this shows how far it could run.",
+          control: {
+            renderer: "money",
+            width: "half",
+            placeholder: "Optional",
+          },
+          display: {
+            columnGroup: "Plan",
+            columnLabel: "Upper estimate",
+            format: "currency",
+            listHidden: true,
+          },
+          validation: {
+            read: wholeCentAmount
+              .describe(
+                "Upper budget estimate in dollars, at least costEstimate",
+              )
+              .nullable(),
+            create: wholeCentAmount.nonnegative().nullable().default(null),
+            update: wholeCentAmount.nonnegative().nullable().optional(),
+          },
+        },
+        {
+          key: "estimateMode",
+          column: {
+            defaultValue: "'included'",
+            specialized: "enum:estimateMode",
+          },
+          label: "Parent estimate",
+          description:
+            "Whether a parent project's estimate already includes this sub-project, or this sub-project's budget is extra to it. Ignored without a parent.",
+          control: {
+            width: "half",
+            options: [
+              { value: "included", label: "Included in parent", color: "info" },
+              { value: "extra", label: "Extra to parent", color: "warning" },
             ],
           },
+          display: {
+            columnGroup: "Plan",
+            columnLabel: "In parent",
+            listHidden: true,
+            optionRole: "category",
+            optionColor: "domain-house",
+            optionGlyph: "finance",
+          },
+          validation: defaultVal(projectEstimateModeSchema, "included"),
         },
-        display: { columnGroup: "Plan" },
-        validation: defaultVal(projectKindSchema.nullable(), null),
-      },
-      {
-        key: "locations",
-        column: {
-          defaultValue: "'{}'::text[]",
-          specialized: "text-array",
+        {
+          key: "parentProjectId",
+          column: true,
+          reference: { entity: "project" },
+          control: true,
+          display: {
+            columnGroup: "Dependencies",
+            columnLabel: "Parent",
+            listHidden: true,
+          },
+          validation: defaultVal(projectShortcode.nullable(), null),
         },
-        kind: "text-array",
-        collection: { key: "value" },
-        control: { kind: "specialized", renderer: "tag-list" },
-        display: { list: false },
-        resolution: {
-          reset: { locationsMode: "inherit", locations: [] },
-          none: { locationsMode: "explicit", locations: [] },
-          redundancy: "eligible",
-          inherit: {
-            mode: { field: "locationsMode", inherit: "inherit" },
-            from: ["hierarchy"],
+        {
+          key: "dates",
+          dateRange: {
+            start: "startDate",
+            end: "endDate",
+            semantics: "period",
+          },
+          control: true,
+          display: {
+            columnGroup: "Plan",
+            columnId: "startDate",
+            listOrder: 6,
+          },
+          validation: {
+            read: storedDateRangeSchema.nullable(),
+            create: dateRangeSchema.nullable().default(null),
+            update: dateRangeSchema.nullable().optional(),
           },
         },
-        explanation: {
-          ruleId: "project.effective-locations",
-          description:
-            "Explicit project locations win; otherwise the nearest parent project with explicit locations supplies them.",
-          ...inheritedFieldExplanationPaths("locations"),
+        {
+          output: false,
+          key: "startDate",
+          column: true,
+          kind: "date",
+          nullable: true,
         },
-        validation: {
-          read: z.array(z.string()).describe("House/site names, free-form"),
-          create: z.array(z.string()).default([]),
-          update: z.array(z.string()).optional(),
+        {
+          output: false,
+          key: "endDate",
+          column: true,
+          kind: "date",
+          nullable: true,
         },
-      },
-      inheritanceModeField("locationsMode"),
-      {
-        key: "assigneeId",
-        column: true,
-        label: "Default assignee",
-        kind: "identifier",
-        nullable: true,
-        reference: {
-          entity: "ledgerParty",
-          filters: [{ field: "kind", values: ["member"] }],
-        },
-        control: entitySelect(),
-        display: {
-          columnGroup: "Responsibility",
-          columnLabel: "Assignee",
-          listOrder: 2,
-          width: "md",
-          mobile: { slot: "meta", priority: 40, interactive: true },
-        },
-        resolution: {
-          reset: { assigneeMode: "inherit", assigneeId: null },
-          none: { assigneeMode: "explicit", assigneeId: null },
-          redundancy: "eligible",
-          inherit: {
-            mode: { field: "assigneeMode", inherit: "inherit" },
-            from: ["hierarchy"],
-          },
-        },
-        explanation: {
-          ruleId: "project.effective-assignee",
-          description:
-            "An explicit default assignee or None wins; otherwise follow the parent project default.",
-          ...inheritedFieldExplanationPaths("assigneeId"),
-        },
-        validation: optionalVal(ledgerPartyShortcode.nullable()),
-      },
-      inheritanceModeField("assigneeMode"),
-      hiddenField("assigneeName", "text", z.string().nullable()),
-      {
-        key: "defaultTrade",
-        column: { specialized: "enum:defaultTrade" },
-        kind: "enum",
-        nullable: true,
-        control: {
-          kind: "select",
-          width: "half",
-          options: selectControlOptions.trade,
-          // Project has no vendor field, unlike `expense.trade`/
-          // `purchase.defaultTrade` — `name`/`notes`/`kind` are the only
-          // signal available.
-          suggest: {
-            fillOnly: true,
-            basis: ["name", "notes", "kind"],
-            rules: [TRADE_SUGGEST_RULE],
-          },
-        },
-        display: { list: false },
-        resolution: {
-          reset: { defaultTrade: null },
-          redundancy: "eligible",
-          inherit: { from: ["hierarchy"] },
-        },
-        explanation: {
-          ruleId: "project.effective-default-trade",
-          description:
-            "A project trade override wins; otherwise the nearest parent project with a default trade supplies it.",
-          ...inheritedFieldExplanationPaths("defaultTrade"),
-        },
-        validation: defaultVal(tradeSchema.nullable(), null),
-      },
-      {
-        key: "costEstimate",
-        column: { specialized: "double-precision" },
-        kind: "number",
-        nullable: true,
-        control: {
-          kind: "number",
-          renderer: "money",
-          width: "half",
-          placeholder: "e.g. 500",
-        },
-        display: {
-          columnGroup: "Plan",
-          columnBar: true,
-          listOrder: 4,
-          format: "currency",
-          mobile: { slot: "trailing", priority: 10 },
-          columnLabel: "Estimate",
-          preview: true,
-        },
-        validation: {
-          read: positiveMoneyNullable
-            .describe("Budget estimate in dollars")
-            .nullable(),
-          create: positiveMoneyNullable.default(null),
-          update: positiveMoneyNullable.optional(),
-        },
-      },
-      {
-        key: "costEstimateUpper",
-        column: { specialized: "double-precision" },
-        label: "Upper estimate",
-        kind: "number",
-        nullable: true,
-        description:
-          "Optional top of the estimate range. The plan uses the cost estimate; this shows how far it could run.",
-        control: {
-          kind: "number",
-          renderer: "money",
-          width: "half",
-          placeholder: "Optional",
-        },
-        display: {
-          columnGroup: "Plan",
-          columnLabel: "Upper estimate",
-          format: "currency",
-          listHidden: true,
-        },
-        validation: {
-          read: wholeCentAmount
-            .describe("Upper budget estimate in dollars, at least costEstimate")
-            .nullable(),
-          create: wholeCentAmount.nonnegative().nullable().default(null),
-          update: wholeCentAmount.nonnegative().nullable().optional(),
-        },
-      },
-      {
-        key: "estimateMode",
-        column: {
-          defaultValue: "'included'",
-          specialized: "enum:estimateMode",
-        },
-        label: "Parent estimate",
-        kind: "enum",
-        description:
-          "Whether a parent project's estimate already includes this sub-project, or this sub-project's budget is extra to it. Ignored without a parent.",
-        control: {
-          kind: "select",
-          width: "half",
-          options: [
-            { value: "included", label: "Included in parent", color: "info" },
-            { value: "extra", label: "Extra to parent", color: "warning" },
-          ],
-        },
-        display: {
-          columnGroup: "Plan",
-          columnLabel: "In parent",
-          listHidden: true,
-          optionRole: "category",
-          optionColor: "domain-house",
-          optionGlyph: "finance",
-        },
-        validation: defaultVal(projectEstimateModeSchema, "included"),
-      },
-      {
-        key: "parentProjectId",
-        column: true,
-        kind: "identifier",
-        nullable: true,
-        reference: { entity: "project" },
-        control: entitySelect(),
-        display: {
-          columnGroup: "Dependencies",
-          columnLabel: "Parent",
-          listHidden: true,
-        },
-        validation: defaultVal(projectShortcode.nullable(), null),
-      },
-      {
-        key: "dates",
-        kind: "dateRange",
-        nullable: true,
-        dateRange: {
-          start: "startDate",
-          end: "endDate",
-          semantics: "period",
-        },
-        control: { kind: "dateRange" },
-        display: {
-          columnGroup: "Plan",
-          columnId: "startDate",
-          listOrder: 6,
-        },
-        validation: {
-          read: storedDateRangeSchema.nullable(),
-          create: dateRangeSchema.nullable().default(null),
-          update: dateRangeSchema.nullable().optional(),
-        },
-      },
-      {
-        output: false,
-        key: "startDate",
-        column: true,
-        kind: "date",
-        nullable: true,
-      },
-      {
-        output: false,
-        key: "endDate",
-        column: true,
-        kind: "date",
-        nullable: true,
-      },
 
-      {
-        key: "notes",
-        column: true,
-        kind: "text",
-        nullable: true,
-        control: { kind: "textarea" },
-        display: { columnGroup: "Plan", listHidden: true, width: "xl" },
-        validation: {
-          read: z.string().describe("Freeform markdown").nullable(),
-          create: z.string().nullable().default(null),
-          update: z.string().nullable().optional(),
+        {
+          key: "notes",
+          column: true,
+          control: { kind: "textarea" },
+          display: { columnGroup: "Plan", listHidden: true, width: "xl" },
+          validation: {
+            read: z.string().describe("Freeform markdown").nullable(),
+            create: z.string().nullable().default(null),
+            update: z.string().nullable().optional(),
+          },
         },
-      },
-      {
-        key: "googleDriveFolderUrl",
-        kind: "text",
-        nullable: true,
-        // Stored as a `(google-drive, folder)` EntityExternalId.
-        provenance: {
-          kind: "relation",
-          sources: [{ label: "Google Drive folder identifier" }],
+        {
+          key: "googleDriveFolderUrl",
+          // Stored as a `(google-drive, folder)` EntityExternalId.
+          provenance: {
+            kind: "relation",
+            sources: [{ label: "Google Drive folder identifier" }],
+          },
+          control: { renderer: "url" },
+          display: {
+            columnGroup: "References",
+            columnLabel: "Drive folder",
+            listHidden: true,
+          },
+          validation: defaultVal(googleDriveFolderUrl, null),
         },
-        control: { kind: "text", renderer: "url" },
-        display: {
-          columnGroup: "References",
-          columnLabel: "Drive folder",
-          listHidden: true,
+        {
+          key: "portfolioUrl",
+          column: true,
+          control: { renderer: "url" },
+          display: {
+            columnGroup: "References",
+            columnLabel: "Portfolio",
+            listHidden: true,
+          },
+          validation: defaultVal(portfolioUrl, null),
         },
-        validation: defaultVal(googleDriveFolderUrl, null),
-      },
-      {
-        key: "portfolioUrl",
-        column: true,
-        kind: "text",
-        nullable: true,
-        control: { kind: "text", renderer: "url" },
-        display: {
-          columnGroup: "References",
-          columnLabel: "Portfolio",
-          listHidden: true,
+        {
+          key: "blockedByIds",
+          reference: { entity: "project", multiple: true },
+          control: { kind: "specialized", renderer: "entity-multi-select" },
+          display: {
+            columnGroup: "Dependencies",
+            columnLabel: "Blocked by",
+            listHidden: true,
+          },
+          validation: {
+            read: z.array(projectShortcode),
+            create: null,
+            update: z
+              .array(projectShortcode)
+              .describe("Full replacement set of blocking-project ids")
+              .optional(),
+          },
         },
-        validation: defaultVal(portfolioUrl, null),
-      },
-      {
-        key: "blockedByIds",
-        kind: "identifier",
-        reference: { entity: "project", multiple: true },
-        control: { kind: "specialized", renderer: "entity-multi-select" },
-        display: {
-          columnGroup: "Dependencies",
-          columnLabel: "Blocked by",
-          listHidden: true,
-        },
-        validation: {
-          read: z.array(projectShortcode),
-          create: null,
-          update: z
-            .array(projectShortcode)
-            .describe("Full replacement set of blocking-project ids")
-            .optional(),
-        },
-      },
-      idField(projectShortcode),
-      {
-        key: "parentProjectName",
-        kind: "text",
-        nullable: true,
-        display: {
-          columnGroup: "Dependencies",
-          detail: false,
-          listHidden: true,
-        },
-        provenance: {
-          kind: "derived",
-          sources: [{ entity: "project", relation: "parent" }],
-        },
-        explanation: {
-          ruleId: "project.parentProjectName",
-          description:
-            "The parent project name is read from the current live parent project selected by this project's parent link.",
-          readPath: "parentProjectName",
-          sourceDependencies: [
-            { path: "parentProjectId", label: "Parent project" },
-          ],
-        },
-        validation: readOnly(z.string().nullable()),
-      },
-      readField("childProjectIds", "identifier", z.array(projectShortcode), {
-        reference: { entity: "project", multiple: true },
-        display: {
-          columnGroup: "Dependencies",
-          detail: false,
-          columnLabel: "Subprojects",
-          listHidden: true,
-        },
-      }),
-      readField("blockingIds", "identifier", z.array(projectShortcode), {
-        reference: { entity: "project", multiple: true },
-        display: { columnGroup: "Dependencies", listHidden: true },
-      }),
-      timestampField("createdAt", { detail: false, list: false }),
-      timestampField("updatedAt"),
-      hiddenField("rollup", "json", projectRollup.nullable(), {
-        provenance: {
-          kind: "derived",
-          sources: [{ label: "Project activity and descendants" }],
-        },
-        storedKey: "rollups",
-        storedPath: ["rollup"],
-      }),
-      // Preview projections of `rollup`: the numbers a hover asks for.
-      {
-        key: "spent",
-        provenance: {
-          kind: "derived",
-          sources: [{ label: "Project expense allocations" }],
-        },
-        kind: "number",
-        display: {
-          detail: false,
-          columnGroup: "Cost",
-          listOrder: 3,
-          preview: true,
-          format: "currency",
-        },
-        validation: readOnly(
+        idField(projectShortcode),
+        readField("parentProjectName", z.string().nullable(), {
+          display: {
+            columnGroup: "Dependencies",
+            detail: false,
+            listHidden: true,
+          },
+          provenance: {
+            kind: "derived",
+            sources: [{ entity: "project", relation: "parent" }],
+          },
+          explanation: {
+            ruleId: "project.parentProjectName",
+            description:
+              "The parent project name is read from the current live parent project selected by this project's parent link.",
+            readPath: "parentProjectName",
+            sourceDependencies: [
+              { path: "parentProjectId", label: "Parent project" },
+            ],
+          },
+        }),
+        readField("childProjectIds", z.array(projectShortcode), {
+          reference: { entity: "project", multiple: true },
+          display: {
+            columnGroup: "Dependencies",
+            detail: false,
+            columnLabel: "Subprojects",
+            listHidden: true,
+          },
+        }),
+        readField("blockingIds", z.array(projectShortcode), {
+          reference: { entity: "project", multiple: true },
+          display: { columnGroup: "Dependencies", listHidden: true },
+        }),
+        timestampField("createdAt", { detail: false, list: false }),
+        timestampField("updatedAt"),
+        hiddenField("rollup", projectRollup.nullable(), {
+          provenance: "Project activity and descendants",
+          storedKey: "rollups",
+          storedPath: ["rollup"],
+          nullable: false,
+        }),
+        // Preview projections of `rollup`: the numbers a hover asks for.
+        readField(
+          "spent",
           z
             .number()
             .describe("`rollup.spent`: the project's own net spend")
             .nullable(),
+          {
+            provenance: "Project expense allocations",
+            display: {
+              detail: false,
+              columnGroup: "Cost",
+              listOrder: 3,
+              preview: true,
+              format: "currency",
+            },
+            nullable: false,
+          },
         ),
-      },
-      {
-        key: "taskProgress",
-        label: "Tasks",
-        kind: "text",
-        provenance: {
-          kind: "derived",
-          sources: [{ label: "Own task completion rollup" }],
-        },
-        display: {
-          columnGroup: "Work",
-          detail: false,
-          listOrder: 5,
-          preview: true,
-          labelPath: "taskProgress",
-          readFields: ["rollup"],
-          renderer: { list: "task-progress" },
-        },
-        validation: readOnly(
+        readField(
+          "taskProgress",
           z
             .string()
             .describe("Done over total own tasks, e.g. `3/5`")
             .nullable(),
-        ),
-      },
-      hiddenField("dateWindow", "json", projectDateWindow.nullable(), {
-        provenance: {
-          kind: "derived",
-          sources: [{ label: "Project dates and activity" }],
-        },
-        storedKey: "rollups",
-        storedPath: ["dateWindow"],
-      }),
-      { output: false, key: "shortcode", kind: "text" },
-      { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
-    ],
-
-    rows: {
-      attentionItems: {
-        label: "Attention items",
-        repository: { type: "text" },
-      },
-    },
-    stored: {
-      rollups: {
-        compute: "project.rollups",
-        snapshotSource: {
-          table: "ProjectReadSnapshot",
-          value: "rollups",
-          computedAt: "rollupsComputedAt",
-          decidedBy: "rollupsDecision",
-          storage: "json",
-          sort: "rollupsSort",
-        },
-        publishes: "derivedValue",
-        resultSchema: projectRollupResult,
-        inputs: PROJECT_ROLLUP_INPUTS,
-        dependsOn: [
           {
-            entity: "project",
-            key: "rollups",
-            match: { parentProjectId: "id" },
-          },
-        ],
-      },
-    },
-    derived: {
-      spent: {
-        type: "number",
-        fromResult: { key: "rollups", path: ["rollup", "spent"] },
-      },
-      taskProgress: {
-        type: "text",
-        fromResult: { key: "rollups", path: ["taskProgress"] },
-      },
-      // Orders by the effective assignee's name.
-      assigneeId: { via: "assignee" },
-      // The effective start: the stored date, else the earliest task or
-      // expense date in the subtree below an unset start. The view reuses the
-      // hourly rollup date fold; retain the old target until the reader cutover
-      // is verified and its source triggers and tickets can retire separately.
-      startDate: {
-        type: "date",
-        stored: {
-          compute: "project.startDate",
-          snapshotSource: {
-            table: "ProjectStartDateView",
-            value: "value",
-            computedAt: "computedAt",
-            decidedBy: "decidedBy",
-            sort: "sortDate",
-            view: true,
-          },
-          inputs: PROJECT_DATE_INPUTS,
-          dependsOn: [
-            { entity: "project", key: "rollups", match: { id: "id" } },
-            {
-              entity: "project",
-              key: "startDate",
-              match: { parentProjectId: "id" },
+            label: "Tasks",
+            provenance: "Own task completion rollup",
+            display: {
+              columnGroup: "Work",
+              detail: false,
+              listOrder: 5,
+              preview: true,
+              labelPath: "taskProgress",
+              readFields: ["rollup"],
+              renderer: { list: "task-progress" },
             },
-          ],
+            nullable: false,
+          },
+        ),
+        hiddenField("dateWindow", projectDateWindow.nullable(), {
+          provenance: "Project dates and activity",
+          storedKey: "rollups",
+          storedPath: ["dateWindow"],
+          nullable: false,
+        }),
+        { output: false, key: "shortcode", kind: "text" },
+        { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
+      ],
+
+      rows: {
+        attentionItems: {
+          label: "Attention items",
+          repository: { type: "text" },
         },
       },
-      // A displayable image (PDF attachments don't count).
-      image: { type: "boolean" },
-      // Tracker membership, from the attention rules over tasks and budgets.
-      attention: { via: "attentionItems.type", requiresResult: "rollups" },
-      dateRange: {
-        predicate: "range",
-        reason:
-          "A project matches by its own dates or by any dated task or expense under it",
-      },
-      // The year of the subtree's effective end, folded in TS and stored.
-      completionYear: {
-        type: "text",
-        stored: {
-          compute: "project.completionYear",
+      stored: {
+        rollups: {
+          compute: "project.rollups",
           snapshotSource: {
             table: "ProjectReadSnapshot",
-            value: "completionYear",
-            computedAt: "completionYearComputedAt",
-            decidedBy: "completionYearDecision",
-            storage: "text",
-            sort: "completionYearSort",
+            value: "rollups",
+            computedAt: "rollupsComputedAt",
+            decidedBy: "rollupsDecision",
+            storage: "json",
+            sort: "rollupsSort",
           },
-          inputs: PROJECT_DATE_INPUTS,
+          publishes: "derivedValue",
+          resultSchema: projectRollupResult,
+          inputs: PROJECT_ROLLUP_INPUTS,
           dependsOn: [
             {
               entity: "project",
-              key: "completionYear",
+              key: "rollups",
               match: { parentProjectId: "id" },
             },
           ],
         },
       },
-    },
-    sort: {
-      fields: [
-        "assigneeId",
-        "name",
-        "status",
-        "kind",
-        "startDate",
-        "costEstimate",
-        "completionYear",
-        "createdAt",
-        "updatedAt",
-      ],
-    },
-    grouping: ["completionYear", "status"],
-    intents: {
-      fields: {
-        capture: [
-          "emoji",
+      derived: {
+        spent: {
+          type: "number",
+          fromResult: { key: "rollups", path: ["rollup", "spent"] },
+        },
+        taskProgress: {
+          type: "text",
+          fromResult: { key: "rollups", path: ["taskProgress"] },
+        },
+        // Orders by the effective assignee's name.
+        assigneeId: { via: "assignee" },
+        // The effective start: the stored date, else the earliest task or
+        // expense date in the subtree below an unset start. The view reuses the
+        // hourly rollup date fold; retain the old target until the reader cutover
+        // is verified and its source triggers and tickets can retire separately.
+        startDate: {
+          type: "date",
+          stored: {
+            compute: "project.startDate",
+            snapshotSource: {
+              table: "ProjectStartDateView",
+              value: "value",
+              computedAt: "computedAt",
+              decidedBy: "decidedBy",
+              sort: "sortDate",
+              view: true,
+            },
+            inputs: PROJECT_DATE_INPUTS,
+            dependsOn: [
+              { entity: "project", key: "rollups", match: { id: "id" } },
+              {
+                entity: "project",
+                key: "startDate",
+                match: { parentProjectId: "id" },
+              },
+            ],
+          },
+        },
+        // A displayable image (PDF attachments don't count).
+        image: { type: "boolean" },
+        // Tracker membership, from the attention rules over tasks and budgets.
+        attention: { via: "attentionItems.type", requiresResult: "rollups" },
+        dateRange: {
+          predicate: "range",
+          reason:
+            "A project matches by its own dates or by any dated task or expense under it",
+        },
+        // The year of the subtree's effective end, folded in TS and stored.
+        completionYear: {
+          type: "text",
+          stored: {
+            compute: "project.completionYear",
+            snapshotSource: {
+              table: "ProjectReadSnapshot",
+              value: "completionYear",
+              computedAt: "completionYearComputedAt",
+              decidedBy: "completionYearDecision",
+              storage: "text",
+              sort: "completionYearSort",
+            },
+            inputs: PROJECT_DATE_INPUTS,
+            dependsOn: [
+              {
+                entity: "project",
+                key: "completionYear",
+                match: { parentProjectId: "id" },
+              },
+            ],
+          },
+        },
+      },
+      sort: {
+        fields: [
+          "assigneeId",
           "name",
           "status",
           "kind",
+          "startDate",
           "costEstimate",
-          "costEstimateUpper",
-          "parentProjectId",
-          "estimateMode",
-          "locations",
-          "locationsMode",
-          "assigneeId",
-          "assigneeMode",
-          "defaultTrade",
-          "dates",
+          "completionYear",
+          "createdAt",
+          "updatedAt",
         ],
-        full: [
-          "emoji",
-          "name",
-          "status",
-          "kind",
-          "parentProjectId",
-          "estimateMode",
-          "dates",
+      },
+      grouping: ["completionYear", "status"],
+      intents: {
+        fields: {
+          capture: [
+            "emoji",
+            "name",
+            "status",
+            "kind",
+            "costEstimate",
+            "costEstimateUpper",
+            "parentProjectId",
+            "estimateMode",
+            "locations",
+            "locationsMode",
+            "assigneeId",
+            "assigneeMode",
+            "defaultTrade",
+            "dates",
+          ],
+          full: [
+            "emoji",
+            "name",
+            "status",
+            "kind",
+            "parentProjectId",
+            "estimateMode",
+            "dates",
 
-          "costEstimate",
-          "costEstimateUpper",
-          "locations",
-          "locationsMode",
-          "assigneeId",
-          "assigneeMode",
-          "defaultTrade",
-          "googleDriveFolderUrl",
-          "portfolioUrl",
-          "blockedByIds",
-          "notes",
-        ],
-        status: ["emoji", "status"],
-        kind: ["emoji", "kind"],
-        dates: ["emoji", "dates"],
-        parent: ["emoji", "parentProjectId", "estimateMode"],
+            "costEstimate",
+            "costEstimateUpper",
+            "locations",
+            "locationsMode",
+            "assigneeId",
+            "assigneeMode",
+            "defaultTrade",
+            "googleDriveFolderUrl",
+            "portfolioUrl",
+            "blockedByIds",
+            "notes",
+          ],
+          status: ["emoji", "status"],
+          kind: ["emoji", "kind"],
+          dates: ["emoji", "dates"],
+          parent: ["emoji", "parentProjectId", "estimateMode"],
+        },
+        create: ["capture", "full"],
+        update: ["full", "status", "kind", "dates", "parent"],
       },
-      create: ["capture", "full"],
-      update: ["full", "status", "kind", "dates", "parent"],
     },
-  },
-  fields: {
-    list: {
-      module: "@cubby/schemas/work-raw-read",
-      export: "rawProjectListItemOut",
-    },
-    detail: {
-      module: "@cubby/schemas/work-raw-read",
-      export: "rawProjectOut",
-    },
-
-    mcpList: {
-      module: "@cubby/schemas/work-raw-read",
-      export: "rawProjectListItemOut",
-    },
-    mcpDetail: {
-      module: "@cubby/schemas/work-raw-read",
-      export: "rawProjectOut",
-    },
-  },
-  storage: {
-    indexes: [
-      { on: ["status"] },
-      { on: ["kind"] },
-      { on: ["startDate"] },
-      { trigram: "name" },
-      {
-        name: "Project_name_active_idx",
-        on: ["name"],
-        where: "{deletedAt} IS NULL",
+    fields: {
+      list: {
+        module: "@cubby/schemas/work-raw-read",
+        export: "rawProjectListItemOut",
       },
-    ],
-    checks: [
-      { column: "estimateMode" },
-      {
-        name: "Project_costEstimateUpper_check",
-        sql: "{costEstimateUpper} IS NULL OR ({costEstimate} IS NOT NULL AND {costEstimateUpper} >= {costEstimate})",
-      },
-    ],
-    relations: {
-      tasks: { many: "task" },
-      expenses: { many: "expense" },
-      images: { many: "entityAttachment" },
-      parentProject: {
-        field: "parentProjectId",
-        relationName: "ProjectToProject",
-      },
-      childProjects: { many: "project", relationName: "ProjectToProject" },
-    },
-  },
-  filters: {
-    audit: true,
-    schema: {
-      module: "@cubby/schemas/project",
-      export: "projectFilterFields",
-    },
-    descriptors: [
-      {
-        columnId: "defaultTrade",
-        kind: "multiselect",
-        deriveSchema: true,
-        placeholder: "Filter by default trade...",
-      },
-      {
-        columnId: "assigneeId",
-        urlKey: "assignee",
-        field: "assigneeId",
-        kind: "idMulti",
-        placeholder: "Filter by assignee...",
-        optionsKey: "ledgerParty",
-        brandRef: { entity: "ledgerParty" },
-        currentMember: true,
+      detail: {
+        module: "@cubby/schemas/work-raw-read",
+        export: "rawProjectOut",
       },
 
-      {
-        columnId: "image",
-        deriveSchema: true,
-        schemaDescription:
-          "Filter to projects that do / don't have at least one image (PDF attachments don't count).",
-        field: "imagePresenceFilter",
-        kind: "presence",
-        placeholder: "Filter images...",
-        options: presenceOptions("Has image"),
+      mcpList: {
+        module: "@cubby/schemas/work-raw-read",
+        export: "rawProjectListItemOut",
       },
-      {
-        columnId: "portfolioUrl",
-        deriveSchema: true,
-        schemaDescription:
-          "Filter to projects that do / don't link to a portfolio page.",
-        field: "portfolioUrlPresenceFilter",
-        kind: "presence",
-        placeholder: "Filter portfolio link...",
-        options: presenceOptions("Has portfolio link"),
+      mcpDetail: {
+        module: "@cubby/schemas/work-raw-read",
+        export: "rawProjectOut",
       },
-      {
-        columnId: "name",
-        field: "search",
-        kind: "text",
-        placeholder: "Filter by project name...",
-        deriveSchema: true,
-        anyOf: ["name", "notes", "locations"],
-      },
-      {
-        columnId: "status",
-        urlKey: "statuses",
-        kind: "multiselect",
-        placeholder: "Filter by status...",
-        deriveSchema: true,
-        schemaRef: {
-          module: "@cubby/schemas/project-fields",
-          export: "projectStatusSchema",
-        },
-        options: [
-          { value: "planning", label: "Planning", color: "var(--chart-5)" },
-          {
-            value: "not_started",
-            label: "Not started",
-            color: "var(--chart-neutral)",
-          },
-          {
-            value: "in_progress",
-            label: "In progress",
-            color: "var(--chart-1)",
-          },
-          { value: "done", label: "Done", color: "var(--chart-positive)" },
-        ],
-      },
-      {
-        columnId: "kind",
-        urlKey: "kinds",
-        kind: "multiselect",
-        placeholder: "Filter by kind...",
-        deriveSchema: true,
-        schemaRef: {
-          module: "@cubby/schemas/project-fields",
-          export: "projectKindSchema",
-        },
-        options: selectControlOptions.projectKind.map(({ value, label }) => ({
-          value,
-          label,
-        })),
-      },
-      {
-        columnId: "attention",
-        deriveSchema: true,
-        kind: "multiselect",
-        placeholder: "Filter tracker attention...",
-        options: [
-          { value: "stalled", label: "Stalled" },
-          { value: "missing_budget", label: "Missing budget" },
-          { value: "spend_below_estimate", label: "Spend below estimate" },
-          {
-            value: "blocked_no_next_action",
-            label: "Blocked with no next action",
-          },
-        ],
-      },
-      {
-        columnId: "locations",
-        field: "location",
-        urlKey: "locations",
-        kind: "multiselect",
-        placeholder: "Filter by location...",
-        deriveSchema: true,
-        schemaDescription:
-          "Any exact match against the effective (possibly inherited) locations",
-        stored: { array: true },
-        optionsKey: "projectLocations",
-      },
-      {
-        columnId: "dateRange",
-        derived: true,
-        urlKey: "date",
-        kind: "range",
-        wire: { kind: "range", from: "dateFrom", to: "dateTo" },
-        placeholder: "Filter by project activity...",
-        options: [...historicalDateRangePresets],
-        expandRef: {
-          module: "~/lib/date-range-presets",
-          export: "resolveDateRange",
-        },
-      },
-      {
-        // The project's own start, not the start rolled up from its tasks or
-        // expenses (`dateRange` matches activity).
-        columnId: "start",
-        label: "Start date",
-        kind: "range",
-        deriveSchema: true,
-        stored: { columns: ["startDate"] },
-        range: { kind: "date" },
-        wire: {
-          kind: "range",
-          from: "startFrom",
-          to: "startTo",
-          presence: "startPresenceFilter",
-        },
-        placeholder: "Filter by start date...",
-        options: presenceOptions("Has start date"),
-      },
-      {
-        columnId: "end",
-        label: "End date",
-        kind: "range",
-        deriveSchema: true,
-        stored: { columns: ["endDate"] },
-        range: { kind: "date" },
-        wire: {
-          kind: "range",
-          from: "endFrom",
-          to: "endTo",
-          presence: "endPresenceFilter",
-        },
-        placeholder: "Filter by end date...",
-        options: presenceOptions("Has end date"),
-      },
-      {
-        columnId: "completionYear",
-        urlKey: "completed",
-        kind: "multiselect",
-        placeholder: "Filter by completion year...",
-        optionsKey: "projectCompletionYears",
-      },
-      {
-        columnId: "parent",
-        field: "parentProjectId",
-        kind: "idMulti",
-        placeholder: "Filter by parent project...",
-        optionsKey: "project",
-        brandRef: { entity: "project" },
-        label: "Parent project",
-        deriveSchema: true,
-        stored: { columns: ["parentProjectId"] },
-      },
-      ...relatedFilterTriplet({
-        columnId: "related:project.blockedBy",
-        field: "projectSearch",
-        urlKey: "related-project",
-        entity: "project",
-        label: "related blocked by",
-        idColumnId: "projectId",
-        presenceColumnId: "projectPresenceFilter",
-      }),
-      ...relatedFilterTriplet({
-        columnId: "related:project.tasks",
-        field: "taskSearch",
-        urlKey: "related-task",
-        entity: "task",
-        label: "related tasks",
-        idColumnId: "taskId",
-        presenceColumnId: "taskPresenceFilter",
-      }),
-      ...relatedFilterTriplet({
-        columnId: "related:project.expenses",
-        field: "expenseSearch",
-        urlKey: "related-expense",
-        entity: "expense",
-        label: "related expenses",
-        idColumnId: "expenseId",
-        presenceColumnId: "expensePresenceFilter",
-      }),
-      ...relatedFilterTriplet({
-        columnId: "related:project.taskProducts",
-        field: "taskProductSearch",
-        urlKey: "related-taskProduct",
-        entity: "product",
-        label: "related task products",
-        idColumnId: "taskProductId",
-        presenceColumnId: "taskProductPresenceFilter",
-      }),
-      ...relatedFilterTriplet({
-        columnId: "related:project.purchasedProducts",
-        field: "purchasedProductSearch",
-        urlKey: "related-purchasedProduct",
-        entity: "product",
-        label: "related purchased products",
-        idColumnId: "purchasedProductId",
-        presenceColumnId: "purchasedProductPresenceFilter",
-      }),
-      ...relatedFilterTriplet({
-        columnId: "related:project.usedTools",
-        field: "usedToolSearch",
-        urlKey: "related-usedTool",
-        entity: "product",
-        label: "related reusable resources",
-        idColumnId: "usedToolId",
-        presenceColumnId: "usedToolPresenceFilter",
-      }),
-      ...relatedFilterTriplet({
-        columnId: "related:project.vendors",
-        field: "vendorSearch",
-        urlKey: "related-vendor",
-        entity: "vendor",
-        label: "related vendors",
-        idColumnId: "vendorId",
-        presenceColumnId: "vendorPresenceFilter",
-      }),
-    ],
-  },
-
-  search: {
-    mode: "semantic",
-    inputs: [
-      ...imageDescriptionInputs("project"),
-      ...borrowedProductCoverInputs({
-        paths: [
-          // Task holding `subjectProductId` directly, plus subtasks inheriting it.
-          [
-            { table: "Task", from: "subjectProductId", to: "id" },
-            {
-              table: "Task",
-              from: "parentTaskId",
-              to: "id",
-              recursive: { maxDepth: 100 },
-            },
-            { table: "Task", from: "id", to: "projectId" },
-          ],
-          // Subtask holding `subjectProductId` whose `projectId` inherits from an ancestor.
-          [
-            { table: "Task", from: "subjectProductId", to: "parentTaskId" },
-            {
-              table: "Task",
-              from: "id",
-              to: "parentTaskId",
-              recursive: { maxDepth: 100 },
-            },
-            { table: "Task", from: "id", to: "projectId" },
-          ],
-          [{ table: "Expense", from: "productId", to: "projectId" }],
-          [
-            { table: "Expense", from: "productId", to: "purchaseId" },
-            { table: "Purchase", from: "id", to: "defaultProjectId" },
-          ],
-          [
-            {
-              table: "EntityLink",
-              from: "toEntityId",
-              to: "fromEntityId",
-              where: { kind: "projectTool" },
-            },
-          ],
-        ],
-      }),
-      // Household food fallback (`PRJ-HSHD`) when a food Expense has no explicit/purchase Project.
-      {
-        table: "EntityAttachment",
-        match: { entityId: "id" },
-        where: { entityKind: "product" },
-        targetWhere: { shortcode: HOUSEHOLD_PROJECT_SHORTCODE },
-      },
-      {
-        table: "Image",
-        match: { id: "id" },
-        columns: [
-          "deletedAt",
-          "shortcode",
-          "renderStatus",
-          "storageStatus",
-          "detectedContentType",
-        ],
-        targetWhere: { shortcode: HOUSEHOLD_PROJECT_SHORTCODE },
-      },
-    ],
-  },
-  capabilities: {
-    images: {
-      storage: "gallery",
-      displaySources: [
+    },
+    storage: {
+      indexes: [
+        { on: ["status"] },
+        { on: ["kind"] },
+        { on: ["startDate"] },
+        { trigram: "name" },
         {
-          relationPath: ["tasks"],
-          sourceClass: "subject-evidence",
-          ordering: "newest",
-          galleryEligible: true,
-        },
-        {
-          relationPath: ["task-products"],
-          sourceClass: "catalog-reference",
-        },
-        {
-          relationPath: ["purchased-products"],
-          sourceClass: "catalog-reference",
-        },
-        {
-          relationPath: ["resources"],
-          sourceClass: "catalog-reference",
+          name: "Project_name_active_idx",
+          on: ["name"],
+          where: "{deletedAt} IS NULL",
         },
       ],
-      ingress: [
-        { kind: "self", routeId: "project-self", choice: "primary" },
+      checks: [
+        { column: "estimateMode" },
         {
-          kind: "createSelf",
-          routeId: "project-new",
-          enabled: false,
-          disabledReason:
-            "Projects need a plan before photos; create one in Projects first",
+          name: "Project_costEstimateUpper_check",
+          sql: "{costEstimateUpper} IS NULL OR ({costEstimate} IS NOT NULL AND {costEstimateUpper} >= {costEstimate})",
         },
       ],
-      routing: {
-        category: "home",
-        candidateFields: ["name", "notes"],
-        temporalFields: ["dates.start", "dates.end"],
-        captureDayFilter: "dateRange",
-        lifecycleFilters: [
-          {
-            field: "status",
-            oneOf: [...LIVE_PROJECT_STATUSES],
-          },
-        ],
-        signals: {
-          ocrFields: ["name", "notes"],
-          classifierLabels: ["toolbox"],
+      relations: {
+        tasks: { many: "task" },
+        expenses: { many: "expense" },
+        images: { many: "entityAttachment" },
+        parentProject: {
+          field: "parentProjectId",
+          relationName: "ProjectToProject",
         },
-        abstention: { minimumScore: 0.72, minimumMargin: 0.12 },
+        childProjects: { many: "project", relationName: "ProjectToProject" },
       },
     },
-    delete: { mode: "soft", bulk: true },
-    merge: false,
-    dataQuality: {
+    filters: {
+      schema: {
+        module: "@cubby/schemas/project",
+        export: "projectFilterFields",
+      },
+      descriptors: [
+        {
+          columnId: "defaultTrade",
+          deriveSchema: true,
+        },
+        {
+          columnId: "assigneeId",
+          urlKey: "assignee",
+          field: "assigneeId",
+          placeholder: "Filter by assignee...",
+          optionsKey: "ledgerParty",
+          currentMember: true,
+        },
+
+        {
+          columnId: "image",
+          deriveSchema: true,
+          schemaDescription:
+            "Filter to projects that do / don't have at least one image (PDF attachments don't count).",
+          field: "imagePresenceFilter",
+          kind: "presence",
+          placeholder: "Filter images...",
+          options: presenceOptions("Has image"),
+        },
+        {
+          columnId: "portfolioUrl",
+          deriveSchema: true,
+          schemaDescription:
+            "Filter to projects that do / don't link to a portfolio page.",
+          field: "portfolioUrlPresenceFilter",
+          kind: "presence",
+          placeholder: "Filter portfolio link...",
+          options: presenceOptions("Has portfolio link"),
+        },
+        {
+          columnId: "name",
+          field: "search",
+          kind: "text",
+          placeholder: "Filter by project name...",
+          deriveSchema: true,
+          anyOf: ["name", "notes", "locations"],
+        },
+        {
+          columnId: "status",
+          urlKey: "statuses",
+          deriveSchema: true,
+          schemaRef: {
+            module: "@cubby/schemas/project-fields",
+            export: "projectStatusSchema",
+          },
+          options: [
+            { value: "planning", label: "Planning", color: "var(--chart-5)" },
+            {
+              value: "not_started",
+              label: "Not started",
+              color: "var(--chart-neutral)",
+            },
+            {
+              value: "in_progress",
+              label: "In progress",
+              color: "var(--chart-1)",
+            },
+            { value: "done", label: "Done", color: "var(--chart-positive)" },
+          ],
+        },
+        {
+          columnId: "kind",
+          urlKey: "kinds",
+          deriveSchema: true,
+          schemaRef: {
+            module: "@cubby/schemas/project-fields",
+            export: "projectKindSchema",
+          },
+          options: selectControlOptions.projectKind.map(({ value, label }) => ({
+            value,
+            label,
+          })),
+        },
+        {
+          columnId: "attention",
+          deriveSchema: true,
+          kind: "multiselect",
+          placeholder: "Filter tracker attention...",
+          options: [
+            { value: "stalled", label: "Stalled" },
+            { value: "missing_budget", label: "Missing budget" },
+            { value: "spend_below_estimate", label: "Spend below estimate" },
+            {
+              value: "blocked_no_next_action",
+              label: "Blocked with no next action",
+            },
+          ],
+        },
+        {
+          columnId: "locations",
+          field: "location",
+          urlKey: "locations",
+          kind: "multiselect",
+          placeholder: "Filter by location...",
+          deriveSchema: true,
+          schemaDescription:
+            "Any exact match against the effective (possibly inherited) locations",
+          stored: { array: true },
+          optionsKey: "projectLocations",
+        },
+        {
+          columnId: "dateRange",
+          derived: true,
+          urlKey: "date",
+          kind: "range",
+          wire: { kind: "range", from: "dateFrom", to: "dateTo" },
+          placeholder: "Filter by project activity...",
+          options: [...historicalDateRangePresets],
+          expandRef: {
+            module: "~/lib/date-range-presets",
+            export: "resolveDateRange",
+          },
+        },
+        {
+          // The project's own start, not the start rolled up from its tasks or
+          // expenses (`dateRange` matches activity).
+          columnId: "start",
+          label: "Start date",
+          kind: "range",
+          deriveSchema: true,
+          stored: { columns: ["startDate"] },
+          range: { kind: "date" },
+          wire: {
+            kind: "range",
+            from: "startFrom",
+            to: "startTo",
+            presence: "startPresenceFilter",
+          },
+          options: presenceOptions("Has start date"),
+        },
+        {
+          columnId: "end",
+          label: "End date",
+          kind: "range",
+          deriveSchema: true,
+          stored: { columns: ["endDate"] },
+          range: { kind: "date" },
+          wire: {
+            kind: "range",
+            from: "endFrom",
+            to: "endTo",
+            presence: "endPresenceFilter",
+          },
+          options: presenceOptions("Has end date"),
+        },
+        {
+          columnId: "completionYear",
+          urlKey: "completed",
+          kind: "multiselect",
+          optionsKey: "projectCompletionYears",
+        },
+        {
+          columnId: "parent",
+          field: "parentProjectId",
+          kind: "idMulti",
+          optionsKey: "project",
+          brandRef: { entity: "project" },
+          label: "Parent project",
+          deriveSchema: true,
+          stored: { columns: ["parentProjectId"] },
+        },
+        ...relatedFilterTriplet({
+          columnId: "related:project.blockedBy",
+          field: "projectSearch",
+          urlKey: "related-project",
+          entity: "project",
+          label: "related blocked by",
+          idColumnId: "projectId",
+          presenceColumnId: "projectPresenceFilter",
+        }),
+        ...relatedFilterTriplet({
+          columnId: "related:project.tasks",
+          field: "taskSearch",
+          urlKey: "related-task",
+          entity: "task",
+          label: "related tasks",
+          idColumnId: "taskId",
+          presenceColumnId: "taskPresenceFilter",
+        }),
+        ...relatedFilterTriplet({
+          columnId: "related:project.expenses",
+          field: "expenseSearch",
+          urlKey: "related-expense",
+          entity: "expense",
+          label: "related expenses",
+          idColumnId: "expenseId",
+          presenceColumnId: "expensePresenceFilter",
+        }),
+        ...relatedFilterTriplet({
+          columnId: "related:project.taskProducts",
+          field: "taskProductSearch",
+          urlKey: "related-taskProduct",
+          entity: "product",
+          label: "related task products",
+          idColumnId: "taskProductId",
+          presenceColumnId: "taskProductPresenceFilter",
+        }),
+        ...relatedFilterTriplet({
+          columnId: "related:project.purchasedProducts",
+          field: "purchasedProductSearch",
+          urlKey: "related-purchasedProduct",
+          entity: "product",
+          label: "related purchased products",
+          idColumnId: "purchasedProductId",
+          presenceColumnId: "purchasedProductPresenceFilter",
+        }),
+        ...relatedFilterTriplet({
+          columnId: "related:project.usedTools",
+          field: "usedToolSearch",
+          urlKey: "related-usedTool",
+          entity: "product",
+          label: "related reusable resources",
+          idColumnId: "usedToolId",
+          presenceColumnId: "usedToolPresenceFilter",
+        }),
+        ...relatedFilterTriplet({
+          columnId: "related:project.vendors",
+          field: "vendorSearch",
+          urlKey: "related-vendor",
+          entity: "vendor",
+          label: "related vendors",
+          idColumnId: "vendorId",
+          presenceColumnId: "vendorPresenceFilter",
+        }),
+      ],
+    },
+
+    search: {
+      mode: "semantic",
       inputs: [
-        {
-          table: "Purchase",
-          match: { defaultProjectId: "id" },
-          columns: ["defaultProjectId", "deletedAt"],
-        },
-        {
-          table: "Purchase",
-          match: { id: "id" },
-          columns: ["vendorId", "defaultProjectId", "deletedAt"],
-          path: [{ table: "Expense", from: "purchaseId", to: "projectId" }],
-        },
-        {
-          table: "ProductCategory",
-          match: { id: "id" },
-          columns: ["feature", "parentId", "deletedAt"],
-          path: [
-            { table: "Product", from: "categoryId", to: "id" },
-            { table: "Expense", from: "productId", to: "projectId" },
+        ...imageDescriptionInputs("project"),
+        ...borrowedProductCoverInputs({
+          paths: [
+            // Task holding `subjectProductId` directly, plus subtasks inheriting it.
+            [
+              { table: "Task", from: "subjectProductId", to: "id" },
+              {
+                table: "Task",
+                from: "parentTaskId",
+                to: "id",
+                recursive: { maxDepth: 100 },
+              },
+              { table: "Task", from: "id", to: "projectId" },
+            ],
+            // Subtask holding `subjectProductId` whose `projectId` inherits from an ancestor.
+            [
+              { table: "Task", from: "subjectProductId", to: "parentTaskId" },
+              {
+                table: "Task",
+                from: "id",
+                to: "parentTaskId",
+                recursive: { maxDepth: 100 },
+              },
+              { table: "Task", from: "id", to: "projectId" },
+            ],
+            [{ table: "Expense", from: "productId", to: "projectId" }],
+            [
+              { table: "Expense", from: "productId", to: "purchaseId" },
+              { table: "Purchase", from: "id", to: "defaultProjectId" },
+            ],
+            [
+              {
+                table: "EntityLink",
+                from: "toEntityId",
+                to: "fromEntityId",
+                where: { kind: "projectTool" },
+              },
+            ],
           ],
-        },
-
+        }),
+        // Household food fallback (`PRJ-HSHD`) when a food Expense has no explicit/purchase Project.
         {
-          table: "Task",
-          match: { projectId: "id" },
-          columns: ["deletedAt", "id"],
-          path: [{ table: "Project", from: "id", to: "id" }],
-        },
-        ...attachedImageInputs([
-          { table: "Task", from: "id", to: "projectId" },
-          { table: "Project", from: "id", to: "id" },
-        ]),
-        {
-          table: "Task",
-          match: { projectId: "id" },
-          columns: ["deletedAt", "subjectProductId"],
-          path: [{ table: "Project", from: "id", to: "id" }],
+          table: "EntityAttachment",
+          match: { entityId: "id" },
+          where: { entityKind: "product" },
+          targetWhere: { shortcode: HOUSEHOLD_PROJECT_SHORTCODE },
         },
         {
-          table: "Product",
+          table: "Image",
           match: { id: "id" },
-          columns: ["deletedAt", "id"],
-          path: [
-            { table: "Task", from: "subjectProductId", to: "projectId" },
-            { table: "Project", from: "id", to: "id" },
-          ],
-        },
-        ...attachedImageInputs([
-          { table: "Product", from: "id", to: "id" },
-          { table: "Task", from: "subjectProductId", to: "projectId" },
-          { table: "Project", from: "id", to: "id" },
-        ]),
-        {
-          table: "Expense",
-          match: { projectId: "id" },
           columns: [
             "deletedAt",
-            "productId",
-            "purchaseId",
-            "projectId",
-            "lineKind",
+            "shortcode",
+            "renderStatus",
+            "storageStatus",
+            "detectedContentType",
           ],
-          path: [{ table: "Project", from: "id", to: "id" }],
+          targetWhere: { shortcode: HOUSEHOLD_PROJECT_SHORTCODE },
         },
-        {
-          table: "Product",
-          match: { id: "id" },
-          columns: ["deletedAt", "id"],
-          path: [
+      ],
+    },
+    capabilities: {
+      images: {
+        displaySources: [
+          {
+            relationPath: ["tasks"],
+            sourceClass: "subject-evidence",
+            ordering: "newest",
+            galleryEligible: true,
+          },
+          {
+            relationPath: ["task-products"],
+            sourceClass: "catalog-reference",
+          },
+          {
+            relationPath: ["purchased-products"],
+            sourceClass: "catalog-reference",
+          },
+          {
+            relationPath: ["resources"],
+            sourceClass: "catalog-reference",
+          },
+        ],
+        ingress: [
+          { kind: "self", routeId: "project-self", choice: "primary" },
+          {
+            kind: "createSelf",
+            routeId: "project-new",
+            enabled: false,
+            disabledReason:
+              "Projects need a plan before photos; create one in Projects first",
+          },
+        ],
+        routing: {
+          category: "home",
+          candidateFields: ["name", "notes"],
+          temporalFields: ["dates.start", "dates.end"],
+          captureDayFilter: "dateRange",
+          lifecycleFilters: [
+            {
+              field: "status",
+              oneOf: [...LIVE_PROJECT_STATUSES],
+            },
+          ],
+          signals: {
+            ocrFields: ["name", "notes"],
+            classifierLabels: ["toolbox"],
+          },
+          abstention: { minimumScore: 0.72, minimumMargin: 0.12 },
+        },
+      },
+      dataQuality: {
+        inputs: [
+          {
+            table: "Purchase",
+            match: { defaultProjectId: "id" },
+            columns: ["defaultProjectId", "deletedAt"],
+          },
+          {
+            table: "Purchase",
+            match: { id: "id" },
+            columns: ["vendorId", "defaultProjectId", "deletedAt"],
+            path: [{ table: "Expense", from: "purchaseId", to: "projectId" }],
+          },
+          {
+            table: "ProductCategory",
+            match: { id: "id" },
+            columns: ["feature", "parentId", "deletedAt"],
+            path: [
+              { table: "Product", from: "categoryId", to: "id" },
+              { table: "Expense", from: "productId", to: "projectId" },
+            ],
+          },
+
+          {
+            table: "Task",
+            match: { projectId: "id" },
+            columns: ["deletedAt", "id"],
+            path: [{ table: "Project", from: "id", to: "id" }],
+          },
+          ...attachedImageInputs([
+            { table: "Task", from: "id", to: "projectId" },
+            { table: "Project", from: "id", to: "id" },
+          ]),
+          {
+            table: "Task",
+            match: { projectId: "id" },
+            columns: ["deletedAt", "subjectProductId"],
+            path: [{ table: "Project", from: "id", to: "id" }],
+          },
+          {
+            table: "Product",
+            match: { id: "id" },
+            columns: ["deletedAt", "id"],
+            path: [
+              { table: "Task", from: "subjectProductId", to: "projectId" },
+              { table: "Project", from: "id", to: "id" },
+            ],
+          },
+          ...attachedImageInputs([
+            { table: "Product", from: "id", to: "id" },
+            { table: "Task", from: "subjectProductId", to: "projectId" },
+            { table: "Project", from: "id", to: "id" },
+          ]),
+          {
+            table: "Expense",
+            match: { projectId: "id" },
+            columns: [
+              "deletedAt",
+              "productId",
+              "purchaseId",
+              "projectId",
+              "lineKind",
+            ],
+            path: [{ table: "Project", from: "id", to: "id" }],
+          },
+          {
+            table: "Product",
+            match: { id: "id" },
+            columns: ["deletedAt", "id"],
+            path: [
+              { table: "Expense", from: "productId", to: "projectId" },
+              { table: "Project", from: "id", to: "id" },
+            ],
+          },
+          ...attachedImageInputs([
+            { table: "Product", from: "id", to: "id" },
             { table: "Expense", from: "productId", to: "projectId" },
             { table: "Project", from: "id", to: "id" },
-          ],
-        },
-        ...attachedImageInputs([
-          { table: "Product", from: "id", to: "id" },
-          { table: "Expense", from: "productId", to: "projectId" },
-          { table: "Project", from: "id", to: "id" },
-        ]),
-        {
-          table: "EntityLink",
-          match: { fromEntityId: "id" },
-          columns: ["deletedAt", "toEntityId"],
-          path: [{ table: "Project", from: "id", to: "id" }],
-          where: { kind: "projectTool" },
-        },
-        {
-          table: "Product",
-          match: { id: "id" },
-          columns: ["deletedAt", "id"],
-          path: [
+          ]),
+          {
+            table: "EntityLink",
+            match: { fromEntityId: "id" },
+            columns: ["deletedAt", "toEntityId"],
+            path: [{ table: "Project", from: "id", to: "id" }],
+            where: { kind: "projectTool" },
+          },
+          {
+            table: "Product",
+            match: { id: "id" },
+            columns: ["deletedAt", "id"],
+            path: [
+              {
+                table: "EntityLink",
+                from: "toEntityId",
+                to: "fromEntityId",
+                where: { kind: "projectTool" },
+              },
+              { table: "Project", from: "id", to: "id" },
+            ],
+          },
+          ...attachedImageInputs([
+            { table: "Product", from: "id", to: "id" },
             {
               table: "EntityLink",
               from: "toEntityId",
@@ -1813,71 +1755,57 @@ Rules:
               where: { kind: "projectTool" },
             },
             { table: "Project", from: "id", to: "id" },
-          ],
-        },
-        ...attachedImageInputs([
-          { table: "Product", from: "id", to: "id" },
+          ]),
+        ],
+
+        checks: [
           {
-            table: "EntityLink",
-            from: "toEntityId",
-            to: "fromEntityId",
-            where: { kind: "projectTool" },
+            id: "project_kind",
+            satisfiedLabel: "Kind recorded",
+            placement: { field: "kind" },
+            facet: "identity",
+            label: "Kind",
+            message: "No project kind is recorded.",
           },
-          { table: "Project", from: "id", to: "id" },
-        ]),
+          {
+            id: "project_start_date",
+            satisfiedLabel: "Start date recorded",
+            placement: { field: "dates" },
+            facet: "paperwork",
+            label: "Start date",
+            message: "No start date is recorded for a project that has begun.",
+          },
+          {
+            id: "project_end_date",
+            satisfiedLabel: "End date recorded",
+            placement: { field: "dates" },
+            facet: "paperwork",
+            tier: "polish",
+            label: "End date",
+            message: "No end date is recorded for a completed project.",
+          },
+          {
+            id: "project_date_order",
+            satisfiedLabel: "Dates in order",
+            placement: { field: "dates" },
+            facet: "integrity",
+            kind: "defect",
+            label: "Date order",
+            message: "The end date is before the start date.",
+          },
+        ],
+      },
+    },
+    extensions: {
+      relatednessSignals: [
+        { kind: "semantic", label: "Similar meaning", weight: 1, limit: 8 },
       ],
-
-      checks: [
-        {
-          id: "project_kind",
-          satisfiedLabel: "Kind recorded",
-          placement: { field: "kind" },
-          facet: "identity",
-          label: "Kind",
-          message: "No project kind is recorded.",
-        },
-        {
-          id: "project_start_date",
-          satisfiedLabel: "Start date recorded",
-          placement: { field: "dates" },
-          facet: "paperwork",
-          label: "Start date",
-          message: "No start date is recorded for a project that has begun.",
-        },
-        {
-          id: "project_end_date",
-          satisfiedLabel: "End date recorded",
-          placement: { field: "dates" },
-          facet: "paperwork",
-          tier: "polish",
-          label: "End date",
-          message: "No end date is recorded for a completed project.",
-        },
-        {
-          id: "project_date_order",
-          satisfiedLabel: "Dates in order",
-          placement: { field: "dates" },
-          facet: "integrity",
-          kind: "defect",
-          label: "Date order",
-          message: "The end date is before the start date.",
-        },
-      ],
+      ports: {
+        reports: true,
+        repository: "~/domains/project/server/repo/repository",
+      },
     },
   },
-  extensions: {
-    relatednessSignals: [
-      { kind: "semantic", label: "Similar meaning", weight: 1, limit: 8 },
-    ],
-    ports: {
-      reports: true,
-      repository: "~/domains/project/server/repo/repository",
-    },
-  },
-});
-
-export default defineEntity(
-  definition,
   (r) => [
     r
       .path("project", "many", [
@@ -1980,7 +1908,7 @@ export default defineEntity(
       }),
     r.images(),
   ],
-  readSchemas,
 );
 
-export { readSchemas };
+export default entity;
+export const readSchemas = entity.readSchemas;

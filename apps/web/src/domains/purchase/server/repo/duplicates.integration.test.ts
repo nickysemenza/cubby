@@ -4,26 +4,40 @@ import { createRepoIdentity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { commitSettlementAllocations } from "~/domains/financial-transaction/server/repo/financial-transaction-allocations";
+import { effectivePurchaseTotalMinor } from "~/domains/purchase/server/policy/duplicates";
 import {
   buildPurchaseCandidatePairsSql,
   buildPurchaseSplitChargeGroupsSql,
+  countLikelyCrossStorePurchasePairs,
+  effectivePurchaseTotalSql,
+  firstBankRefundDateSql,
+  loadPurchaseDuplicateDisplay,
   purchaseDuplicateDetector,
+  purchaseDuplicateType,
 } from "~/domains/purchase/server/repo/duplicates";
+import { buildVendorCrossPurchaseCandidatePairsSql } from "~/domains/vendor/server/repo/duplicates";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   decision,
   emailPurchaseLink,
+  emailTrackingRef,
   financialTransactionAllocation,
   purchase,
   purchasePaymentEvidence,
+  shipment,
 } from "~/server/db/schema";
+import { needsYouQuestion } from "~/server/db/tables/needs-you";
 import {
   canonicalCandidateKey,
   canonicalPairKey,
   MAX_SWEEP_PAGE_LIMIT,
   type DetectedDuplicate,
 } from "~/server/generic/duplicates/core";
+import { sweepDuplicateTypePage } from "~/server/generic/duplicates/runner";
+import { likelyDuplicateDedupeKey } from "~/server/generic/duplicates/storage";
 import { insertWithShortcode as insert } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 describe("Purchase duplicate detector (Postgres integration)", () => {
@@ -732,5 +746,1307 @@ describe("Purchase duplicate detector (Postgres integration)", () => {
         canonicalPairKey("purchase", unpaidFxItemized.id, paidFxItemized.id),
       ),
     ).toMatchObject({ rank: "possible" });
+  });
+
+  it("replays refunded bank-only charges in TS and SQL through commitSettlementAllocations and full sweep", async () => {
+    const account = await makeBankAccount();
+    const storeMain = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Refund Store",
+    });
+    const storePeer = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Refund Peer",
+    });
+    const storeSplit = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Refund Split Store",
+    });
+
+    async function allocateViaWriter(
+      purchaseId: PurchaseId,
+      txs: readonly {
+        kind: "purchase" | "refund" | "income";
+        amountMinor: bigint;
+        transactionDate?: string | null;
+        postedDate?: string | null;
+        status?: "posted" | "void";
+      }[],
+    ) {
+      for (const spec of txs) {
+        const tx = await insert(ctx.db, "financialTransaction", {
+          accountId: account.entityId,
+          kind: spec.kind,
+          status: spec.status ?? "posted",
+          transactionDate: spec.transactionDate ?? null,
+          postedDate: spec.postedDate ?? null,
+          amount: spec.amountMinor,
+          merchant: "Synthetic Refund Bank",
+        });
+        if (spec.status === "void") {
+          await getDb(ctx.db).insert(financialTransactionAllocation).values({
+            transactionId: tx.id,
+            purchaseId,
+            amountMinor: spec.amountMinor,
+            confirmsMerchant: true,
+          });
+        } else {
+          await commitSettlementAllocations(
+            ctx.db,
+            [
+              {
+                transactionId: tx.id,
+                next: [
+                  {
+                    purchaseId,
+                    amountMinor: spec.amountMinor,
+                    confirmsMerchant: true,
+                  },
+                ],
+              },
+            ],
+            ctx.actor,
+            { merchantConfirmation: "explicit" },
+          );
+        }
+      }
+    }
+
+    async function makeRefundedBankPurchase(input: {
+      vendorId: typeof storeMain.id;
+      date: string;
+      txs: readonly {
+        kind: "purchase" | "refund" | "income";
+        amountMinor: bigint;
+        transactionDate?: string | null;
+        postedDate?: string | null;
+        status?: "posted" | "void";
+      }[];
+      expenseMinor?: bigint;
+      statedTotal?: bigint | null;
+    }) {
+      const pur = await insertFieldsFixture(ctx.db, "purchase", {
+        vendorId: input.vendorId,
+        date: input.date,
+        orderId: null,
+        statedTotal: input.statedTotal ?? null,
+      });
+      await allocateViaWriter(pur.id, input.txs);
+      if (input.expenseMinor !== undefined) {
+        await insertFieldsFixture(ctx.db, "expense", {
+          purchaseId: pur.id,
+          name: "Synthetic Bank Allocation",
+          cost: input.expenseMinor,
+          date: input.date,
+          costType: "materials",
+          lineBasis: "allocation",
+          lineKind: "principal",
+          economicRole: "vendor",
+        });
+      }
+      return pur;
+    }
+
+    // 1. Partial refund: $50 charge on 03-11, -$20 refund with transactionDate 03-13 (posted 03-15).
+    const partialRefundBank = await makeRefundedBankPurchase({
+      vendorId: storeMain.id,
+      date: "2026-03-11",
+      expenseMinor: 5_000n,
+      txs: [
+        { kind: "purchase", amountMinor: 5_000n, postedDate: "2026-03-11" },
+        {
+          kind: "refund",
+          amountMinor: -2_000n,
+          transactionDate: "2026-03-13",
+          postedDate: "2026-03-15",
+        },
+      ],
+    });
+
+    // 2. Full refund with several refunds: $70 charge on 04-10, -$30 posted 04-14 (no txDate),
+    //    and -$40 with transactionDate 04-12 (posted 04-15) -> earliest refund date is 04-12.
+    const multiRefundBank = await makeRefundedBankPurchase({
+      vendorId: storeMain.id,
+      date: "2026-04-10",
+      expenseMinor: 7_000n,
+      txs: [
+        { kind: "purchase", amountMinor: 7_000n, postedDate: "2026-04-10" },
+        { kind: "refund", amountMinor: -3_000n, postedDate: "2026-04-14" },
+        {
+          kind: "refund",
+          amountMinor: -4_000n,
+          transactionDate: "2026-04-12",
+          postedDate: "2026-04-15",
+        },
+      ],
+    });
+
+    // 3. Credit-only bank purchase (-$50 refund, no positive charge, even with $50 expense retained).
+    const creditOnlyBank = await makeRefundedBankPurchase({
+      vendorId: storeMain.id,
+      date: "2026-05-10",
+      expenseMinor: 5_000n,
+      txs: [{ kind: "refund", amountMinor: -5_000n, postedDate: "2026-05-10" }],
+    });
+
+    // 4. Void refund transaction must be ignored for firstRefundDate.
+    const voidRefundBank = await makeRefundedBankPurchase({
+      vendorId: storeMain.id,
+      date: "2026-06-10",
+      expenseMinor: 6_200n,
+      txs: [
+        { kind: "purchase", amountMinor: 6_200n, postedDate: "2026-06-10" },
+        {
+          kind: "refund",
+          amountMinor: -6_200n,
+          postedDate: "2026-06-10",
+          status: "void",
+        },
+      ],
+    });
+
+    // Orders against partialRefundBank ($50 original charge, firstRefundDate 03-13):
+    // before (03-12), same day (03-13), after (03-14), plus $30 leftover order on all three days.
+    const sameStoreBefore = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeMain.id,
+      date: "2026-03-12",
+      orderId: "REF-SS-BEFORE",
+      statedTotal: 5_000n,
+    });
+    const sameStoreSameDay = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeMain.id,
+      date: "2026-03-13",
+      orderId: "REF-SS-SAME",
+      statedTotal: 5_000n,
+    });
+    const sameStoreAfter = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeMain.id,
+      date: "2026-03-14",
+      orderId: "REF-SS-AFTER",
+      statedTotal: 5_000n,
+    });
+    const leftoverOrder30Before = await insertFieldsFixture(
+      ctx.db,
+      "purchase",
+      {
+        vendorId: storeMain.id,
+        date: "2026-03-12",
+        orderId: "REF-30-BEFORE",
+        statedTotal: 3_000n,
+      },
+    );
+    const leftoverOrder30After = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeMain.id,
+      date: "2026-03-14",
+      orderId: "REF-30-AFTER",
+      statedTotal: 3_000n,
+    });
+
+    // Cross-store orders against partialRefundBank ($50 on 03-11, firstRefundDate 03-13):
+    // 03-12 (1d apart, before refund -> likely), 03-13 (2d apart, same day -> possible),
+    // and against multiRefundBank ($70 on 04-10, firstRefundDate 04-12):
+    // 04-11 (1d apart, before -> likely), 04-12 (2d apart, same day -> possible), 04-13 (after -> none).
+    const crossBefore50 = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storePeer.id,
+      date: "2026-03-12",
+      orderId: "REF-CS-BEFORE-50",
+      statedTotal: 5_000n,
+    });
+    const crossAfter50 = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storePeer.id,
+      date: "2026-03-14",
+      orderId: "REF-CS-AFTER-50",
+      statedTotal: 5_000n,
+    });
+    // Cross-store close date (<=1d) on same day as refund: bank 04-20, refund 04-21, order 04-21 -> possible.
+    const crossSameDayBank = await makeRefundedBankPurchase({
+      vendorId: storeMain.id,
+      date: "2026-04-20",
+      expenseMinor: 8_800n,
+      txs: [
+        { kind: "purchase", amountMinor: 8_800n, postedDate: "2026-04-20" },
+        { kind: "refund", amountMinor: -8_800n, postedDate: "2026-04-21" },
+      ],
+    });
+    const crossSameDayOrder = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storePeer.id,
+      date: "2026-04-21",
+      orderId: "REF-CS-SAME-88",
+      statedTotal: 8_800n,
+    });
+
+    // Full multi-refund orders: 04-11 (before -> likely), 04-12 (same day -> possible), 04-13 (after -> none).
+    const multiBefore = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeMain.id,
+      date: "2026-04-11",
+      orderId: "REF-MULTI-BEFORE",
+      statedTotal: 7_000n,
+    });
+    const multiSameDay = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeMain.id,
+      date: "2026-04-12",
+      orderId: "REF-MULTI-SAME",
+      statedTotal: 7_000n,
+    });
+    const multiAfter = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeMain.id,
+      date: "2026-04-13",
+      orderId: "REF-MULTI-AFTER",
+      statedTotal: 7_000n,
+    });
+
+    // Credit-only comparison order ($50 on 05-10) -> must NOT match creditOnlyBank.
+    const creditOnlyOrder = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeMain.id,
+      date: "2026-05-10",
+      orderId: "REF-CREDIT-50",
+      statedTotal: 5_000n,
+    });
+
+    // Void-refund comparison order ($62 on 06-11) -> still matches voidRefundBank as likely.
+    const voidRefundOrder = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeMain.id,
+      date: "2026-06-11",
+      orderId: "REF-VOID-62",
+      statedTotal: 6_200n,
+    });
+
+    // Split payments with a refunded donor: $40 (refunded 07-12) + $60 = $100.
+    // Order before (07-11) -> likely group; order same day (07-12) -> possible group; order after (07-13) -> none.
+    const splitDonorRefunded = await makeRefundedBankPurchase({
+      vendorId: storeSplit.id,
+      date: "2026-07-11",
+      expenseMinor: 4_000n,
+      txs: [
+        { kind: "purchase", amountMinor: 4_000n, postedDate: "2026-07-11" },
+        { kind: "refund", amountMinor: -2_000n, postedDate: "2026-07-12" },
+      ],
+    });
+    const splitDonorPlain = await makeRefundedBankPurchase({
+      vendorId: storeSplit.id,
+      date: "2026-07-11",
+      expenseMinor: 6_000n,
+      txs: [
+        { kind: "purchase", amountMinor: 6_000n, postedDate: "2026-07-11" },
+      ],
+    });
+    const splitOrderBefore = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeSplit.id,
+      date: "2026-07-11",
+      orderId: "REF-SPLIT-BEFORE",
+      statedTotal: 10_000n,
+    });
+    const splitOrderSameDay = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeSplit.id,
+      date: "2026-07-12",
+      orderId: "REF-SPLIT-SAME",
+      statedTotal: 10_000n,
+    });
+    const splitOrderAfter = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeSplit.id,
+      date: "2026-07-13",
+      orderId: "REF-SPLIT-AFTER",
+      statedTotal: 10_000n,
+    });
+
+    // Order number match AFTER a refund still keeps proof strength, and tracking after refund keeps possible.
+    const numberedRefunded = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeMain.id,
+      date: "2026-08-10",
+      orderId: "ORD-AFTER-REF",
+      statedTotal: 9_100n,
+    });
+    await allocateViaWriter(numberedRefunded.id, [
+      { kind: "purchase", amountMinor: 9_100n, postedDate: "2026-08-10" },
+      { kind: "refund", amountMinor: -9_100n, postedDate: "2026-08-11" },
+    ]);
+    const numberedOrderLater = await insert(ctx.db, "purchase", {
+      vendorId: storeMain.id,
+      date: "2026-08-20",
+      orderId: null,
+      statedTotal: 9_100n,
+    });
+    await getDb(ctx.db)
+      .update(purchase)
+      .set({ orderId: "ORD-AFTER-REF" })
+      .where(eq(purchase.id, numberedOrderLater.id));
+
+    const trackedBankRefunded = await makeRefundedBankPurchase({
+      vendorId: storeMain.id,
+      date: "2026-12-10",
+      expenseMinor: 4_300n,
+      txs: [
+        { kind: "purchase", amountMinor: 4_300n, postedDate: "2026-12-10" },
+        { kind: "refund", amountMinor: -4_300n, postedDate: "2026-12-11" },
+      ],
+    });
+    const trackedOrderAfter = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeMain.id,
+      date: "2026-12-15",
+      orderId: "TRK-AFTER-REF",
+      statedTotal: 4_300n,
+    });
+    const trackingParty = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic Refund Tracking Member",
+      kind: "member",
+    });
+    const trackingEmail = await insert(ctx.db, "email", {
+      ledgerPartyId: trackingParty.id,
+      mailboxId: "synthetic@example.test",
+      messageId: "msg-syn-refund-tracking",
+      checksum: "d".repeat(64),
+      status: "completed",
+      orderKeys: [],
+    });
+    await getDb(ctx.db).insert(emailPurchaseLink).values({
+      emailId: trackingEmail.id,
+      purchaseId: trackedBankRefunded.id,
+      kind: "linked",
+    });
+    await getDb(ctx.db).insert(emailTrackingRef).values({
+      emailId: trackingEmail.id,
+      normalizedNumber: "1Z999AA10199999999",
+    });
+    const trackingEmailOrder = await insert(ctx.db, "email", {
+      ledgerPartyId: trackingParty.id,
+      mailboxId: "synthetic@example.test",
+      messageId: "msg-syn-refund-tracking-order",
+      checksum: "e".repeat(64),
+      status: "completed",
+      orderKeys: [],
+    });
+    await getDb(ctx.db).insert(emailPurchaseLink).values({
+      emailId: trackingEmailOrder.id,
+      purchaseId: trackedOrderAfter.id,
+      kind: "linked",
+    });
+    await getDb(ctx.db).insert(emailTrackingRef).values({
+      emailId: trackingEmailOrder.id,
+      normalizedNumber: "1Z999AA10199999999",
+    });
+
+    // Direct SQL parity check on effectivePurchaseTotalSql and firstBankRefundDateSql.
+    const sqlIds = [
+      partialRefundBank.id,
+      multiRefundBank.id,
+      creditOnlyBank.id,
+      voidRefundBank.id,
+      sameStoreBefore.id,
+      numberedRefunded.id,
+    ];
+    const sqlRows = await getDb(ctx.db).execute<{
+      id: string;
+      eff_total: string | null;
+      first_refund_date: string | null;
+    }>(sql`
+      SELECT
+        p.id::text AS id,
+        ${effectivePurchaseTotalSql("p")}::text AS eff_total,
+        ${firstBankRefundDateSql("p")}::text AS first_refund_date
+      FROM "Purchase" p
+      WHERE p.id = ANY(${uuidArrayParam(sqlIds)})
+    `);
+    const sqlById = new Map(
+      sqlRows.rows.map((r) => [
+        r.id,
+        {
+          total: r.eff_total === null ? null : BigInt(r.eff_total),
+          firstRefundDate: r.first_refund_date,
+        },
+      ]),
+    );
+    expect(sqlById.get(partialRefundBank.id)).toEqual({
+      total: 5_000n,
+      firstRefundDate: "2026-03-13",
+    });
+    expect(sqlById.get(multiRefundBank.id)).toEqual({
+      total: 7_000n,
+      firstRefundDate: "2026-04-12",
+    });
+    expect(sqlById.get(creditOnlyBank.id)).toEqual({
+      total: null,
+      firstRefundDate: "2026-05-10",
+    });
+    expect(sqlById.get(voidRefundBank.id)).toEqual({
+      total: 6_200n,
+      firstRefundDate: null,
+    });
+    expect(sqlById.get(sameStoreBefore.id)).toEqual({
+      total: 5_000n,
+      firstRefundDate: null,
+    });
+    expect(sqlById.get(numberedRefunded.id)).toEqual({
+      total: 9_100n,
+      firstRefundDate: null,
+    });
+
+    // Cross-store SQL excludes after-refund pairs and includes before/same-day pairs.
+    const crossBeforeSql = await getDb(ctx.db).execute<{
+      left_id: string;
+      right_id: string;
+    }>(buildPurchaseCandidatePairsSql([crossBefore50.id], false));
+    expect(
+      crossBeforeSql.rows.map((r) =>
+        canonicalPairKey("purchase", r.left_id, r.right_id),
+      ),
+    ).toContain(
+      canonicalPairKey("purchase", crossBefore50.id, partialRefundBank.id),
+    );
+
+    const crossAfterSql = await getDb(ctx.db).execute<{
+      left_id: string;
+      right_id: string;
+    }>(buildPurchaseCandidatePairsSql([crossAfter50.id], false));
+    expect(
+      crossAfterSql.rows.map((r) =>
+        canonicalPairKey("purchase", r.left_id, r.right_id),
+      ),
+    ).not.toContain(
+      canonicalPairKey("purchase", crossAfter50.id, partialRefundBank.id),
+    );
+
+    // Split-charge SQL includes before and same-day targets, excludes after-refund target.
+    const splitSqlRows = await getDb(ctx.db).execute<{
+      target_id: string;
+      donor_a_id: string;
+      donor_b_id: string;
+    }>(
+      buildPurchaseSplitChargeGroupsSql(
+        [splitOrderBefore.id, splitOrderSameDay.id, splitOrderAfter.id],
+        false,
+      ),
+    );
+    const splitTargetIds = new Set(splitSqlRows.rows.map((r) => r.target_id));
+    expect(splitTargetIds.has(splitOrderBefore.id)).toBe(true);
+    expect(splitTargetIds.has(splitOrderSameDay.id)).toBe(true);
+    expect(splitTargetIds.has(splitOrderAfter.id)).toBe(false);
+
+    // Verify hydrated TS matches SQL parity on every inspected purchase.
+    const hydrated = await purchaseDuplicateDetector.candidates(ctx.db, {
+      kind: "ids",
+      ids: [
+        sameStoreBefore.id,
+        multiBefore.id,
+        creditOnlyOrder.id,
+        voidRefundOrder.id,
+        numberedOrderLater.id,
+      ],
+    });
+    const hydratedById = new Map<
+      PurchaseId,
+      Parameters<typeof effectivePurchaseTotalMinor>[0]
+    >();
+    for (const c of hydrated.candidates) {
+      if (c.kind === "pair") {
+        hydratedById.set(c.left.id, c.left);
+        hydratedById.set(c.right.id, c.right);
+      }
+    }
+    for (const id of sqlIds) {
+      const rec = hydratedById.get(id);
+      expect(rec, `expected hydrated record for ${id}`).toBeDefined();
+      expect(effectivePurchaseTotalMinor(rec!)).toBe(sqlById.get(id)!.total);
+      expect(rec!.firstRefundDate).toBe(sqlById.get(id)!.firstRefundDate);
+    }
+
+    // Full sweep detection results.
+    const detected = await purchaseDuplicateDetector.detect(ctx.db, {
+      kind: "sweep",
+      limit: 200,
+    });
+    const byKey = new Map(detected.results.map((item) => [item.key, item]));
+
+    // Partial refund ($50 charge, -$20 on 03-13):
+    expect(
+      byKey.get(
+        canonicalPairKey("purchase", sameStoreBefore.id, partialRefundBank.id),
+      ),
+    ).toMatchObject({ rank: "likely" });
+    expect(
+      byKey.get(
+        canonicalPairKey("purchase", sameStoreSameDay.id, partialRefundBank.id),
+      ),
+    ).toMatchObject({ rank: "possible" });
+    expect(
+      byKey.has(
+        canonicalPairKey("purchase", sameStoreAfter.id, partialRefundBank.id),
+      ),
+    ).toBe(false);
+    expect(
+      byKey.has(
+        canonicalPairKey(
+          "purchase",
+          leftoverOrder30Before.id,
+          partialRefundBank.id,
+        ),
+      ),
+    ).toBe(false);
+    expect(
+      byKey.has(
+        canonicalPairKey(
+          "purchase",
+          leftoverOrder30After.id,
+          partialRefundBank.id,
+        ),
+      ),
+    ).toBe(false);
+
+    // Cross-store partial/full refund:
+    expect(
+      byKey.get(
+        canonicalPairKey("purchase", crossBefore50.id, partialRefundBank.id),
+      ),
+    ).toMatchObject({ rank: "likely" });
+    expect(
+      byKey.has(
+        canonicalPairKey("purchase", crossAfter50.id, partialRefundBank.id),
+      ),
+    ).toBe(false);
+    expect(
+      byKey.get(
+        canonicalPairKey("purchase", crossSameDayOrder.id, crossSameDayBank.id),
+      ),
+    ).toMatchObject({ rank: "possible" });
+
+    // Multi-refund ($70 charge, earliest refund 04-12):
+    expect(
+      byKey.get(
+        canonicalPairKey("purchase", multiBefore.id, multiRefundBank.id),
+      ),
+    ).toMatchObject({ rank: "likely" });
+    expect(
+      byKey.get(
+        canonicalPairKey("purchase", multiSameDay.id, multiRefundBank.id),
+      ),
+    ).toMatchObject({ rank: "possible" });
+    expect(
+      byKey.has(
+        canonicalPairKey("purchase", multiAfter.id, multiRefundBank.id),
+      ),
+    ).toBe(false);
+
+    // Credit-only never matches; void refund still matches as likely.
+    expect(
+      byKey.has(
+        canonicalPairKey("purchase", creditOnlyOrder.id, creditOnlyBank.id),
+      ),
+    ).toBe(false);
+    expect(
+      byKey.get(
+        canonicalPairKey("purchase", voidRefundOrder.id, voidRefundBank.id),
+      ),
+    ).toMatchObject({ rank: "likely" });
+
+    // Split payments with refunded donor: before -> likely, same day -> possible, after -> none.
+    expect(
+      byKey.get(
+        canonicalCandidateKey("purchase", {
+          kind: "group",
+          targetId: splitOrderBefore.id,
+          donorIds: [splitDonorRefunded.id, splitDonorPlain.id],
+        }),
+      ),
+    ).toMatchObject({ rank: "likely" });
+    expect(
+      byKey.get(
+        canonicalCandidateKey("purchase", {
+          kind: "group",
+          targetId: splitOrderSameDay.id,
+          donorIds: [splitDonorRefunded.id, splitDonorPlain.id],
+        }),
+      ),
+    ).toMatchObject({ rank: "possible" });
+    expect(
+      byKey.has(
+        canonicalCandidateKey("purchase", {
+          kind: "group",
+          targetId: splitOrderAfter.id,
+          donorIds: [splitDonorRefunded.id, splitDonorPlain.id],
+        }),
+      ),
+    ).toBe(false);
+
+    // Order number and tracking after refund keep full strength.
+    expect(
+      byKey.get(
+        canonicalPairKey(
+          "purchase",
+          numberedRefunded.id,
+          numberedOrderLater.id,
+        ),
+      ),
+    ).toMatchObject({ rank: "proof" });
+    expect(
+      byKey.get(
+        canonicalPairKey(
+          "purchase",
+          trackedBankRefunded.id,
+          trackedOrderAfter.id,
+        ),
+      ),
+    ).toMatchObject({ rank: "possible" });
+
+    // Display total reflects original charge ($50.00) and "—" for credit-only.
+    const display = await loadPurchaseDuplicateDisplay(ctx.db, [
+      partialRefundBank.id,
+      creditOnlyBank.id,
+    ]);
+    const totalFact = (id: PurchaseId) =>
+      display.get(id)?.facts.find((fact) => fact.key === "total")?.value;
+    expect(totalFact(partialRefundBank.id)).toBe("$50");
+    expect(totalFact(creditOnlyBank.id)).toBe("—");
+  });
+
+  it("auto-closes on refund before order date and preserves member decisions across sweeps in both directions", async () => {
+    const account = await makeBankAccount();
+    const store = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Sweep Survival Store",
+    });
+
+    const bankPur = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: store.id,
+      date: "2026-10-10",
+      orderId: null,
+      statedTotal: null,
+    });
+    const chargeTx = await insert(ctx.db, "financialTransaction", {
+      accountId: account.entityId,
+      kind: "purchase",
+      status: "posted",
+      postedDate: "2026-10-10",
+      amount: 5_000n,
+      merchant: "Synthetic Sweep Bank",
+    });
+    await commitSettlementAllocations(
+      ctx.db,
+      [
+        {
+          transactionId: chargeTx.id,
+          next: [
+            {
+              purchaseId: bankPur.id,
+              amountMinor: 5_000n,
+              confirmsMerchant: true,
+            },
+          ],
+        },
+      ],
+      ctx.actor,
+      { merchantConfirmation: "explicit" },
+    );
+    await insertFieldsFixture(ctx.db, "expense", {
+      purchaseId: bankPur.id,
+      name: "Synthetic Charge Line",
+      cost: 5_000n,
+      date: "2026-10-10",
+      costType: "materials",
+      lineBasis: "allocation",
+      lineKind: "principal",
+      economicRole: "vendor",
+    });
+
+    // Order placed on 10-12 (after a refund we will add dated 10-11).
+    const orderAutoClose = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: store.id,
+      date: "2026-10-12",
+      orderId: "SWEEP-CLOSE-1",
+      statedTotal: 5_000n,
+    });
+    // Order placed on 10-10 (before the 10-11 refund), which a member settles as answered.
+    const orderAnswered = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: store.id,
+      date: "2026-10-10",
+      orderId: "SWEEP-MEMBER-ANS",
+      statedTotal: 5_000n,
+    });
+    // Order placed on 10-10 marked distinct by a member.
+    const orderDistinct = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: store.id,
+      date: "2026-10-10",
+      orderId: "SWEEP-MEMBER-DIST",
+      statedTotal: 5_000n,
+    });
+    const [dSub, dSlot] =
+      orderDistinct.id < bankPur.id
+        ? [`purchase:${orderDistinct.id}`, `purchase:${bankPur.id}`]
+        : [`purchase:${bankPur.id}`, `purchase:${orderDistinct.id}`];
+    await getDb(ctx.db).insert(decision).values({
+      channel: "identity",
+      kind: "distinct",
+      subject: dSub,
+      slot: dSlot,
+      field: dSlot,
+      actorKind: "member",
+      actorId: ctx.actor.userId,
+    });
+
+    const autoCloseDedupeKey = likelyDuplicateDedupeKey(
+      canonicalPairKey("purchase", orderAutoClose.id, bankPur.id),
+    );
+    const answeredDedupeKey = likelyDuplicateDedupeKey(
+      canonicalPairKey("purchase", orderAnswered.id, bankPur.id),
+    );
+    const distinctDedupeKey = likelyDuplicateDedupeKey(
+      canonicalPairKey("purchase", orderDistinct.id, bankPur.id),
+    );
+
+    const firstSweep = await sweepDuplicateTypePage(
+      ctx.db,
+      purchaseDuplicateType,
+      { limit: 100 },
+    );
+    expect(firstSweep.opened).toBe(2);
+
+    // Mark the second question answered by a member.
+    await getDb(ctx.db)
+      .update(needsYouQuestion)
+      .set({
+        status: "answered",
+        answeredByUserId: ctx.actor.userId,
+        answeredAt: new Date(),
+      })
+      .where(eq(needsYouQuestion.dedupeKey, answeredDedupeKey));
+
+    // Record a refund dated 10-11 via real writer -> orderAutoClose (10-12) is now AFTER refund.
+    const refundTx = await insert(ctx.db, "financialTransaction", {
+      accountId: account.entityId,
+      kind: "refund",
+      status: "posted",
+      transactionDate: "2026-10-11",
+      postedDate: "2026-10-13",
+      amount: -5_000n,
+      merchant: "Synthetic Sweep Bank",
+    });
+    await commitSettlementAllocations(
+      ctx.db,
+      [
+        {
+          transactionId: refundTx.id,
+          next: [
+            {
+              purchaseId: bankPur.id,
+              amountMinor: -5_000n,
+              confirmsMerchant: true,
+            },
+          ],
+        },
+      ],
+      ctx.actor,
+      { merchantConfirmation: "explicit" },
+    );
+
+    const secondSweep = await sweepDuplicateTypePage(
+      ctx.db,
+      purchaseDuplicateType,
+      { limit: 100 },
+    );
+    expect(secondSweep.closed).toBe(1);
+
+    const [closedRow] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.dedupeKey, autoCloseDedupeKey));
+    expect(closedRow?.status).toBe("dismissed");
+
+    // Member-answered row and distinct pair survive unchanged.
+    const [answeredRowAfterRefund] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.dedupeKey, answeredDedupeKey));
+    expect(answeredRowAfterRefund?.status).toBe("answered");
+    expect(answeredRowAfterRefund?.answeredByUserId).toBe(ctx.actor.userId);
+    const [distinctRow] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.dedupeKey, distinctDedupeKey));
+    expect(distinctRow).toBeUndefined();
+
+    // Reverse direction (simulate undo/removal of refund allocation) -> auto-closed row reopens,
+    // while member-answered and distinct decisions still survive untouched.
+    await commitSettlementAllocations(
+      ctx.db,
+      [{ transactionId: refundTx.id, next: [] }],
+      ctx.actor,
+      { merchantConfirmation: "explicit" },
+    );
+    const thirdSweep = await sweepDuplicateTypePage(
+      ctx.db,
+      purchaseDuplicateType,
+      { limit: 100 },
+    );
+    expect(thirdSweep.reopened).toBe(1);
+
+    const [reopenedRow] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.dedupeKey, autoCloseDedupeKey));
+    expect(reopenedRow?.status).toBe("open");
+
+    const [answeredRowAfterReverse] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.dedupeKey, answeredDedupeKey));
+    expect(answeredRowAfterReverse?.status).toBe("answered");
+  });
+
+  it("handles reimbursements, extraTrackingNumbers across stores, statedTotal credit-only symmetry, punctuation-only mail keys, and member-decision rollback survival", async () => {
+    const account = await makeBankAccount();
+    const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic Edge Case Member",
+      kind: "member",
+    });
+    const storeA = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Edge Store Alpha",
+    });
+    const storeB = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Edge Store Beta",
+    });
+
+    async function makeBankViaWriter(input: {
+      vendorId: typeof storeA.id;
+      date: string;
+      statedTotal?: bigint | null;
+      txs: readonly {
+        kind: "purchase" | "refund" | "income";
+        amountMinor: bigint;
+        postedDate: string;
+      }[];
+    }) {
+      const pur = await insertFieldsFixture(ctx.db, "purchase", {
+        vendorId: input.vendorId,
+        date: input.date,
+        orderId: null,
+        statedTotal: input.statedTotal ?? null,
+      });
+      for (const spec of input.txs) {
+        const tx = await insert(ctx.db, "financialTransaction", {
+          accountId: account.entityId,
+          kind: spec.kind,
+          status: "posted",
+          postedDate: spec.postedDate,
+          amount: spec.amountMinor,
+          merchant: "Synthetic Edge Bank",
+        });
+        await commitSettlementAllocations(
+          ctx.db,
+          [
+            {
+              transactionId: tx.id,
+              next: [
+                {
+                  purchaseId: pur.id,
+                  amountMinor: spec.amountMinor,
+                  confirmsMerchant: true,
+                },
+              ],
+            },
+          ],
+          ctx.actor,
+          { merchantConfirmation: "explicit" },
+        );
+      }
+      return pur;
+    }
+
+    // 1. Reimbursement (`kind: "income"`) must NOT start the refund clock:
+    //    $80 charge on 03-10 + $12 income reimbursement on 03-11 still matches $80 order on 03-12 as likely.
+    const reimbursedBank = await makeBankViaWriter({
+      vendorId: storeA.id,
+      date: "2026-03-10",
+      txs: [
+        { kind: "purchase", amountMinor: 8_000n, postedDate: "2026-03-10" },
+        { kind: "income", amountMinor: -1_200n, postedDate: "2026-03-11" },
+      ],
+    });
+    const orderAfterReimbursement = await insertFieldsFixture(
+      ctx.db,
+      "purchase",
+      {
+        vendorId: storeA.id,
+        date: "2026-03-12",
+        orderId: "EDGE-REIMB-80",
+        statedTotal: 8_000n,
+      },
+    );
+
+    // 2. Cross-store tracking recorded ONLY in `Shipment.extraTrackingNumbers` survives
+    //    even when a $50 bank charge has a $20 refund and the later $30 cross-store order fails amount/timing.
+    const refundedTrackedBank = await makeBankViaWriter({
+      vendorId: storeA.id,
+      date: "2026-12-10",
+      txs: [
+        { kind: "purchase", amountMinor: 5_000n, postedDate: "2026-12-10" },
+        { kind: "refund", amountMinor: -2_000n, postedDate: "2026-12-11" },
+      ],
+    });
+    const crossTrackedOrder30 = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeB.id,
+      date: "2026-12-12",
+      orderId: "EDGE-EXTRA-TRK",
+      statedTotal: 3_000n,
+    });
+    const bankExtraShip = await insert(ctx.db, "shipment", {
+      name: "Synthetic Bank Extra Track",
+      purchaseId: refundedTrackedBank.id,
+    });
+    const orderExtraShip = await insert(ctx.db, "shipment", {
+      name: "Synthetic Order Extra Track",
+      purchaseId: crossTrackedOrder30.id,
+    });
+    await getDb(ctx.db)
+      .update(shipment)
+      .set({
+        extraTrackingNumbers: [
+          {
+            trackingNumber: "1Z999AA10177777777",
+            carrierId: null,
+            carrierName: null,
+          },
+        ],
+      })
+      .where(eq(shipment.id, bankExtraShip.id));
+    await getDb(ctx.db)
+      .update(shipment)
+      .set({
+        extraTrackingNumbers: [
+          {
+            trackingNumber: "1Z999AA10177777777",
+            carrierId: null,
+            carrierName: null,
+          },
+        ],
+      })
+      .where(eq(shipment.id, orderExtraShip.id));
+
+    // 3. Credit-only bank purchase whose `statedTotal` happens to equal a cross-store order total:
+    //    must be excluded from cross-store SQL in BOTH anchor directions and in Vendor SQL.
+    const creditOnlyWithStated = await makeBankViaWriter({
+      vendorId: storeA.id,
+      date: "2026-04-10",
+      statedTotal: 4_400n,
+      txs: [{ kind: "refund", amountMinor: -4_400n, postedDate: "2026-04-10" }],
+    });
+    const crossOrder44 = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeB.id,
+      date: "2026-04-10",
+      orderId: "EDGE-CRED-44",
+      statedTotal: 4_400n,
+    });
+
+    // Same-day cross-store refund must be excluded from likely-only Vendor SQL and likely-pair count.
+    const sameDayCrossBank = await makeBankViaWriter({
+      vendorId: storeA.id,
+      date: "2026-05-10",
+      txs: [
+        { kind: "purchase", amountMinor: 7_700n, postedDate: "2026-05-10" },
+        { kind: "refund", amountMinor: -7_700n, postedDate: "2026-05-11" },
+      ],
+    });
+    const sameDayCrossOrder = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeB.id,
+      date: "2026-05-11",
+      orderId: "EDGE-SAME-77",
+      statedTotal: 7_700n,
+    });
+
+    // 4. Linked email with punctuation-only `orderKeys: ["#"]` still classifies as bank-only in SQL and TS.
+    const hashKeyBank = await makeBankViaWriter({
+      vendorId: storeA.id,
+      date: "2026-06-10",
+      txs: [
+        { kind: "purchase", amountMinor: 5_600n, postedDate: "2026-06-10" },
+        { kind: "refund", amountMinor: -2_000n, postedDate: "2026-06-11" },
+      ],
+    });
+    const hashEmail = await insert(ctx.db, "email", {
+      ledgerPartyId: party.id,
+      mailboxId: "synthetic@example.test",
+      messageId: "msg-syn-hash-key",
+      checksum: "f".repeat(64),
+      status: "completed",
+      orderKeys: ["#"],
+    });
+    await getDb(ctx.db).insert(emailPurchaseLink).values({
+      emailId: hashEmail.id,
+      purchaseId: hashKeyBank.id,
+      kind: "linked",
+    });
+
+    // SQL checks:
+    const sqlMeta = await getDb(ctx.db).execute<{
+      id: string;
+      eff_total: string | null;
+      first_refund_date: string | null;
+    }>(sql`
+      SELECT
+        p.id::text AS id,
+        ${effectivePurchaseTotalSql("p")}::text AS eff_total,
+        ${firstBankRefundDateSql("p")}::text AS first_refund_date
+      FROM "Purchase" p
+      WHERE p.id = ANY(${uuidArrayParam([reimbursedBank.id, creditOnlyWithStated.id, hashKeyBank.id])})
+    `);
+    const sqlMap = new Map(
+      sqlMeta.rows.map((r) => [
+        r.id,
+        {
+          total: r.eff_total === null ? null : BigInt(r.eff_total),
+          firstRefundDate: r.first_refund_date,
+        },
+      ]),
+    );
+    expect(sqlMap.get(reimbursedBank.id)).toEqual({
+      total: 8_000n,
+      firstRefundDate: null,
+    });
+    expect(sqlMap.get(creditOnlyWithStated.id)).toEqual({
+      total: null,
+      firstRefundDate: "2026-04-10",
+    });
+    expect(sqlMap.get(hashKeyBank.id)).toEqual({
+      total: 5_600n,
+      firstRefundDate: "2026-06-11",
+    });
+
+    // Cross-store credit-only symmetry in both anchor directions.
+    for (const anchorId of [crossOrder44.id, creditOnlyWithStated.id]) {
+      const pairs = await getDb(ctx.db).execute<{
+        left_id: string;
+        right_id: string;
+      }>(buildPurchaseCandidatePairsSql([anchorId], false));
+      expect(
+        pairs.rows.map((r) =>
+          canonicalPairKey("purchase", r.left_id, r.right_id),
+        ),
+      ).not.toContain(
+        canonicalPairKey("purchase", crossOrder44.id, creditOnlyWithStated.id),
+      );
+    }
+
+    // Vendor likely-only SQL excludes both credit-only statedTotal shortcut and same-day refund pair.
+    const vendorPairsSql = await getDb(ctx.db).execute<{
+      left_id: string;
+      right_id: string;
+    }>(
+      buildVendorCrossPurchaseCandidatePairsSql([storeA.id, storeB.id], false),
+    );
+    expect(vendorPairsSql.rows).toEqual([]);
+    const likelyCounts = await countLikelyCrossStorePurchasePairs(ctx.db, [
+      [storeA.id, storeB.id],
+    ]);
+    expect(likelyCounts.size).toBe(0);
+
+    // Full sweep verifies reimbursement match (`likely`), extraTrackingNumbers (`possible`),
+    // credit-only (`none`), and same-day cross-store (`possible`).
+    const detected = await purchaseDuplicateDetector.detect(ctx.db, {
+      kind: "sweep",
+      limit: 200,
+    });
+    const byKey = new Map(detected.results.map((item) => [item.key, item]));
+    expect(
+      byKey.get(
+        canonicalPairKey(
+          "purchase",
+          orderAfterReimbursement.id,
+          reimbursedBank.id,
+        ),
+      ),
+    ).toMatchObject({ rank: "likely" });
+    expect(
+      byKey.get(
+        canonicalPairKey(
+          "purchase",
+          refundedTrackedBank.id,
+          crossTrackedOrder30.id,
+        ),
+      ),
+    ).toMatchObject({ rank: "possible" });
+    expect(
+      byKey.has(
+        canonicalPairKey("purchase", crossOrder44.id, creditOnlyWithStated.id),
+      ),
+    ).toBe(false);
+    expect(
+      byKey.get(
+        canonicalPairKey("purchase", sameDayCrossOrder.id, sameDayCrossBank.id),
+      ),
+    ).toMatchObject({ rank: "possible" });
+
+    // Verify hydrated TS matches SQL on punctuation-only mail key (`orderKeys: ["#"]`).
+    const hashOrderBefore = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeA.id,
+      date: "2026-06-10",
+      orderId: "EDGE-HASH-56",
+      statedTotal: 5_600n,
+    });
+    const hashCandidates = await purchaseDuplicateDetector.candidates(ctx.db, {
+      kind: "ids",
+      ids: [hashOrderBefore.id],
+    });
+    const hashPair = hashCandidates.candidates.find(
+      (c) =>
+        c.kind === "pair" &&
+        (c.left.id === hashKeyBank.id || c.right.id === hashKeyBank.id),
+    );
+    expect(hashPair?.kind).toBe("pair");
+    if (hashPair?.kind !== "pair") {
+      throw new Error("expected hydrated pair candidate for hashKeyBank");
+    }
+    const bankRec =
+      hashPair.left.id === hashKeyBank.id ? hashPair.left : hashPair.right;
+    expect(bankRec.isBankOnly).toBe(true);
+    expect(effectivePurchaseTotalMinor(bankRec)).toBe(5_600n);
+    expect(bankRec.firstRefundDate).toBe("2026-06-11");
+
+    // 5. Rollback survival: $66 bank charge + -$20 refund (dated 07-11) + later $46 same-store order
+    //    (dated 07-12). Under the parent net-allocation rule (+66 - 20 = +46, no refund-date gate),
+    //    this exact pair ranks `likely`; under the new original-charge + refund-date rule it ranks
+    //    `none`. Sweeping both rules with the refund still recorded preserves member decisions both ways.
+    const rollbackBank = await makeBankViaWriter({
+      vendorId: storeA.id,
+      date: "2026-07-10",
+      txs: [
+        { kind: "purchase", amountMinor: 6_600n, postedDate: "2026-07-10" },
+        { kind: "refund", amountMinor: -2_000n, postedDate: "2026-07-11" },
+      ],
+    });
+    await insertFieldsFixture(ctx.db, "expense", {
+      purchaseId: rollbackBank.id,
+      name: "Synthetic Rollback Bank Charge",
+      cost: 6_600n,
+      date: "2026-07-10",
+      costType: "materials",
+      lineBasis: "allocation",
+      lineKind: "principal",
+      economicRole: "vendor",
+    });
+    const rollbackOrderAfter = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeA.id,
+      date: "2026-07-12",
+      orderId: "EDGE-ROLLBACK-46",
+      statedTotal: 4_600n,
+    });
+    const rollbackKey = canonicalPairKey(
+      "purchase",
+      rollbackOrderAfter.id,
+      rollbackBank.id,
+    );
+    const rollbackDedupeKey = likelyDuplicateDedupeKey(rollbackKey);
+
+    // Confirm the NEW detector evaluates this exact pair as `none` (absent from detect()).
+    const newRollbackCheck = await purchaseDuplicateDetector.detect(ctx.db, {
+      kind: "ids",
+      ids: [rollbackOrderAfter.id],
+    });
+    expect(
+      newRollbackCheck.results.find((item) => item.key === rollbackKey),
+    ).toBeUndefined();
+
+    // Read the live signed net allocation sum from Postgres to mirror the parent commit's rule
+    // (`sum(amountMinor) > 0` without a firstRefundDate gate) over the same hydrated DB candidates.
+    const netAllocRows = await getDb(ctx.db).execute<{
+      purchase_id: string;
+      net_total: string;
+    }>(sql`
+      SELECT "purchaseId"::text AS purchase_id, sum("amountMinor")::text AS net_total
+      FROM "FinancialTransactionAllocation"
+      WHERE "purchaseId" = ${rollbackBank.id}::uuid AND "deletedAt" IS NULL
+      GROUP BY "purchaseId"
+    `);
+    const parentNetMinor = BigInt(netAllocRows.rows[0]!.net_total);
+    expect(parentNetMinor).toBe(4_600n);
+
+    const toParentNetRecord = (
+      rec: Parameters<typeof effectivePurchaseTotalMinor>[0],
+    ) =>
+      rec.id === rollbackBank.id
+        ? {
+            ...rec,
+            bankOriginalChargeMinor: parentNetMinor,
+            firstRefundDate: null,
+          }
+        : rec;
+
+    const parentRuleType: typeof purchaseDuplicateType = {
+      ...purchaseDuplicateType,
+      detector: {
+        ...purchaseDuplicateType.detector,
+        detect: async (db, scope) => {
+          const batch = await purchaseDuplicateDetector.candidates(
+            db,
+            scope as Parameters<typeof purchaseDuplicateDetector.candidates>[1],
+          );
+          const adjusted = batch.candidates.map((cand) =>
+            cand.kind === "pair"
+              ? {
+                  ...cand,
+                  left: toParentNetRecord(cand.left),
+                  right: toParentNetRecord(cand.right),
+                }
+              : cand,
+          );
+          return {
+            results: purchaseDuplicateDetector
+              .evaluate(adjusted)
+              .filter((item) => item.rank !== "none"),
+            nextCursor: batch.nextCursor,
+          };
+        },
+      },
+    };
+
+    // Confirm the PARENT net-allocation detector ranks this exact live DB pair `likely`.
+    const parentRollbackCheck = await parentRuleType.detector.detect(ctx.db, {
+      kind: "ids",
+      ids: [rollbackOrderAfter.id],
+    });
+    expect(
+      parentRollbackCheck.results.find((item) => item.key === rollbackKey),
+    ).toMatchObject({ rank: "likely" });
+
+    // Record a member answer on this pair, then sweep BOTH detectors with the refund still recorded.
+    const answeredAt = new Date("2026-07-15T00:00:00.000Z");
+    await getDb(ctx.db)
+      .insert(needsYouQuestion)
+      .values({
+        dedupeKey: rollbackDedupeKey,
+        kind: "duplicate_or_conflict",
+        status: "answered",
+        urgency: "missing_fact",
+        clusterKey: "likely_duplicates",
+        prompt: "Are these two purchases the same?",
+        primaryEntity: "purchase",
+        primaryEntityId:
+          rollbackOrderAfter.id < rollbackBank.id
+            ? rollbackOrderAfter.id
+            : rollbackBank.id,
+        primaryShortcode: rollbackOrderAfter.shortcode,
+        secondaryEntity: "purchase",
+        secondaryEntityId:
+          rollbackOrderAfter.id < rollbackBank.id
+            ? rollbackBank.id
+            : rollbackOrderAfter.id,
+        secondaryShortcode: rollbackBank.shortcode,
+        memberPartyId: null,
+        answeredByUserId: ctx.actor.userId,
+        answeredAt,
+        actions: [],
+        metadata: {},
+      });
+
+    // Sweep under NEW rule (pair ranks `none` with refund recorded): member answer survives.
+    await sweepDuplicateTypePage(ctx.db, purchaseDuplicateType, { limit: 200 });
+    const [afterNewRule] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.dedupeKey, rollbackDedupeKey));
+    expect(afterNewRule?.status).toBe("answered");
+    expect(afterNewRule?.answeredByUserId).toBe(ctx.actor.userId);
+
+    // Sweep under PARENT net-allocation rule (pair ranks `likely` with refund still recorded):
+    // member answer survives rollback without reopening or mutating.
+    await sweepDuplicateTypePage(ctx.db, parentRuleType, { limit: 200 });
+    const [afterRollbackRule] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.dedupeKey, rollbackDedupeKey));
+    expect(afterRollbackRule?.status).toBe("answered");
+    expect(afterRollbackRule?.answeredByUserId).toBe(ctx.actor.userId);
   });
 });

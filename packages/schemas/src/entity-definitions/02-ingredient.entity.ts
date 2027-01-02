@@ -5,20 +5,14 @@ import {
 } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { borrowedImagesField } from "./image-fields";
-import {
-  aliasList,
-  entitySelect,
-  idField,
-  readOnly,
-  timestampField,
-} from "./field-policy";
+import { aliasList, idField, timestampField, readField } from "./field-policy";
 import {
   attachedImageInputs,
   borrowedProductCoverInputs,
   imageDescriptionInputs,
 } from "./image-description-inputs";
 import { ingredientReadSchemas } from "../ingredient-read-fields";
-import { defineEntity, defineEntityModel } from "./definition.js";
+import { defineEntity } from "./definition.js";
 import { ingredientShortcode, productShortcode } from "../identifier-fields.js";
 import {
   derivedNutritionMode,
@@ -27,14 +21,13 @@ import {
 } from "../codec.js";
 import { z } from "zod";
 
-const { definition, readSchemas } = defineEntityModel(
+const entity = defineEntity(
   {
     key: "ingredient",
     edges: [
       fkEdge({
         column: "Product.ingredientId",
         from: "product",
-        to: "ingredient",
         toEnd: {
           role: "reference",
           label: "products",
@@ -58,7 +51,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "Plant.ingredientId",
         from: "plant",
-        to: "ingredient",
         toEnd: {
           role: "reference",
           label: "plants",
@@ -82,7 +74,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "MealFoodEntry.ingredientId",
         from: "row:MealFoodEntry",
-        to: "ingredient",
         ownership: { kind: "column", column: "MealFoodEntry.mealId" },
         toEnd: {
           role: "usage",
@@ -107,7 +98,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "RecipeSectionIngredient.ingredientId",
         from: "row:RecipeSectionIngredient",
-        to: "ingredient",
         ownership: {
           kind: "via",
           column: "RecipeSectionIngredient.recipeSectionId",
@@ -141,7 +131,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "Recipe.defaultSubstituteIngredientId",
         from: "recipe",
-        to: "ingredient",
         toEnd: {
           role: "reference",
           label: "default substitute for recipes",
@@ -165,7 +154,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "RecipeSectionIngredientOption.ingredientId",
         from: "row:RecipeSectionIngredientOption",
-        to: "ingredient",
         ownership: {
           kind: "excluded",
           reason:
@@ -198,7 +186,6 @@ const { definition, readSchemas } = defineEntityModel(
       fkEdge({
         column: "Ingredient.derivedFromIngredientId",
         from: "ingredient",
-        to: "ingredient",
         toEnd: {
           role: "hierarchy",
           label: "derived ingredients",
@@ -220,8 +207,6 @@ const { definition, readSchemas } = defineEntityModel(
         },
       }),
     ],
-
-    names: { singular: "Ingredient", plural: "Ingredients" },
     route: {
       listColumns: {
         module: "~/domains/ingredient/ui/list-columns",
@@ -231,10 +216,7 @@ const { definition, readSchemas } = defineEntityModel(
         module: "~/domains/ingredient/ui/list-read",
         export: "ingredientListReadProjection",
       },
-      basePath: "ingredients",
     },
-    table: "Ingredient",
-    identifiers: { brand: "IngredientId", shortcode: "ING-" },
     presentation: {
       edit: {
         sections: [
@@ -393,25 +375,20 @@ const { definition, readSchemas } = defineEntityModel(
     },
     model: {
       fields: [
-        {
+        readField("nutritionSourceProductId", productShortcode.nullable(), {
           output: false,
-          key: "nutritionSourceProductId",
           label: "Single nutrition source",
-          kind: "identifier",
           readKey: null,
-          nullable: true,
           reference: { entity: "product" },
           display: {
             readPath: "nutritionProduct.productId",
             detailLabelPath: "nutritionProduct.name",
           },
-          validation: readOnly(productShortcode.nullable()),
-        },
+        }),
         {
           key: "name",
           column: true,
-          kind: "text",
-          control: { kind: "text" },
+          control: true,
           display: { width: "lg" },
           validation: {
             read: z
@@ -439,9 +416,8 @@ const { definition, readSchemas } = defineEntityModel(
             defaultValue: "'{}'::text[]",
             specialized: "text-array",
           },
-          kind: "text-array",
           collection: { key: "value" },
-          control: { kind: "specialized", renderer: "tag-list" },
+          control: true,
           display: {
             columnGroup: "Ingredient",
             width: "md",
@@ -474,9 +450,8 @@ const { definition, readSchemas } = defineEntityModel(
           label: "Not applicable",
           description:
             "Measurement kinds or nutrient keys intentionally excluded from enrichment. Nutrient opt-outs remain unavailable rather than zero.",
-          kind: "text-array",
           collection: { key: "value" },
-          control: { kind: "specialized", renderer: "tag-list" },
+          control: true,
           validation: {
             read: z.array(ingredientApplicabilityKey),
             create: z.array(ingredientApplicabilityKey).optional().default([]),
@@ -486,10 +461,9 @@ const { definition, readSchemas } = defineEntityModel(
         {
           key: "usuallyOnHand",
           column: { defaultValue: false },
-          kind: "boolean",
           description:
             "Assume I have enough for recipe planning. Recorded inventory stays separate.",
-          control: { kind: "checkbox" },
+          control: true,
           display: {
             columnGroup: "Ingredient",
             columnLabel: "On hand",
@@ -507,10 +481,8 @@ const { definition, readSchemas } = defineEntityModel(
           label: "Derived from",
           description:
             "Source raw/dry ingredient this cooked or prepared ingredient derives cost, inventory, and (in conserved mode) nutrition from.",
-          kind: "identifier",
-          nullable: true,
           reference: { entity: "ingredient" },
-          control: entitySelect(),
+          control: true,
           display: { list: false },
           validation: {
             read: ingredientShortcode.nullable(),
@@ -523,9 +495,7 @@ const { definition, readSchemas } = defineEntityModel(
           column: { specialized: "double-precision" },
           description:
             "Cooked-to-raw mass ratio (cooked grams / raw grams) when derived from another ingredient. E.g. 2.3 for cooked white rice, 0.30 for cooked crisp bacon.",
-          kind: "number",
-          nullable: true,
-          control: { kind: "number" },
+          control: true,
           display: { list: false },
           validation: {
             read: z.number().positive().nullable(),
@@ -541,10 +511,7 @@ const { definition, readSchemas } = defineEntityModel(
           },
           description:
             "conserved: scale the source ingredient's nutrients by 1/yieldFactor (water-only hydration/evaporation). override: use this ingredient's own linked food for nutrients while keeping source cost/inventory.",
-          kind: "enum",
-          nullable: true,
           control: {
-            kind: "select",
             options: [
               {
                 value: "conserved",
@@ -579,10 +546,7 @@ const { definition, readSchemas } = defineEntityModel(
           },
           description:
             "Which part of the source ingredient this derived ingredient is. Different parts of one source (lime zest and lime juice) come from the same fruit, so shopping buys enough source for the largest part instead of adding them up. Leave empty (or whole) when it uses the source outright, like cooked rice.",
-          kind: "enum",
-          nullable: true,
           control: {
-            kind: "select",
             options: derivedPart.options.map((value) => ({
               value,
               label: value.charAt(0).toUpperCase() + value.slice(1),
@@ -805,7 +769,6 @@ const { definition, readSchemas } = defineEntityModel(
       },
     },
     filters: {
-      audit: true,
       schema: {
         module: "@cubby/schemas/ingredient",
         export: "ingredientFilterFields",
@@ -838,7 +801,6 @@ const { definition, readSchemas } = defineEntityModel(
         {
           columnId: "usuallyOnHand",
           field: "usuallyOnHand",
-          kind: "boolean",
           placeholder: "Filter pantry staples...",
           deriveSchema: true,
           schemaDescription: "Filter by ingredients usually kept on hand",
@@ -930,7 +892,6 @@ const { definition, readSchemas } = defineEntityModel(
     },
     capabilities: {
       images: {
-        storage: false,
         displaySources: [
           {
             relationPath: ["products"],
@@ -968,7 +929,6 @@ const { definition, readSchemas } = defineEntityModel(
           abstention: { minimumScore: 0.78, minimumMargin: 0.16 },
         },
       },
-      delete: { mode: "soft", bulk: true },
       merge: true,
       // Web merges through `ingredient.merge`, which also reconciles aliases.
       mergeFlow: "specialized",
@@ -1105,6 +1065,7 @@ const { definition, readSchemas } = defineEntityModel(
               "An open question for a household member needs a decision on this ingredient.",
           },
         ],
+        displayImage: true,
       },
     },
     extensions: {
@@ -1117,11 +1078,6 @@ const { definition, readSchemas } = defineEntityModel(
       },
     },
   },
-  ingredientReadSchemas,
-);
-
-export default defineEntity(
-  definition,
   (r) => [
     r
       .path("recipe", "many", [
@@ -1161,7 +1117,8 @@ export default defineEntity(
         view: { columnGroup: "Use", filterPrefix: "eater" },
       }),
   ],
-  readSchemas,
+  ingredientReadSchemas,
 );
 
-export { readSchemas };
+export default entity;
+export const readSchemas = entity.readSchemas;

@@ -427,22 +427,18 @@ describe("inherited values", () => {
     );
     expect(resolutions.get(t3.shortcode)?.projectId).toMatchObject({
       mode: "inherit",
-      source: "Ancestor task",
       sourceEntity: { entityKind: "task", entityId: t1.shortcode },
       value: p2.shortcode,
       fallbackValue: p2.shortcode,
     });
     expect(resolutions.get(t8.shortcode)?.assigneeId).toMatchObject({
-      source: "Parent task",
       sourceEntity: { entityKind: "task", entityId: t6.shortcode },
     });
     expect(resolutions.get(t5.shortcode)?.assigneeId).toMatchObject({
-      source: "Project default",
       sourceEntity: { entityKind: "project", entityId: p1.shortcode },
       value: a.shortcode,
     });
     expect(resolutions.get(t11.shortcode)?.projectId).toMatchObject({
-      source: "Unassigned",
       sourceEntity: null,
     });
     const cases: Array<[TaskFilters, string[]]> = [
@@ -576,25 +572,21 @@ describe("inherited values", () => {
     );
     expect(resolutions.get(t2.shortcode)).toMatchObject({
       mode: "inherit",
-      source: "Parent task",
       sourceEntity: { entityKind: "task", entityId: t1.shortcode },
       fallbackValue: "electrical",
     });
     expect(resolutions.get(t3.shortcode)).toMatchObject({
-      source: "Ancestor task",
       sourceEntity: { entityKind: "task", entityId: t1.shortcode },
       value: "electrical",
       fallbackValue: "electrical",
     });
     // The project that set the default, as the assignee's provenance names.
     expect(resolutions.get(t6.shortcode)).toMatchObject({
-      source: "Project default",
       sourceEntity: { entityKind: "project", entityId: pa.shortcode },
       fallbackValue: "building",
     });
     expect(resolutions.get(t7.shortcode)).toMatchObject({
       mode: "explicit",
-      source: "Task override",
       fallbackValue: "electrical",
       canReset: true,
     });

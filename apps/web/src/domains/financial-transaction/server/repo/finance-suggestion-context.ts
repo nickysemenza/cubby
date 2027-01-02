@@ -43,6 +43,7 @@ import {
 import { updateVendor } from "~/domains/vendor/server/repo/vendor";
 import { loadVendorSuggestionContext } from "~/domains/vendor/server/repo/vendor-suggestion-context";
 import type { Database } from "~/server/db";
+import type { ChainRungKey } from "~/server/db/computed/declared-chain";
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import { sourceOccurrenceHasUnresolvedHistory } from "~/server/db/computed/source-occurrence-history-sql";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -412,6 +413,39 @@ export async function loadFinanceSuggestionContexts(
   );
 }
 
+type ExpenseCategoryRung = ChainRungKey<"expense", "spendingCategoryId">;
+
+/** How the prompt names what decided a line's category. */
+const classificationSources = {
+  override: "expense override",
+  context: "vendor food context",
+  mapping: "product category mapping",
+  purchase: "purchase default",
+  merchant: "vendor default",
+  blocked: "product category blocked",
+  suggestion: "Suggested",
+} satisfies Record<ExpenseCategoryRung, string>;
+
+const decidedClassification = z.object({
+  value: z.string().nullable(),
+  rung: z
+    .enum(
+      // SAFETY: `satisfies` above makes these exactly the declared rungs.
+      Object.keys(classificationSources) as [ExpenseCategoryRung],
+    )
+    .nullable(),
+});
+
+const classificationSource = (
+  rung: ExpenseCategoryRung | null,
+  legacyDefault: boolean,
+) =>
+  rung === null
+    ? "none"
+    : rung === "purchase" && legacyDefault
+      ? "legacy purchase default; provenance needs review"
+      : classificationSources[rung];
+
 type FinanceSuggestionContext = ReturnType<typeof financeSuggestionContext>;
 
 function financeSuggestionContext(
@@ -511,6 +545,12 @@ function financeSuggestionContext(
     ),
     lines: evidence.lines.map((line) => {
       const resolution = parseExpenseCategoryResolution(line.classification);
+      const { rung } = decidedClassification.parse(line.classification);
+      const legacyDefault = purchases.some(
+        (purchase) =>
+          purchase.shortcode === line.purchase &&
+          purchase.spendingCategoryOrigin === "legacy",
+      );
       const value =
         typeof resolution.value === "string"
           ? (categoryPath.get(resolution.value) ?? null)
@@ -525,7 +565,7 @@ function financeSuggestionContext(
         classification: promptRow(
           {
             category: value,
-            source: resolution.source,
+            source: classificationSource(rung, legacyDefault),
             via: resolution.sourceEntity?.name ?? null,
           },
           [],
@@ -548,19 +588,17 @@ function financeSuggestionContext(
   const basis = savedFinanceBasis(entity, root, purchases, lines);
   // Purchase fallback precedence in `expenseSpendingCategoryResolutionSql`:
   // only these sources outrank it on a principal line.
-  const outranksFallback = new Set([
-    "expense override",
-    "vendor food context",
-    "product category mapping",
-  ]);
+  const outranksFallback: readonly (ExpenseCategoryRung | null)[] = [
+    "override",
+    "context",
+    "mapping",
+  ];
   const lineCategories = lines.map((line) => {
-    const { value, source } = z
-      .object({ value: z.string().nullable(), source: z.string() })
-      .parse(line.classification);
+    const { value, rung } = decidedClassification.parse(line.classification);
     return {
       value,
       takesFallback:
-        line.lineKind === "principal" && !outranksFallback.has(source),
+        line.lineKind === "principal" && !outranksFallback.includes(rung),
     };
   });
   /** A Purchase fallback equal to a category its Expense lines already

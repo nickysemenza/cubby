@@ -6,10 +6,7 @@ import {
 import { productCategoryRawOut as rawProductCategoryOut } from "@cubby/schemas/entity-contracts/productCategory";
 import { normalizeAliases } from "@cubby/schemas/entity-definitions/field-policy";
 import type { DetailBreadcrumb } from "@cubby/schemas/entity-detail-summary";
-import type {
-  FieldResolution,
-  FieldResolutions,
-} from "@cubby/schemas/field-resolution";
+import type { FieldResolution } from "@cubby/schemas/field-resolution";
 import {
   type ProductCategoryId,
   type ProductCategoryShortcode,
@@ -25,13 +22,12 @@ import {
   PRODUCT_CATEGORY_MAX_DEPTH as MAX_PRODUCT_CATEGORY_DEPTH,
   rawProductCategorySummary,
 } from "@cubby/schemas/product-category-fields";
-import type { ProductRatingProfileKey } from "@cubby/schemas/product-rating-profiles";
 import { categoryMappingSchema } from "@cubby/schemas/spending-classification";
 import { and, asc, count, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { omit } from "es-toolkit";
 import type { z } from "zod";
 
 import { validateLiveInheritedPolicies } from "~/domains/expense/server/repo/inheritance-validation";
-import { resolveCategoryDecisionField } from "~/domains/inventory/server/repo/stock-tracking";
 import {
   categoryMappingSql,
   loadCategoryConnections,
@@ -44,14 +40,6 @@ import {
   productCategorySchemaBindings,
 } from "~/entity/generated/entity-schema-bindings.productCategory.gen";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import {
-  inheritedFieldSql,
-  inheritedSourceSql,
-} from "~/server/db/computed/effective-field";
-import {
-  type CategoryDecision,
-  categoryDecisionSql,
-} from "~/server/db/computed/product-category-sql";
 import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
@@ -71,6 +59,7 @@ import {
 } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
+import { loadInheritedFieldResolutions } from "~/server/generic/derived/repo/inherited-resolution";
 import { hierarchyDescendantsSql } from "~/server/generic/list/repo/hierarchy";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { type ListReadOptions } from "~/server/generic/list/repo/list-projection";
@@ -83,15 +72,6 @@ const unmappedState = sqlEnumConstant(
 );
 
 type CategoryRow = typeof productCategory.$inferSelect;
-
-type CategoryFacts = {
-  featureFallback: string | null;
-  featureSource: { id: string; title: string } | null;
-  stockFallback: CategoryDecision | null;
-  commodityFallback: CategoryDecision | null;
-  ratingProfileFallback: ProductRatingProfileKey | null;
-  ratingProfileSource: { id: string; title: string } | null;
-};
 
 type CategoryPathRow = {
   root: string;
@@ -111,33 +91,6 @@ const assertSpendingMappingConsistent = (
     throw new Error(
       "Mapped requires a spending category; inherit and blocked require none",
     );
-};
-
-/**
- * Each category's inherited facts from the declared chains
- * (`resolution.inherit`): its effective feature, the feature, stock and
- * commodity decisions it would inherit, and the categories that made them.
- */
-const inheritedFactsFor = async (
-  db: Database | DrizzleTransaction,
-  ids: readonly string[],
-): Promise<Map<string, CategoryFacts>> => {
-  if (ids.length === 0) return new Map();
-  const sourceOf = (field: "feature" | "ratingProfile") => sql`(
-    SELECT json_build_object('id', s."shortcode", ${"title"}::text, s."name") FROM "ProductCategory" s
-    WHERE s."id" = (${inheritedSourceSql("productCategory", field, "c")}->>'id')::uuid)`;
-  const rows = await unwrapDb(db).execute<CategoryFacts & { id: string }>(sql`
-    SELECT c."id",
-      ${inheritedFieldSql("productCategory", "feature", "c")} AS "featureFallback",
-      ${sourceOf("feature")} AS "featureSource",
-      ${inheritedFieldSql("productCategory", "ratingProfile", "c")} AS "ratingProfileFallback",
-      ${sourceOf("ratingProfile")} AS "ratingProfileSource",
-      ${categoryDecisionSql("stockTracked", sql`c."id"`, { inherited: true })} AS "stockFallback",
-      ${categoryDecisionSql("commodity", sql`c."id"`, { inherited: true })} AS "commodityFallback"
-    FROM "ProductCategory" c
-    WHERE c."id" = ANY(${uuidArrayParam(ids)})
-  `);
-  return new Map(rows.rows.map(({ id, ...facts }) => [id, facts]));
 };
 
 const pathsFor = async (
@@ -222,9 +175,6 @@ const spendingCategoryResolution = (
     storedValue: own ? value : null,
     value,
     fallbackValue: mapping?.state === "inherited" ? value : null,
-    source:
-      inheritedSource?.name ??
-      (own ? "Set on this category" : "No mapped ancestor"),
     sourceEntity: inheritedSource
       ? {
           entityKind: "productCategory",
@@ -232,73 +182,7 @@ const spendingCategoryResolution = (
           name: inheritedSource.name,
         }
       : null,
-    matchesFallback: false,
     canReset: false,
-  };
-};
-
-const categoryResolutions = (
-  row: CategoryRow,
-  facts: CategoryFacts | undefined,
-): FieldResolutions => {
-  const storedValue = parseFeature(row.feature);
-  const fallbackValue = parseFeature(facts?.featureFallback ?? null);
-  const source = facts?.featureSource ?? null;
-  const value = storedValue ?? fallbackValue;
-  const ratingFallback = facts?.ratingProfileFallback ?? null;
-  const ratingSource = facts?.ratingProfileSource;
-  const ratingSourceEntity = ratingSource
-    ? {
-        entityKind: "productCategory" as const,
-        entityId: ratingSource.id,
-        name: ratingSource.title,
-      }
-    : null;
-  return {
-    feature: {
-      mode: storedValue === null ? "inherit" : "explicit",
-      storedValue,
-      value,
-      fallbackValue,
-      source:
-        storedValue !== null
-          ? "Permanent feature binding"
-          : (source?.title ?? "No ancestor feature"),
-      sourceEntity:
-        storedValue === null && source
-          ? {
-              entityKind: "productCategory",
-              entityId: source.id,
-              name: source.title,
-            }
-          : null,
-      matchesFallback: value === fallbackValue,
-      canReset: false,
-    },
-    stockTracked: resolveCategoryDecisionField(
-      row.stockTracked,
-      facts?.stockFallback ?? null,
-      "category decision",
-    ),
-    commodity: resolveCategoryDecisionField(
-      row.commodity,
-      facts?.commodityFallback ?? null,
-      "category decision",
-    ),
-    ratingProfile: {
-      mode: row.ratingProfile === null ? "inherit" : "explicit",
-      storedValue: row.ratingProfile,
-      value: row.ratingProfile ?? ratingFallback,
-      fallbackValue: ratingFallback,
-      source:
-        row.ratingProfile !== null
-          ? "Set on this category"
-          : (ratingSource?.title ?? "Each product has its own rank"),
-      sourceEntity: row.ratingProfile === null ? ratingSourceEntity : null,
-      fallbackSource: ratingSourceEntity,
-      matchesFallback: row.ratingProfile === ratingFallback,
-      canReset: row.ratingProfile !== null,
-    },
   };
 };
 
@@ -380,8 +264,9 @@ const categoryRead = {
       // Field resolution depends on the same connection facts as core mappings.
       bind
         .batch(async (page) => ({
-          facts: await inheritedFactsFor(
+          inherited: await loadInheritedFieldResolutions(
             page.db,
+            "productCategory",
             page.rows.map((row) => row.id),
           ),
           mappings: await mappings.load(page),
@@ -390,7 +275,10 @@ const categoryRead = {
           rawProductCategoryOut.pick({ fieldResolutions: true }),
           (row, loaded) => ({
             fieldResolutions: {
-              ...categoryResolutions(row, loaded.facts.get(row.id)),
+              // `spendingCategoryId` publishes as `effectiveSpendingCategory`.
+              ...omit(loaded.inherited.get(row.id)?.resolutions ?? {}, [
+                "spendingCategoryId",
+              ]),
               effectiveSpendingCategory: spendingCategoryResolution(
                 loaded.mappings.get(row.id),
                 row.shortcode,

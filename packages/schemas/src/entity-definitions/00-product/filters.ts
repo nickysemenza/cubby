@@ -11,7 +11,6 @@ import {
 } from "../filter-helpers";
 
 export const productFilters = defineEntityFilters({
-  audit: true,
   schema: {
     module: "@cubby/schemas/product",
     export: "productFilterFields",
@@ -27,20 +26,15 @@ export const productFilters = defineEntityFilters({
     },
     {
       columnId: "acquisitionOrigin",
-      kind: "multiselect",
       deriveSchema: true,
-      placeholder: "Filter by acquisition origin...",
     },
     {
       columnId: "commodity",
-      kind: "boolean",
       deriveSchema: true,
-      placeholder: "Filter by commodity...",
       options: booleanOptions("Commodity", "Not a commodity"),
     },
     {
       columnId: "usdaUnavailable",
-      kind: "boolean",
       deriveSchema: true,
       placeholder: "Filter by USDA availability...",
       options: booleanOptions("USDA unavailable", "USDA available"),
@@ -53,7 +47,6 @@ export const productFilters = defineEntityFilters({
       kind: "boolean",
       deriveSchema: true,
       stored: { columns: ["stockTracked"] },
-      placeholder: "Filter by stock tracking decision...",
       schemaDescription:
         "Filter to products whose effective stock-tracking decision (the Product's own, else its category's) is tracked (true) or not tracked (false). Undecided products match neither.",
       options: booleanOptions("Tracked", "Not tracked"),
@@ -74,7 +67,6 @@ export const productFilters = defineEntityFilters({
       columnId: "name",
       field: "nameFilter",
       kind: "text",
-      placeholder: "Filter by name...",
       deriveSchema: true,
       anyOf: ["name"],
       schemaDescription: "Filter by product name",
@@ -82,10 +74,7 @@ export const productFilters = defineEntityFilters({
     {
       columnId: "brandId",
       field: "brandId",
-      kind: "idMulti",
       optionsKey: "vendor",
-      brandRef: { entity: "vendor" },
-      placeholder: "Filter by brand...",
       deriveSchema: true,
     },
     {
@@ -99,7 +88,6 @@ export const productFilters = defineEntityFilters({
         "Products with a proven acquisition seller. Filters select whole Products and retain their other seller memberships.",
       deriveSchema: true,
       optionsKey: "vendor",
-      brandRef: { entity: "vendor" },
     },
     {
       columnId: "brandSearch",
@@ -125,7 +113,6 @@ export const productFilters = defineEntityFilters({
       columnId: "model",
       field: "modelFilter",
       kind: "text",
-      placeholder: "Filter by model...",
       deriveSchema: true,
       anyOf: ["model"],
       schemaDescription:
@@ -155,7 +142,6 @@ export const productFilters = defineEntityFilters({
       urlKey: "owner",
       kind: "idMulti",
       label: "Owner",
-      placeholder: "Filter by owner...",
       brandRef: { entity: "ledgerParty" },
       currentMember: true,
       deriveSchema: true,
@@ -180,9 +166,7 @@ export const productFilters = defineEntityFilters({
       deriveSchema: true,
       urlKey: "category",
       field: "categoryFilter",
-      kind: "idMulti",
       placeholder: "Filter classification...",
-      brandRef: { entity: "productCategory" },
       optionsKey: "productCategories",
     },
     {
@@ -231,7 +215,6 @@ export const productFilters = defineEntityFilters({
       columnId: "expenseCount",
       derived: true,
       urlKey: "expenses",
-      kind: "range",
       // The hand-written request schema takes whole counts only.
       range: { kind: "number", int: true, nonnegative: true },
       wire: {
@@ -255,7 +238,6 @@ export const productFilters = defineEntityFilters({
     {
       columnId: "expenseTotal",
       derived: true,
-      kind: "range",
       placeholder: "Filter net basis...",
       options: [
         {
@@ -295,7 +277,6 @@ export const productFilters = defineEntityFilters({
         from: "expectedQuantityMin",
         to: "expectedQuantityMax",
       },
-      kind: "range",
       placeholder: "Filter expected quantity...",
       deriveSchema: true,
       options: [
@@ -374,8 +355,6 @@ export const productFilters = defineEntityFilters({
         to: "purchaseDateTo",
         presence: "purchaseDatePresenceFilter",
       },
-      kind: "range",
-      placeholder: "Filter by purchase date...",
       options: [
         { value: "has", label: "Has purchase date", meta: true },
         { value: "none", label: "(none)", meta: true },
@@ -388,7 +367,6 @@ export const productFilters = defineEntityFilters({
     },
     {
       columnId: "price",
-      kind: "range",
       wire: { kind: "param", name: "pricePresenceFilter" },
       placeholder: "Filter price...",
       options: [
@@ -551,8 +529,6 @@ export const productFilters = defineEntityFilters({
     {
       columnId: "kind",
       urlKey: "kinds",
-      kind: "multiselect",
-      placeholder: "Filter by kind...",
       deriveSchema: true,
       schemaRef: {
         module: "@cubby/schemas/product-fields",

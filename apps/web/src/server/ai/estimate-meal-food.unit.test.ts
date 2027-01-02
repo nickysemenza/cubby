@@ -74,12 +74,12 @@ function fakePorts(responses: readonly AssistantMessage[]) {
 }
 
 describe("ai.estimateMealFood contract & policy", () => {
-  it("exposes a view mutation with native method estimateMealFood and no MCP tool exposure", () => {
+  it("exposes a view mutation with no native method and no MCP tool exposure", () => {
     expect(aiContract.exposure).toBe("view");
     const op = aiContract.ops.estimateMealFood;
     expect(op.kind).toBe("mutation");
     expect(op.exposure).toBeUndefined();
-    expect(op.native).toEqual({ method: "estimateMealFood" });
+    expect(op.native).toBeUndefined();
     expect(op.invalidates).toEqual([]);
   });
 

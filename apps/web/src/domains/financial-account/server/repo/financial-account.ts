@@ -4,7 +4,6 @@ import {
   type FinancialAccountUpdateData,
 } from "@cubby/schemas/entities/financialAccount";
 import { financialAccountRawOut as rawFinancialAccountOut } from "@cubby/schemas/entity-contracts/financialAccount";
-import type { FieldResolutions } from "@cubby/schemas/field-resolution";
 import {
   financialAccountIdentity,
   financialAccountIdentityKind,
@@ -35,10 +34,7 @@ import {
 } from "~/entity/generated/entity-schema-bindings.financialAccount.gen";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { advisoryXactLocks } from "~/server/db/advisory-lock";
-import {
-  effectiveFieldSql,
-  inheritedFieldSql,
-} from "~/server/db/computed/effective-field";
+import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import {
   databaseForTransaction,
   unwrapDb,
@@ -73,57 +69,12 @@ import { createEntityCrud } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { loadFinancialAccountTransactionEvidence } from "~/server/generic/field-explanation/repo/field-explanation-evidence";
+import { inheritedReads } from "~/server/generic/list/repo/declared-reads";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 import { accountPartyPeriodItemsSql } from "./funding-sql";
-
-const cardholderCode = (expression: ReturnType<typeof effectiveFieldSql>) =>
-  sql<
-    string | null
-  >`(SELECT shortcode FROM "LedgerParty" WHERE id = ${expression} AND ${notDeleted("LedgerParty")})`;
-const cardholderResolution = (row: {
-  primaryCardholderMode: string;
-  storedCardholder: string | null;
-  fallbackCardholder: string | null;
-  primaryCardholderShortcode: string | null;
-  ledgerPartyShortcode: string | null;
-  ledgerPartyLabel: string | null;
-}): FieldResolutions => {
-  const explicit =
-    row.primaryCardholderMode === "explicit" || row.storedCardholder !== null;
-  return {
-    primaryCardholderId: {
-      mode: explicit
-        ? row.storedCardholder === null
-          ? "none"
-          : "explicit"
-        : "inherit",
-      storedValue: row.storedCardholder,
-      value: row.primaryCardholderShortcode,
-      fallbackValue: row.fallbackCardholder,
-      source: explicit
-        ? "Account override"
-        : row.fallbackCardholder
-          ? "Account member"
-          : "No member cardholder",
-      sourceEntity:
-        !explicit && row.fallbackCardholder && row.ledgerPartyShortcode
-          ? {
-              entityKind: "ledgerParty",
-              entityId: row.ledgerPartyShortcode,
-              name: row.ledgerPartyLabel,
-            }
-          : null,
-      matchesFallback:
-        explicit &&
-        row.storedCardholder !== null &&
-        row.storedCardholder === row.fallbackCardholder,
-      canReset: explicit,
-    },
-  };
-};
 
 const helperText = z.string().nullable();
 
@@ -154,15 +105,6 @@ export const financialAccountScaffold = listScaffold(
         providerVendorName: sql<
           string | null
         >`(SELECT name FROM "Vendor" WHERE id = "FinancialAccount"."providerVendorId")`,
-        storedCardholder: cardholderCode(
-          sql`${financialAccount.primaryCardholderId}`,
-        ),
-        fallbackCardholder: cardholderCode(
-          inheritedFieldSql("financialAccount", "primaryCardholderId"),
-        ),
-        primaryCardholderShortcode: cardholderCode(
-          effectiveFieldSql("financialAccount", "primaryCardholderId"),
-        ),
         ledgerPartyShortcode: sql<
           string | null
         >`(SELECT shortcode FROM "LedgerParty" WHERE id = "FinancialAccount"."ledgerPartyId")`,
@@ -188,32 +130,7 @@ export const financialAccountScaffold = listScaffold(
             ),
           }),
         ),
-        bind(
-          rawFinancialAccountOut.pick({ fieldResolutions: true }),
-          (row) => ({
-            fieldResolutions: cardholderResolution({
-              primaryCardholderMode: row.primaryCardholderMode,
-              storedCardholder: helperText.parse(row.storedCardholder),
-              fallbackCardholder: helperText.parse(row.fallbackCardholder),
-              primaryCardholderShortcode: helperText.parse(
-                row.primaryCardholderShortcode,
-              ),
-              ledgerPartyShortcode: helperText.parse(row.ledgerPartyShortcode),
-              ledgerPartyLabel: helperText.parse(row.ledgerPartyLabel),
-            }),
-          }),
-        ),
-        bind(
-          rawFinancialAccountOut.pick({ primaryCardholderId: true }),
-          (row) => {
-            const code = helperText.parse(row.primaryCardholderShortcode);
-            return {
-              primaryCardholderId: code
-                ? parseShortcodeFor("ledgerParty", code)
-                : null,
-            };
-          },
-        ),
+        inheritedReads(bind, "financialAccount", rawFinancialAccountOut),
         bind(
           rawFinancialAccountOut.pick({
             ledgerPartyId: true,
@@ -295,9 +212,7 @@ async function draftCardholder(
       "CONSTRAINT_VIOLATION",
       "Card users require a credit-card account.",
     );
-  const expression = cardholderCode(
-    effectiveFieldSql("financialAccount", "primaryCardholderId", "candidate"),
-  );
+  const expression = sql`(SELECT shortcode FROM "LedgerParty" WHERE id = ${effectiveFieldSql("financialAccount", "primaryCardholderId", "candidate")} AND ${notDeleted("LedgerParty")})`;
   const result = await unwrapDb(db).execute<{ code: string | null }>(
     sql`WITH candidate AS (SELECT ${JSON.stringify(identity)}::jsonb AS identity, ${owner}::uuid AS "ledgerPartyId", ${primary}::uuid AS "primaryCardholderId", ${mode}::text AS "primaryCardholderMode") SELECT ${expression} AS code FROM candidate`,
   );

@@ -124,8 +124,8 @@ describe("category-based service Products", () => {
         latestCharge: 90,
       });
       expect(detail.unitPriceDetailLabel).toContain("Not applicable");
-      expect(detail.fieldResolutions?.price?.source).toBe(
-        "not applicable to services",
+      expect(detail.fieldResolutions?.price?.emptyReason).toBe(
+        "not_applicable",
       );
       expect(detail.quantityLedger.acquiredUnits).toBe(0);
       expect(detail.onHandUnits).toBeNull();

@@ -1521,13 +1521,22 @@ const enumFilterOptions = (
   // A descriptor bound to its own param (`field`) has its own vocabulary,
   // such as inventory placement's `all`.
   const filtersField = value.field == null || value.field === value.columnId;
-  if (
-    kind !== "multiselect" ||
-    modelField?.kind !== "enum" ||
-    fieldOptions === null ||
-    !filtersField
-  )
+  if (kind !== "multiselect" || modelField?.kind !== "enum" || !filtersField)
     return declared;
+  if (fieldOptions === null) {
+    if (
+      declared === null &&
+      value.optionsRef == null &&
+      value.optionsKey == null &&
+      value.schemaRef == null &&
+      modelField.display.valueOptions
+    )
+      return modelField.display.valueOptions.map(({ value: opt, label }) => ({
+        value: opt,
+        label,
+      }));
+    return declared;
+  }
   if (declared === null)
     return value.optionsRef != null ||
       value.optionsKey != null ||
@@ -1620,7 +1629,18 @@ const filterDescriptor = (
   derivedKeys: readonly string[],
   context: string,
 ): FilterDescriptor => {
-  const value = inferStoredBinding(declared, storage);
+  const modelField = fields.find((field) => field.key === declared.columnId);
+  const resolvedPlaceholder =
+    declared.placeholder ??
+    `Filter by ${(
+      declared.label ??
+      modelField?.label ??
+      inferredFieldLabel(declared.columnId, Boolean(modelField?.reference))
+    ).toLowerCase()}...`;
+  const value = inferStoredBinding(
+    { ...declared, placeholder: resolvedPlaceholder },
+    storage,
+  );
   const parsedKind = FILTER_KINDS.find((candidate) => candidate === value.kind);
   if (parsedKind === undefined) {
     throw new EntityDeclarationError(
@@ -1633,7 +1653,6 @@ const filterDescriptor = (
       `${context} cannot declare both options and optionsRef.`,
     );
   }
-  const modelField = fields.find((field) => field.key === value.columnId);
   const options = enumFilterOptions(value, parsedKind, modelField, context);
   validateFilterPresets(value, parsedKind, options, context);
   validateFilterReference(value, parsedKind, context);
@@ -1650,7 +1669,7 @@ const filterDescriptor = (
     field: value.field ?? null,
     urlKey: value.urlKey ?? value.columnId,
     kind: parsedKind,
-    placeholder: value.placeholder,
+    placeholder: resolvedPlaceholder,
     options,
     optionsRef,
     optionsKey: value.optionsKey ?? null,
@@ -2585,7 +2604,9 @@ const compileParsedEntity = (
     }
   }
   const filters = declaration.filters;
-  const filterAudit = filters.audit === undefined ? false : filters.audit;
+  const filterAudit =
+    filters.audit ??
+    (descriptor.auditable === true && declaration.table !== null);
   const filterSchema =
     filters.schema === null
       ? null

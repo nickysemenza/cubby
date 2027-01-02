@@ -51,7 +51,8 @@ export const searchContract = defineContract(
       output: relatedSearchGroupsOutSchema,
     }),
     photos: query({
-      native: { method: "searchPhotos" },
+      // Batch requests in SearchModel.swift decode MediaSearchInput / RelatedSearchOut.
+      native: true,
       exposure: "view",
       input: mediaSearchInputSchema,
       output: relatedSearchOutSchema,
@@ -87,7 +88,8 @@ export const searchContract = defineContract(
     }),
     /** Hybrid semantic + lexical search across indexed PDF manuals and documents. */
     documents: query({
-      native: { method: "searchDocuments" },
+      // Batch requests in SearchModel.swift decode DocumentSearchInput / DocumentSearchOut.
+      native: true,
       description:
         "Search the text inside stored PDF manuals, receipts, and documents indexed in Cloudflare AI Search. Every match is verified against live Postgres records and carries its IMG- shortcode, filename, snippet, scoringDetails, and live owning entity when attached. Pass contextExpansion (1-3) when you need surrounding chunks.",
       input: documentSearchInputSchema,

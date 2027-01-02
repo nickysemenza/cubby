@@ -13,7 +13,7 @@ import {
 } from "vite-plus/test";
 
 import { updateProject } from "~/domains/project/server/repo/crud";
-import { updateTask } from "~/domains/task/server/repo/crud";
+import { readTask, updateTask } from "~/domains/task/server/repo/crud";
 import { reorderTasks } from "~/domains/task/server/repo/reorder";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
@@ -463,5 +463,30 @@ describe("task repository — subtasks (parentTaskId)", () => {
         { entity: "task", id: child.id },
       ]),
     );
+  });
+
+  it("offers trade reset on a task with its own trade even without a fallback", async () => {
+    const { output: standalone } = await createRepoEntity(ctx, "task", {
+      name: "Standalone task with trade",
+      trade: "electrical",
+    });
+
+    const beforeReset = await readTask(ctx.db, standalone.id);
+    expect(beforeReset).toMatchObject({
+      trade: "electrical",
+      fieldResolutions: {
+        trade: {
+          mode: "explicit",
+          storedValue: "electrical",
+          value: "electrical",
+          fallbackValue: null,
+          canReset: true,
+        },
+      },
+    });
+
+    await expect(
+      updateTask(ctx.db, standalone.id, { trade: null }, ctx.actor),
+    ).rejects.toThrow(/Task needs a trade/);
   });
 });

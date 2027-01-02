@@ -15,7 +15,6 @@ import { z } from "zod";
 
 import { decidedExpenseSpendingCategorySql } from "~/domains/expense/server/repo/expense-category-resolution";
 import { validateProductPolicy } from "~/domains/expense/server/repo/inheritance-validation";
-import { resolveCategoryDecisionField } from "~/domains/inventory/server/repo/stock-tracking";
 import { loadCategoryConnections } from "~/domains/product-category/server/repo/category-connections";
 import { assertNoDirectSpendingCategoryAssignments } from "~/domains/spending-category/server/repo/assignable";
 import { assertReviewedSpendingClassification } from "~/domains/spending-category/server/repo/spending-classification-review-authorization";
@@ -25,11 +24,6 @@ import {
 } from "~/entity/generated/entity-schema-bindings.spendingCategory.gen";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import {
-  inheritedFieldSql,
-  inheritedSourceSql,
-} from "~/server/db/computed/effective-field";
-import type { CategoryDecision } from "~/server/db/computed/product-category-sql";
 import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
@@ -50,6 +44,7 @@ import {
 } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
+import { inheritedReads } from "~/server/generic/list/repo/declared-reads";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { type ListReadOptions } from "~/server/generic/list/repo/list-projection";
 import {
@@ -57,64 +52,13 @@ import {
   resolveMergeTargets,
 } from "~/server/generic/merge/repo/core";
 import { enterRemovalGate } from "~/server/generic/removal/repo/kernel-writes";
-import {
-  lookupEntityReferences,
-  resolveOrThrow,
-} from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 type Row = typeof spendingCategory.$inferSelect;
 
-const inheritedStockTracking = z.object({
-  id: z.string(),
-  fallback: z.boolean().nullable(),
-  source: z.object({ id: z.string() }).nullable(),
-});
-
-/** Each row's declared stock-tracking fallback and the ancestor that decided it. */
-async function stockTrackingFor(
-  db: Database | DrizzleTransaction,
-  rows: readonly Row[],
-) {
-  if (rows.length === 0) return new Map<string, CategoryDecision>();
-  const inherited = z.array(inheritedStockTracking).parse(
-    await unwrapDb(db)
-      .select({
-        id: spendingCategory.id,
-        fallback: inheritedFieldSql("spendingCategory", "stockTracked"),
-        source: inheritedSourceSql("spendingCategory", "stockTracked"),
-      })
-      .from(spendingCategory)
-      .where(
-        inArray(
-          spendingCategory.id,
-          rows.map((row) => row.id),
-        ),
-      ),
-  );
-  const sources = await lookupEntityReferences(
-    db,
-    "spendingCategory",
-    inherited.map((row) => row.source?.id),
-  );
-  return new Map(
-    inherited.map((row) => {
-      const source = row.source ? sources.get(row.source.id) : undefined;
-      return [
-        row.id,
-        {
-          value: row.fallback,
-          id: source?.id ?? null,
-          name: source?.name ?? null,
-        },
-      ];
-    }),
-  );
-}
-
 const categoryRead = {
   bindings: (bind) => {
-    const tracking = bind.batch(({ db, rows }) => stockTrackingFor(db, rows));
     const connections = bind.batch(async ({ db }) => {
       const [mappings, categories] = await Promise.all([
         loadCategoryConnections(db),
@@ -130,24 +74,7 @@ const categoryRead = {
       return { mappings, categories };
     });
     return [
-      tracking.fields(
-        rawSpendingCategoryOut.pick({
-          stockTracked: true,
-          fieldResolutions: true,
-        }),
-        (row, loaded) => {
-          const stockTracked = resolveCategoryDecisionField(
-            row.stockTracked,
-            loaded.get(row.id) ?? null,
-            "category decision",
-            "spendingCategory",
-          );
-          return {
-            stockTracked: z.boolean().nullable().parse(stockTracked.value),
-            fieldResolutions: { stockTracked },
-          };
-        },
-      ),
+      inheritedReads(bind, "spendingCategory", rawSpendingCategoryOut),
       connections.fields(
         rawSpendingCategoryOut.pick({ productCategories: true }),
         (row, { mappings, categories }) => ({

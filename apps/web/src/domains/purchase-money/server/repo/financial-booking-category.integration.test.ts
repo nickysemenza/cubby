@@ -737,7 +737,6 @@ describe("finance.book_transaction", () => {
           storedValue: "required",
           value: "not_expected",
           fallbackValue: "not_expected",
-          source: "reviewed reimbursement",
           sourceEntity: null,
           canReset: true,
         },

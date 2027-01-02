@@ -212,7 +212,8 @@ type FkEdgeBase = {
   column: EdgeColumn;
   /** Override the edge key when it differs from the default. */
   key?: string;
-  to: EntityKey;
+  /** Defaults to the enclosing entity key when omitted inside `defineEntity`. */
+  to?: EntityKey;
   /** Forward cardinality (defaults to `"one"`). */
   cardinality?: EdgeCardinality;
   /** Inverse edge key (defaults to `${to}.incoming.${column}`) or inverse overrides. */
@@ -259,12 +260,30 @@ type FkEdgeInput = FkEdgeBase &
       }
   );
 
+export type DeferredFkEdge = {
+  readonly __deferredFkEdge: true;
+  readonly input: FkEdgeInput;
+};
+
 /** Declares a physical foreign-key edge with mechanical defaults for inverse, storage, ownership and endpoints. */
-export const fkEdge = (input: FkEdgeInput): EdgeDefinition => {
+export function fkEdge(input: FkEdgeInput & { to: EntityKey }): EdgeDefinition;
+export function fkEdge(input: FkEdgeInput): DeferredFkEdge;
+export function fkEdge(input: FkEdgeInput): EdgeDefinition | DeferredFkEdge {
+  if (input.to === undefined) return { __deferredFkEdge: true, input };
+  return buildFkEdge(input, input.to);
+}
+
+/** Resolves a deferred `fkEdge` against its enclosing entity key. */
+export const resolveFkEdge = (
+  edge: EdgeDefinition | DeferredFkEdge,
+  ownerKey: EntityKey,
+): EdgeDefinition =>
+  "__deferredFkEdge" in edge ? buildFkEdge(edge.input, ownerKey) : edge;
+
+const buildFkEdge = (input: FkEdgeInput, to: EntityKey): EdgeDefinition => {
   const {
     column: storageColumn,
     from,
-    to,
     partitioned,
     constrained = true,
     ordinary,
@@ -435,6 +454,43 @@ export const linkEdge = <
     },
   });
 };
+
+/** Immutable SourceOrderObservation history edge preserving its original target UUID. */
+export const sourceOrderObservationEdge = (
+  column: `SourceOrderObservation.${string}`,
+) =>
+  fkEdge({
+    column,
+    from: "row:SourceOrderObservation",
+    ownership: {
+      kind: "excluded",
+      reason: "Immutable source extraction history.",
+    },
+    toEnd: {
+      role: "history",
+      label: "source order observations",
+      description:
+        "The original source owner of an immutable source extraction.",
+      liveness: {
+        kind: "allow-target-deleted",
+        reason:
+          "Immutable observation history retains its original subject UUID through deletion and merge.",
+      },
+    },
+    order: 1,
+    onDelete: {
+      code: "preserve-source-observation",
+      effect: "preserve",
+      description:
+        "Immutable extraction history retains its original subject UUID and tombstone without being repointed.",
+    },
+    onMerge: {
+      code: "preserve-source-observation",
+      effect: "preserve",
+      description:
+        "Immutable extraction history retains its original subject UUID and tombstone without being repointed.",
+    },
+  });
 
 /** A module registers these values directly in its `edges` array. */
 const defineEdge = <const D extends EdgeDefinition>(

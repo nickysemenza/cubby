@@ -1127,6 +1127,8 @@ export function renderSwiftModels(
           for (const token of namedTypes(source)) visit(token);
         };
         for (const root of roots) visit(root);
+        for (const [alias, target] of canonical)
+          if (reached.has(target)) reached.add(alias);
         return emitModels(reached);
       },
     };

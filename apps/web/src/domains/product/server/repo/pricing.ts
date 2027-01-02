@@ -216,18 +216,8 @@ export const resolveProductPriceField = (
     assignmentAllowed: !service,
     ...(service ? { emptyReason: "not_applicable" as const } : {}),
     fallbackValue,
-    source: service
-      ? "not applicable to services"
-      : pricing.derivedPrice !== null
-        ? "average paid per item"
-        : recorded
-          ? recorded.estimated
-            ? "saved price estimate"
-            : "saved price"
-          : "no valuation price",
     sourceEntity: fallbackSource,
     fallbackSource,
-    matchesFallback: false,
     canReset: false,
   };
 };

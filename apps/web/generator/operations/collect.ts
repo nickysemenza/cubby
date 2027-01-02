@@ -58,6 +58,7 @@ type Contract = {
   ops: Record<string, ContractMember>;
   exposure?: "capability" | "view" | "internal";
   mcpToolGroup?: string;
+  browserDomain?: false;
 };
 export type LoadedContract = {
   exportName: string;

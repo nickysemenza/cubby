@@ -754,22 +754,6 @@ const compileChains = (
           maxDepth: declared.maxDepth,
         };
       }
-      let labelWhen: GeneratedChainRung<string>["labelWhen"] = null;
-      if (rung.labelWhen) {
-        const when = rung.labelWhen;
-        const condition = target.fieldModel.storage.find(
-          ({ key }) => key === when.field,
-        );
-        if (condition === undefined || !sqlWord.test(when.value))
-          throw new EntityDeclarationError(
-            `${at}.labelWhen needs a stored ${target.key} field and a plain-word value.`,
-          );
-        labelWhen = {
-          column: condition.column,
-          value: when.value,
-          label: when.label,
-        };
-      }
       const explain =
         rung.explain ?? (rung.reads === "self" ? "reference" : "record");
       const explains = explain === "record" ? target.key : own.reference;
@@ -785,8 +769,6 @@ const compileChains = (
         field: rung.field,
         column: stored.column,
         reference: stored.reference,
-        label: rung.label,
-        labelWhen,
         blocks: rung.blocks === true,
         explains,
       };

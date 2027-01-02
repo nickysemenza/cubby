@@ -1,5 +1,5 @@
 import { productFieldEnvelopeSchemas } from "./generated/entity-field-envelopes.product.gen";
-import { readSchemas as usdaReadSchemas } from "./entity-definitions/17-usda-food.entity";
+import usdaFoodEntity from "./entity-definitions/17-usda-food.entity";
 import { dataTypeEnum, fdcId, foodLookupParam } from "@cubby/schemas/usda-food";
 import { z } from "zod";
 import {
@@ -9,6 +9,8 @@ import {
 } from "./pagination";
 import { generatedEntitySort } from "./generated/entity-sort.gen";
 import type { GeneratedEntitySortField } from "./generated/entity-sort.gen";
+
+const usdaReadSchemas = usdaFoodEntity.readSchemas;
 
 export type USDAFoodSortField = GeneratedEntitySortField<"usda-food">;
 

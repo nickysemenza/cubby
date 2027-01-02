@@ -135,10 +135,6 @@ export const coachingContract = defineContract(
       invalidates: COACHING_INVALIDATES,
     }),
     listCheckIns: query({
-      native: {
-        method: "coachingCheckIns",
-        doc: "List persisted weekly coaching check-in proposals and decisions for a member.",
-      },
       piRisk: "never",
       input: listCoachingCheckInsInputSchema,
       output: listCoachingCheckInsOutSchema,

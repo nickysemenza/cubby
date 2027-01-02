@@ -76,7 +76,6 @@ describe("product category hierarchy", () => {
 
     expect(await readResolution(parent.id)).toMatchObject({
       mode: "none",
-      source: "Set on this category",
       value: null,
     });
     expect(await readResolution(child.id)).toMatchObject({
@@ -340,7 +339,6 @@ describe("product category hierarchy", () => {
       storedValue: "tools",
       value: "tools",
       fallbackValue: "books",
-      matchesFallback: false,
       canReset: false,
     });
     for (const feature of ["books", null] as const) {
@@ -493,7 +491,6 @@ describe("product category hierarchy", () => {
       storedValue: true,
       value: true,
       fallbackValue: false,
-      matchesFallback: false,
       canReset: true,
     });
     expect(await resolution(inheriting.output.id)).toMatchObject({

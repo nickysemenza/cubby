@@ -42,10 +42,6 @@ export const diaryContract = defineContract(
       invalidates: ["meal"],
     }),
     savePreparation: mutation({
-      native: {
-        method: "saveDiaryPreparation",
-        doc: "Serve new portions of an existing batch and edit its yield, note, or shared grams together. Use logDiaryRecipe to log eating.",
-      },
       note: "Serve leftover portions in a diary slot and create the meal only if a serving needs it.",
       command: { label: "Save leftover portions", confirmation: null },
       input: schemas.diarySavePreparationInput,
