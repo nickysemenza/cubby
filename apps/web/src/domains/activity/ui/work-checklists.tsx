@@ -134,15 +134,6 @@ function TypeChecklistDetail({ item }: { item: WorkChecklistType }) {
         >
           View {item.label.toLowerCase()} in All records
         </Link>
-        {item.entity !== "usda-food" ? (
-          <Link
-            to="/system/quality"
-            search={{ view: "rubric", entity: item.entity }}
-            className="text-muted-foreground hover:text-foreground hover:underline"
-          >
-            Inspect rule conditions
-          </Link>
-        ) : null}
       </div>
     </div>
   );

@@ -27,33 +27,29 @@ test("Work keeps decisions and other queues reachable across reloads", async ({
   ).toBeVisible();
 });
 
-test("Quality drills into a type's rules, checks a record and returns to the scorecard", async ({
+test("Retired quality and reconciliation views redirect to Work Checklists and Purchases while keeping system tools", async ({
   page,
 }) => {
-  await createProduct(page, "Rubric kettle");
+  await createProduct(page, "Checklist kettle");
+  await gotoAuthenticatedPage(page, "/system/quality?view=scorecard");
+  await expect(page).toHaveURL(/\/work\?tab=checklists/);
+  const productsToggle = page.getByRole("button", { name: /^Products$/ });
+  await expect(productsToggle).toBeVisible();
+  await productsToggle.click();
+  await expect(page.getByText("View products in All records")).toBeVisible();
+
+  await gotoAuthenticatedPage(page, "/system/quality?view=rubric");
+  await expect(page).toHaveURL(/\/work\?tab=checklists/);
+
   await gotoAuthenticatedPage(page, "/system/quality");
-  const table = page.getByRole("table", { name: "Entity scorecard" });
-  const night = page.getByText("No quality snapshot was retained for tonight.");
-  await expect(night.or(table)).toBeVisible();
-  if (await night.isVisible()) {
-    await page.getByRole("button", { name: /Refresh/ }).click();
-    await expect(table).toBeVisible();
-  }
-  // A background refresh can reorder the virtualized rows before the click.
-  const filter = page.getByRole("textbox", { name: /Filter entities/ });
-  await filter.fill("Product");
+  await expect(page.getByRole("button", { name: "Integrity" })).toBeVisible();
   await expect(
-    table.getByRole("link", { name: "Cookbook", exact: true }),
-  ).toHaveCount(0);
-  await table.getByRole("link", { name: /^products?$/i }).click();
-  const rules = page.getByRole("table", { name: "Products quality checks" });
-  await expect(rules).toContainText("Applies");
-  await page.getByRole("combobox", { name: "Check a record" }).click();
-  await page.getByRole("option", { name: /Rubric kettle/ }).click();
-  await expect(page).toHaveURL(/record=PRD-/);
-  await expect(
-    rules.getByRole("columnheader", { name: "Result" }),
+    page.getByRole("button", { name: "External IDs" }),
   ).toBeVisible();
-  await page.getByText("Scorecard", { exact: true }).click();
-  await expect(table).toBeVisible();
+  await expect(page.getByRole("button", { name: "Lineage" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Scorecard" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Rubric" })).toHaveCount(0);
+
+  await gotoAuthenticatedPage(page, "/system/background?view=reconciliation");
+  await expect(page).toHaveURL(/\/purchases/);
 });

@@ -4,6 +4,7 @@ import { RouteErrorComponent, RoutePending } from "#web/route-chrome";
 import { BackgroundWorkRoutePage } from "#web/route-page/system/ui/pages/background-work-page";
 import {
   backgroundSearchSchema,
+  redirectTargetForBackground,
   resolveBackgroundView,
 } from "~/domains/system/ui/background/background-search";
 import { ensureEntityMetadata } from "~/entity/metadata";
@@ -14,14 +15,6 @@ import { pageTitle } from "~/lib/page-title";
 
 const VIEW_ENTITIES = {
   mail: ["email", "vendor", "vendorAccount", "purchase", "run"] as const,
-  reconciliation: [
-    "purchase",
-    "vendor",
-    "email",
-    "shopOrder",
-    "financialTransaction",
-    "run",
-  ] as const,
   providers: [] as const,
   retailers: [
     "vendorAccount",
@@ -39,7 +32,7 @@ export const Route = createFileRoute("/_authenticated/system/background")({
     const view = resolveBackgroundView(search);
     if (!view) {
       // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
-      throw redirect({ to: "/work", replace: true });
+      throw redirect({ ...redirectTargetForBackground(search), replace: true });
     }
     await Promise.all(
       VIEW_ENTITIES[view].map((entity) =>
@@ -56,7 +49,7 @@ export const Route = createFileRoute("/_authenticated/system/background")({
       void context.queryClient.prefetchQuery(
         purchaseImport.mailCoverage.queryOptions({}),
       );
-    } else if (deps.view === "reconciliation" || deps.view === "providers") {
+    } else if (deps.view === "providers") {
       void context.queryClient.prefetchQuery(
         observability.sourcesOverview.queryOptions({}),
       );

@@ -2,7 +2,7 @@ import { mailCoverageView } from "@cubby/schemas/mail-coverage";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { z } from "zod";
 
-import { redirectSearchFromSources } from "~/domains/system/ui/background/background-search";
+import { redirectFromSources } from "~/domains/system/ui/background/background-search";
 
 const legacySourcesSearch = z.object({
   view: z
@@ -20,19 +20,8 @@ const legacySourcesSearch = z.object({
 export const Route = createFileRoute("/_authenticated/system/sources")({
   validateSearch: legacySourcesSearch,
   beforeLoad: ({ search }) => {
-    const targetSearch = redirectSearchFromSources(search);
-    if (targetSearch) {
-      // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
-      throw redirect({
-        to: "/system/background",
-        search: targetSearch,
-        replace: true,
-      });
-    }
+    const target = redirectFromSources(search);
     // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
-    throw redirect({
-      to: "/work",
-      replace: true,
-    });
+    throw redirect({ ...target, replace: true });
   },
 });

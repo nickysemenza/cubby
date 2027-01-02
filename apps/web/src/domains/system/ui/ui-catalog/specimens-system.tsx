@@ -12,10 +12,7 @@ import {
 import { FreshnessStrip } from "~/domains/system/ui/freshness-strip";
 import { CodeLink, Count, Pct } from "~/domains/system/ui/quality/shared";
 import { GoogleCalendarSyncPanel } from "~/domains/system/ui/sources/google-calendar-sync";
-import {
-  AttachmentSearch,
-  BankBalanceSheet,
-} from "~/domains/system/ui/sources/intake-ledgers";
+import { AttachmentSearch } from "~/domains/system/ui/sources/intake-ledgers";
 import {
   HouseholdFacts,
   OwnedValue,
@@ -370,17 +367,6 @@ function SourceSyncsSpecimen() {
 function IntakeLedgersSpecimen() {
   return (
     <div className="grid min-w-0 gap-6">
-      <BankBalanceSheet
-        bank={{
-          declaredRows: 200,
-          retainedMemberships: 198,
-          uniqueOccurrences: 190,
-          acceptedTransactions: 185,
-          allocatedPurchases: 170,
-          heldOrReviewCount: 2,
-          unmatchedCount: 3,
-        }}
-      />
       <AttachmentSearch
         attachments={{
           totalImages: 60,

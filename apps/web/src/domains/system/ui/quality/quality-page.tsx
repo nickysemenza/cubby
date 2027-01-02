@@ -1,4 +1,3 @@
-import type { ScoredEntity } from "@cubby/schemas/data-quality";
 import type { ProjectionFreshness } from "@cubby/schemas/work-status";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
@@ -23,16 +22,12 @@ import { FreshnessStrip } from "../freshness-strip";
 import { ExternalIdsPane } from "./external-ids-pane";
 import { LineagePane } from "./lineage-pane";
 import type { QualityView } from "./quality-search";
-import { RubricPane } from "./rubric-pane";
-import { ScorecardPane } from "./scorecard-pane";
 import type { QualityData } from "./shared";
 
 const VIEWS = [
-  { value: "scorecard", label: "Scorecard" },
-  { value: "rubric", label: "Rubric" },
+  { value: "integrity", label: "Integrity" },
   { value: "external-ids", label: "External IDs" },
   { value: "lineage", label: "Lineage" },
-  { value: "integrity", label: "Integrity" },
 ] as const satisfies readonly { value: QualityView; label: string }[];
 
 function Pane({
@@ -41,20 +36,18 @@ function Pane({
   revision,
   quietHours,
 }: {
-  view: QualityView;
+  view: Exclude<QualityView, "integrity">;
   data: QualityData;
   revision: string | null;
   quietHours: boolean;
 }) {
   switch (view) {
-    case "external-ids":
-      return <ExternalIdsPane data={data} />;
     case "lineage":
       return (
         <LineagePane data={data} revision={revision} quietHours={quietHours} />
       );
     default:
-      return <ScorecardPane data={data} />;
+      return <ExternalIdsPane data={data} />;
   }
 }
 
@@ -210,27 +203,24 @@ function ProjectionFreshnessStrip({ enabled }: { enabled: boolean }) {
 }
 
 /**
- * `/system/quality`: the quality rollups behind one snapshot strip, switched
- * by `view`. The integrity graph and the rubric read their own source and never
- * wait on the snapshot.
+ * `/system/quality`: data integrity checks, external ID coverage, and field
+ * lineage behind one view switcher. Integrity reads its own source and never
+ * waits on the quality snapshot.
  */
 export function QualityPage({
-  view = "scorecard",
+  view = "integrity",
   onViewChange,
-  entity,
-  record,
 }: {
   view?: QualityView;
   onViewChange: (view: QualityView) => void;
-  entity?: ScoredEntity;
-  record?: string;
 }) {
   const [mountedAt] = useState(Date.now);
   const now = useDisplayNow() ?? mountedAt;
   const queryClient = useQueryClient();
-  const read = useQuery(
-    observability.qualityOverview.queryOptions({ preferSnapshot: true }),
-  );
+  const read = useQuery({
+    ...observability.qualityOverview.queryOptions({ preferSnapshot: true }),
+    enabled: view !== "integrity",
+  });
   const refresh = useMutation({
     mutationFn: () =>
       observability.qualityOverview.call({ forceRefresh: true }),
@@ -281,12 +271,6 @@ export function QualityPage({
       />
       {view === "integrity" ? (
         <EntityIntegrityTab />
-      ) : view === "rubric" ? (
-        <RubricPane
-          entity={entity}
-          record={record}
-          scorecard={overview?.data?.entityScorecard}
-        />
       ) : !overview ? (
         read.isError ? (
           <QueryError query={read} title="data quality" />

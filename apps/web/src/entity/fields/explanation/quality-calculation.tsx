@@ -2,7 +2,6 @@ import {
   dataCheck,
   dataCheckEssential,
   dataCheckPresentation,
-  scoredEntities,
 } from "@cubby/schemas/data-quality";
 import { displayImagesField } from "@cubby/schemas/display-images";
 import type { Entity } from "@cubby/schemas/entity";
@@ -150,7 +149,6 @@ export function QualityCalculation({
     trigger: ReactNode;
   }) => ReactNode;
 }) {
-  const scored = scoredEntities.find((kind) => kind === entity);
   const [filter, setFilter] = useState<"all" | ExplainedCheck["state"]>("all");
   const metadata = useEntityMetadata(entity);
   const plugin = useEntityWebPlugin(entity);
@@ -523,16 +521,14 @@ export function QualityCalculation({
           {exempt > 0 ? ` · ${exempt} exempt` : null}
           {` · Rules v${revision}`}
         </span>
-        {scored ? (
-          <Link
-            className="text-link hover:underline"
-            to="/system/quality"
-            search={{ view: "rubric", entity: scored, record: entityId }}
-            onClick={onClose}
-          >
-            See every check and rule
-          </Link>
-        ) : null}
+        <Link
+          className="text-link hover:underline"
+          to="/work"
+          search={{ tab: "checklists" }}
+          onClick={onClose}
+        >
+          See every check and rule
+        </Link>
         <span>
           Values read <DateDisplay timestamp={evaluatedAt} />
         </span>
