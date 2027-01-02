@@ -570,11 +570,6 @@ export const nativeCoverage = {
       "Attaching products to an order is reviewed on web.",
     ),
   },
-  /**
-   * `implemented` slots are the generated `ImplementedListSlotID`, which `ListSlotRegistry`
-   * (`apps/apple/CubbyFeatures/Sources/CubbyRecordLists/SpecialistListViews.swift`) switches over; `ownedElsewhere` ones are
-   * covered by the generic list's own affordances and never selectable as a slot.
-   */
   /** Structured-field editors stay on web; native retains their read-only summaries. */
   structuredField: {
     "expense.sourceClaims": handoff(
@@ -629,6 +624,11 @@ export const nativeCoverage = {
       "Import agent instructions are edited on web.",
     ),
   },
+  /**
+   * `implemented` slots are the generated `ImplementedListSlotID`, which `ListSlotRegistry`
+   * (`apps/apple/CubbyFeatures/Sources/CubbyRecordLists/SpecialistListViews.swift`) switches over; `ownedElsewhere` ones are
+   * covered by the generic list's own affordances and never selectable as a slot.
+   */
   listSlot: {
     "task.maintenance": handoff(
       { query: { view: "maintenance" }, label: "Open Maintenance on web" },

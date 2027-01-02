@@ -7,7 +7,11 @@ import {
 } from "./identifiers";
 import { contributionRole } from "./ledger-party-fields";
 import { MAX_PAGE_SIZE, sortDirection } from "./pagination";
-import { plotDateSchema, plotGranularitySchema } from "./plot-primitives";
+import {
+  plotDateSchema,
+  plotGranularitySchema,
+  validatePlotDateOrder,
+} from "./plot-primitives";
 
 export const expensePlotMetricIdSchema = z.enum([
   "expense.spending_net",
@@ -90,13 +94,7 @@ export const plotExpenseRowsInputSchema = z
     sortDirection: sortDirection.default("desc"),
   })
   .superRefine((input, ctx) => {
-    if (input.dateFrom > input.dateTo) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["dateTo"],
-        message: "dateTo must be on or after dateFrom",
-      });
-    }
+    validatePlotDateOrder(input, ctx);
     if (input.bucketKey && !input.granularity) {
       ctx.addIssue({
         code: "custom",

@@ -501,12 +501,7 @@ export const buildFieldModelSchemas = <InlineFilter = unknown>(
        * back to its hero stats and first detail section.
        */
       preview: flag(false),
-    })
-    .transform(({ columnId, listOrder, ...display }) => ({
-      ...display,
-      columnId: columnId,
-      listOrder: listOrder,
-    }));
+    });
 
   const entityFieldProvenanceSourceMetadataSchema = z.union([
     z.strictObject({
@@ -1308,20 +1303,6 @@ export const buildFieldModelSchemas = <InlineFilter = unknown>(
           .map((field) => field.key),
       };
     });
-
-  /**
-   * Browser route ownership. `list` / `detail` `true` generates the page
-   * module (`routes/_authenticated/<stem>.index.tsx` / `.$<detailParam>.tsx`)
-   * over the generic list/detail renderers; `null` keeps that file
-   * hand-written. `detail.query` is `(shortcode: string) => queryOptions` for
-   * an entity outside the kernel detail roster (image). `create` is how a
-   * record is made from the list: a create contract and capture intent infer
-   * `"dialog"`, putting `?create=true` in the list's search schema.
-   * `createOverride: "page"` links a hand-written `<stem>.new.tsx` as
-   * `routes.new`; `createOverride: null` omits the generic entry point.
-   * `basePath` is one or more lowercase slug segments joined by `/`
-   * (`garden/plantings`); route module filenames join them with `.`.
-   */
 
   return {
     entityFieldMetadataSchema,

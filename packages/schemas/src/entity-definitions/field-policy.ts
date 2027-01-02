@@ -118,26 +118,8 @@ export const recordBaseFields = <const Schema extends z.ZodType>(
   timestamps?: { list?: false; detail?: false; format?: "timestamp" },
 ): [
   ReturnType<typeof idField<Schema>>,
-  ReturnType<typeof timestampField<"createdAt">>,
-  ReturnType<typeof timestampField<"updatedAt">>,
-  { output: false; key: "shortcode"; kind: "text" },
-  { output: false; key: "deletedAt"; kind: "timestamp"; nullable: true },
-] => [
-  idField(idSchema),
-  timestampField("createdAt", timestamps),
-  timestampField("updatedAt", timestamps),
-  {
-    output: false,
-    key: "shortcode",
-    kind: "text",
-  },
-  {
-    output: false,
-    key: "deletedAt",
-    kind: "timestamp",
-    nullable: true,
-  },
-];
+  ...ReturnType<typeof softDeleteAuditTail>,
+] => [idField(idSchema), ...softDeleteAuditTail(timestamps)];
 
 /** An ordinary stored reference inherits its target from the field; explicit null opts out. */
 export const storedReference = (
@@ -271,17 +253,44 @@ export const aliasesField = <const Display extends Record<string, unknown>>(
 });
 
 /** Hidden audit timestamps plus storage-only shortcode and soft-delete columns. */
-export const softDeleteAuditTail = (): [
+export const softDeleteAuditTail = (
+  timestamps: { list?: false; detail?: false; format?: "timestamp" } = {
+    detail: false,
+    list: false,
+  },
+): [
   ReturnType<typeof timestampField<"createdAt">>,
   ReturnType<typeof timestampField<"updatedAt">>,
   { output: false; key: "shortcode"; kind: "text" },
   { output: false; key: "deletedAt"; kind: "timestamp"; nullable: true },
 ] => [
-  timestampField("createdAt", { detail: false, list: false }),
-  timestampField("updatedAt", { detail: false, list: false }),
+  timestampField("createdAt", timestamps),
+  timestampField("updatedAt", timestamps),
   { output: false, key: "shortcode", kind: "text" },
   { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
 ];
+
+export const inheritedFieldExplanationPaths = <F extends string>(field: F) => ({
+  projections: {
+    list: field,
+    detail: field,
+    summary: field,
+  },
+  sourceDependencies: [
+    {
+      path: `fields.${field}.result.decision.provenance.source`,
+      label: "Source",
+    },
+    {
+      path: `fields.${field}.current.assignment.value`,
+      label: "Stored override",
+    },
+    {
+      path: `fields.${field}.current.controls.reset.preview.result.decision.outcome.value`,
+      label: "Inherited value",
+    },
+  ],
+});
 
 const inheritanceMode = z.enum(["inherit", "explicit"]);
 

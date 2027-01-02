@@ -142,12 +142,6 @@ export const defineProblem = <T extends ProblemDefinitionInput>(
   definition: T,
 ): T & Pick<ProblemQuery, "presenter" | "quality"> => {
   if (
-    definition.source.kind === "entity" &&
-    definition.source.filters == null
-  ) {
-    throw new Error(`Entity problem "${definition.key}" must declare filters`);
-  }
-  if (
     definition.source.kind === "derived" &&
     definition.source.operations.length === 0
   ) {

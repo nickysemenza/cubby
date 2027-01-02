@@ -1257,12 +1257,6 @@ const entity = defineEntity(
           columnId: "source",
           deriveSchema: true,
           schemaFromRead: true,
-          options: [
-            { value: "own", label: "Own" },
-            { value: "catalog", label: "Catalog" },
-            { value: "unknown", label: "Unknown" },
-            { value: "screenshot", label: "Screenshot" },
-          ],
         },
         {
           columnId: "captureAttribution",

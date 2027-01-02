@@ -38,17 +38,17 @@ const columnClassificationPolicies = {
   },
 } as const;
 type ColumnClassificationPolicyId = keyof typeof columnClassificationPolicies;
-type ColumnPolicyId = ColumnClassificationPolicyId;
 
 export type ClassificationPolicyId =
   | DeclaredClassificationPolicyId
-  | ColumnPolicyId;
+  | ColumnClassificationPolicyId;
 
-export const columnClassificationPolicy = (id: ColumnPolicyId) =>
+export const columnClassificationPolicy = (id: ColumnClassificationPolicyId) =>
   columnClassificationPolicies[id];
 
-const isColumnPolicy = (id: ClassificationPolicyId): id is ColumnPolicyId =>
-  id in columnClassificationPolicies;
+const isColumnPolicy = (
+  id: ClassificationPolicyId,
+): id is ColumnClassificationPolicyId => id in columnClassificationPolicies;
 
 type FieldDeclaration = Readonly<{
   field: string;

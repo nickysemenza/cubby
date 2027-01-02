@@ -9,6 +9,7 @@ import {
 } from "./email-relationship-inputs";
 import type { ColorToken, EnumIcon } from "@cubby/schemas/values/enum-palette";
 import { CURRENT_MEMBER_FILTER } from "@cubby/schemas/values/filter";
+import { capitalize } from "@cubby/schemas/values/text-case";
 import { z } from "zod";
 import { dateTime } from "../codec";
 import {
@@ -83,7 +84,7 @@ const stageOptions = mailboxClassificationStage.options.map((value) => ({
 }));
 const statusOptions = emailStatus.options.map((value) => ({
   value,
-  label: value[0]!.toUpperCase() + value.slice(1),
+  label: capitalize(value),
   ...STATUS_PRESENTATION[value],
 }));
 
@@ -292,7 +293,6 @@ export default defineEntity(
         },
       }),
     ],
-    // Preserve processing UUIDs and existing writers until the contract migration.
     presentation: {
       titleField: "displayName",
       domain: "purchases",
@@ -1140,13 +1140,11 @@ export default defineEntity(
           columnId: "classification",
           placeholder: "Filter by Relevance...",
           deriveSchema: true,
-          options: relevanceOptions,
         },
         {
           columnId: "classificationStage",
           placeholder: "Filter by Relevance stage...",
           deriveSchema: true,
-          options: stageOptions,
         },
         {
           columnId: "classificationReason",
@@ -1158,7 +1156,6 @@ export default defineEntity(
         {
           columnId: "status",
           deriveSchema: true,
-          options: statusOptions,
         },
         {
           columnId: "mailboxId",
@@ -1191,7 +1188,6 @@ export default defineEntity(
         {
           columnId: "linkState",
           derived: "scopeLinkState",
-          options: linkStateOptions,
         },
         {
           columnId: "purchaseId",
@@ -1253,7 +1249,6 @@ export default defineEntity(
           columnId: "importOutcome",
           label: "Import",
           deriveSchema: true,
-          options: importOutcomeOptions,
         },
         {
           columnId: "reviewConflict",

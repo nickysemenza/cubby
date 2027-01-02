@@ -1143,13 +1143,19 @@ export type SaveCoachingProgramOut = z.infer<
   typeof saveCoachingProgramOutSchema
 >;
 
+const orderedDateRange = [
+  (v: { from?: string; to?: string }) =>
+    v.from == null || v.to == null || v.from <= v.to,
+  "from must be on or before to",
+] as const;
+
 export const listCoachingDayReviewsInputSchema = z
   .object({
     memberId: ledgerPartyShortcode.optional(),
     from: plainDate,
     to: plainDate,
   })
-  .refine((v) => v.from <= v.to, "from must be on or before to");
+  .refine(...orderedDateRange);
 export type ListCoachingDayReviewsInput = z.infer<
   typeof listCoachingDayReviewsInputSchema
 >;
@@ -1255,10 +1261,7 @@ export const recomputeCoachingInputSchema = z
     from: plainDate.optional(),
     to: plainDate.optional(),
   })
-  .refine(
-    (v) => v.from == null || v.to == null || v.from <= v.to,
-    "from must be on or before to",
-  );
+  .refine(...orderedDateRange);
 export type RecomputeCoachingInput = z.infer<
   typeof recomputeCoachingInputSchema
 >;
@@ -1283,10 +1286,7 @@ export const readCoachingSummaryInputSchema = z
     to: plainDate.optional(),
     includeBenchmarks: z.boolean().default(true),
   })
-  .refine(
-    (v) => v.from == null || v.to == null || v.from <= v.to,
-    "from must be on or before to",
-  );
+  .refine(...orderedDateRange);
 export type ReadCoachingSummaryInput = z.infer<
   typeof readCoachingSummaryInputSchema
 >;
@@ -1321,10 +1321,7 @@ export const readCoachingHistoryInputSchema = z
     limit: z.number().int().min(1).max(500).default(100),
     cursor: z.string().trim().min(1).max(512).optional(),
   })
-  .refine(
-    (v) => v.from == null || v.to == null || v.from <= v.to,
-    "from must be on or before to",
-  );
+  .refine(...orderedDateRange);
 export type ReadCoachingHistoryInput = z.infer<
   typeof readCoachingHistoryInputSchema
 >;
@@ -1420,7 +1417,7 @@ export const deleteCoachingHistoryBatchInputSchema = z.object({
         from: plainDate,
         to: plainDate,
       })
-      .refine((v) => v.from <= v.to, "from must be on or before to"),
+      .refine(...orderedDateRange),
   ]),
 });
 export type DeleteCoachingHistoryBatchInput = z.infer<

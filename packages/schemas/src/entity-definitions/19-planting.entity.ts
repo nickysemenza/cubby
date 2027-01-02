@@ -480,11 +480,6 @@ const entity = defineEntity(
         },
         {
           columnId: "status",
-          options: [
-            { value: "planned", label: "Planned" },
-            { value: "growing", label: "Growing" },
-            { value: "finished", label: "Finished" },
-          ],
           deriveSchema: true,
         },
         {

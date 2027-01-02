@@ -314,10 +314,6 @@ export type ImageProcessingTerminalResult = z.infer<
   typeof imageProcessingTerminalResult
 >;
 
-/**
- * Read projection shared by galleries, covers, logos, summaries, and MCP.
- */
-
 const imageProcessingStatus = z
   .object({
     cutout: imageDerivativeStatus.nullable(),

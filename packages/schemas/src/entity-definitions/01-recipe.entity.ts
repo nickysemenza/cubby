@@ -1616,11 +1616,6 @@ const entity = defineEntity(
             { table: "Recipe", from: "id", to: "id" },
           ]),
           {
-            table: "RecipeSection",
-            match: { recipeId: "id" },
-            columns: ["deletedAt", "instructions"],
-          },
-          {
             table: "RecipeSectionIngredient",
             match: { recipeSectionId: "id" },
             path: [{ table: "RecipeSection", from: "id", to: "recipeId" }],

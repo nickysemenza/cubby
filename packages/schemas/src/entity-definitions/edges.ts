@@ -280,6 +280,17 @@ export const resolveFkEdge = (
 ): EdgeDefinition =>
   "__deferredFkEdge" in edge ? buildFkEdge(edge.input, ownerKey) : edge;
 
+function resolveInverse(
+  inverse: string | { key?: string; cardinality?: "one" | "many" } | undefined,
+  defaultKey: string,
+): { inverseKey: string; inverseCardinality: "one" | "many" } {
+  const inverseKey =
+    typeof inverse === "string" ? inverse : (inverse?.key ?? defaultKey);
+  const inverseCardinality =
+    typeof inverse === "object" ? (inverse.cardinality ?? "many") : "many";
+  return { inverseKey, inverseCardinality };
+}
+
 const buildFkEdge = (input: FkEdgeInput, to: EntityKey): EdgeDefinition => {
   const {
     column: storageColumn,
@@ -304,14 +315,10 @@ const buildFkEdge = (input: FkEdgeInput, to: EntityKey): EdgeDefinition => {
     (partitioned
       ? { kind: "identity", column: storageColumn }
       : { kind: "entity", entity: entitySchema.parse(from) });
-  const inverseKey =
-    typeof input.inverse === "string"
-      ? input.inverse
-      : (input.inverse?.key ?? `${to}.incoming.${storageColumn}`);
-  const inverseCardinality =
-    typeof input.inverse === "object"
-      ? (input.inverse.cardinality ?? "many")
-      : "many";
+  const { inverseKey, inverseCardinality } = resolveInverse(
+    input.inverse,
+    `${to}.incoming.${storageColumn}`,
+  );
   const resolvedFromPolicies = !fromPolicies
     ? { delete: unsupported(), merge: unsupported() }
     : "kind" in fromPolicies
@@ -393,14 +400,10 @@ export const linkEdge = <
 ) => {
   const { linkKind, from, to, note } = input;
   const key = input.key ?? `EntityLink[${linkKind}]`;
-  const inverseKey =
-    typeof input.inverse === "string"
-      ? input.inverse
-      : (input.inverse?.key ?? `${key}.inverse`);
-  const inverseCardinality =
-    typeof input.inverse === "object"
-      ? (input.inverse.cardinality ?? "many")
-      : "many";
+  const { inverseKey, inverseCardinality } = resolveInverse(
+    input.inverse,
+    `${key}.inverse`,
+  );
   return defineEdge({
     key,
     from,

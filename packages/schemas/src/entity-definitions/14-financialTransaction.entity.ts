@@ -636,12 +636,6 @@ const entity = defineEntity(
             kind: "relation",
             sources: [{ label: "Settlement references" }],
           },
-          // "Source" reproduces the list column's existing header text (its
-          // `display.columnId` alias below). One label serves both surfaces,
-          // so the detail page's overview heading for this field (which has
-          // no override `label` of its own in financial-transaction-detail.tsx)
-          // changes from "References" to "Source" as an accepted consequence
-          // — same as accountId's "Account ID" -> "Account" ripple.
           control: { kind: "specialized", renderer: "source-refs" },
           // Cells print the server-composed "source: id" text: a resolved
           // envelope carries the raw ref objects, which never read as text.

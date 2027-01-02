@@ -12,6 +12,7 @@ import {
 import { z } from "zod";
 import { dateTime } from "../codec";
 import {
+  DEVICE_INACTIVE_AFTER_DAYS,
   deviceInstallBundle,
   devicePushRegistration,
 } from "../device-fields.js";
@@ -399,8 +400,7 @@ export default defineEntity({
         provenance: "Last seen",
         explanation: {
           ruleId: "deviceInstall.inactive",
-          description:
-            "Not seen for 7 days, or never. Inactive installs are left out of active device counts.",
+          description: `Not seen for ${DEVICE_INACTIVE_AFTER_DAYS} days, or never. Inactive installs are left out of active device counts.`,
         },
       }),
       hiddenField("pushRegistered", z.boolean().default(false)),

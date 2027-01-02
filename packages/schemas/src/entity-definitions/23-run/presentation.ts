@@ -216,7 +216,6 @@ export const runPresentation = defineEntityPresentation({
     quickActions: ["retry", "resume"],
     titleSubtitle: true,
     rail: [{ field: "startedAt" }, { field: "chargedCost" }],
-    // Display images borrow from the vendor; they load as list media.
     // Automatic children of one kind fold into a batch row; member-started
     // and needs-you children always list on their own.
     tree: {

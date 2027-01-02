@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { ledgerPartyShortcode } from "./identifier-fields";
+import { ledgerPartyShortcode, sha256HexSchema } from "./identifier-fields";
 import { mailSearchProgress } from "./mailbox-research";
 import { syncActivityDay } from "./sync-activity";
 import { CREDIT_SOURCE_IDS, FUNDING_SOURCE_IDS } from "./values/ai/funding";
@@ -17,10 +17,7 @@ const mailSourceChange = z.discriminatedUnion("intent", [
   z.strictObject({
     intent: z.literal("pause"),
     revision: mailControlRevision.nullable(),
-    reviewRevision: z
-      .string()
-      .regex(/^[a-f0-9]{64}$/u)
-      .optional(),
+    reviewRevision: sha256HexSchema.optional(),
     reason: pauseReason,
   }),
   z.strictObject({ intent: z.literal("undo"), revision: mailControlRevision }),
