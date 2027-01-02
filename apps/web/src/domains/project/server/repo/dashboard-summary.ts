@@ -36,6 +36,7 @@ import {
 import { sumBy, uniq } from "es-toolkit";
 
 import { expenseDerivedCostRead } from "~/domains/expense/server/repo/expense-derived-read";
+import { effectiveExpenseProjectSql } from "~/domains/expense/server/repo/expense-inheritance";
 import { projectScaffold } from "~/domains/project/server/repo/lookup";
 import { effectiveTaskDueDateSql } from "~/domains/task/server/repo/helpers";
 import { taskScaffold } from "~/domains/task/server/repo/lookup";
@@ -307,9 +308,17 @@ export async function projectDashboardSummary(
           ),
         )
       : Promise.resolve(0),
-    // Expense.date is required; only Projects and Tasks can be hidden solely
-    // because their date is missing.
-    Promise.resolve(0),
+    dateFilterActive
+      ? countWhere(
+          db,
+          expense,
+          and(
+            notDeleted(expense),
+            scopedOrInbox(effectiveExpenseProjectSql()),
+            isNull(expense.date),
+          ),
+        )
+      : Promise.resolve(0),
     computeAttentionItems(db, { projectIds: ids }),
     expandedProjectIds.length > 0
       ? committedRead
@@ -356,9 +365,12 @@ export async function projectDashboardSummary(
   );
   const inScope = new Set(ids);
   const scopeRoots = ids.filter((id) => {
+    const seen = new Set<ProjectId>([id]);
     let parent = parentById.get(id);
     while (parent != null) {
       if (inScope.has(parent)) return false;
+      if (seen.has(parent)) return true;
+      seen.add(parent);
       parent = parentById.get(parent);
     }
     return true;

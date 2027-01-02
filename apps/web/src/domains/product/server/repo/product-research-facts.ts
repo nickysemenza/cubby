@@ -670,7 +670,11 @@ function ensureOnlyFactChanged(
       "Saving this fact would also change Product identifiers.",
     );
   const otherAssignments = (target: LockedTarget) =>
-    target.assignments.filter(({ field: key }) => key !== storageField[field]);
+    target.assignments.filter(
+      ({ field: key }) =>
+        key !== storageField[field] &&
+        !(field === "identifier" && key === "barcode"),
+    );
   if (
     JSON.stringify(otherAssignments(before)) !==
     JSON.stringify(otherAssignments(after))

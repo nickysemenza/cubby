@@ -95,7 +95,13 @@ async function linkedAccountShortcodes(
   const rows = await dbc
     .select({ shortcode: financialAccount.shortcode })
     .from(entityLink)
-    .innerJoin(financialAccount, eq(financialAccount.id, entityLink.toEntityId))
+    .innerJoin(
+      financialAccount,
+      and(
+        eq(financialAccount.id, entityLink.toEntityId),
+        notDeleted(financialAccount),
+      ),
+    )
     .where(
       and(
         eq(entityLink.fromEntityId, purchaseId),

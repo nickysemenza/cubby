@@ -126,14 +126,35 @@ export function hasPurchaseOrderEvidenceSql(alias: string): SQL {
   )`;
 }
 
+function hasLiveAllocationSql(alias: string): SQL {
+  const t = sql.identifier(alias);
+  return sql`EXISTS (
+    SELECT 1 FROM "FinancialTransactionAllocation" fa
+    JOIN "FinancialTransaction" ft
+      ON ft.id = fa."transactionId"
+      AND ${notDeleted("ft")}
+      AND ft.status <> ${financialTransactionStatus.enum.void}
+    WHERE fa."purchaseId" = ${t}.id AND ${notDeleted("fa")}
+  )`;
+}
+
+function emailHasNormalizedOrderKeySql(
+  emailAlias: string,
+  targetExpr: SQL,
+): SQL {
+  const e = sql.identifier(emailAlias);
+  return sql`EXISTS (
+    SELECT 1
+    FROM jsonb_array_elements_text(${e}."orderKeys") AS k(val)
+    WHERE ${normalizedOrderIdSql(sql`k.val`)} = ${targetExpr}
+  )`;
+}
+
 /** SQL predicate matching `isBankOnly`: has live allocation(s), no itemized lines, and no order evidence. */
 function isBankOnlyPurchaseSql(alias: string): SQL {
   const t = sql.identifier(alias);
   return sql`(
-    EXISTS (
-      SELECT 1 FROM "FinancialTransactionAllocation" fa
-      WHERE fa."purchaseId" = ${t}.id AND ${notDeleted("fa")}
-    ) AND NOT EXISTS (
+    ${hasLiveAllocationSql(alias)} AND NOT EXISTS (
       SELECT 1 FROM "Expense" ex
       WHERE ex."purchaseId" = ${t}.id AND ${notDeleted("ex")}
         AND ex."lineBasis" = ${expenseLineBasisSchema.enum.item_line}
@@ -231,10 +252,7 @@ export function buildPurchaseCandidatePairsSql(
         CASE WHEN p."orderId" IS NOT NULL THEN ${normP} ELSE '' END AS norm_order_id,
         ${effectivePurchaseTotalSql("p")} AS eff_total,
         ${firstBankRefundDateSql("p")} AS first_refund_date,
-        EXISTS (
-          SELECT 1 FROM "FinancialTransactionAllocation" fa
-          WHERE fa."purchaseId" = p.id AND ${notDeleted("fa")}
-        ) AS has_alloc
+        ${hasLiveAllocationSql("p")} AS has_alloc
       FROM "Purchase" p
       WHERE p.id = ANY(${uuidArrayParam(anchorIds)})
         AND ${activeGuard("p")}
@@ -255,13 +273,13 @@ export function buildPurchaseCandidatePairsSql(
       JOIN "Email" e ON e.id = src."emailId" AND ${notDeleted("e")}
     ),
     anchor_mail_keys AS MATERIALIZED (
-      SELECT DISTINCT aml."purchaseId", upper(btrim(k.val)) AS order_key
+      SELECT DISTINCT aml."purchaseId", ${normalizedOrderIdSql(sql`k.val`)} AS order_key
       FROM anchor_mail_links aml
       JOIN "Email" e ON e.id = aml."emailId" AND ${notDeleted("e")}
       CROSS JOIN LATERAL jsonb_array_elements_text(
         CASE WHEN jsonb_typeof(e."orderKeys") = 'array' THEN e."orderKeys" ELSE '[]'::jsonb END
       ) AS k(val)
-      WHERE btrim(k.val) <> ''
+      WHERE ${normalizedOrderIdSql(sql`k.val`)} <> ''
     ),
     anchor_tracking AS MATERIALIZED (
       SELECT DISTINCT s."purchaseId", ${shipmentTrackingComparisonKeySql(sql`s."trackingNumber"`)} AS tracking_num
@@ -302,7 +320,7 @@ export function buildPurchaseCandidatePairsSql(
       JOIN "Email" e
         ON ${notDeleted("e")}
         AND jsonb_typeof(e."orderKeys") = 'array'
-        AND e."orderKeys" ? a.norm_order_id
+        AND ${emailHasNormalizedOrderKeySql("e", sql`a.norm_order_id`)}
       JOIN LATERAL (
         SELECT epl."purchaseId" FROM "EmailPurchaseLink" epl
         WHERE epl."emailId" = e.id
@@ -330,7 +348,7 @@ export function buildPurchaseCandidatePairsSql(
       JOIN "Email" e
         ON ${notDeleted("e")}
         AND jsonb_typeof(e."orderKeys") = 'array'
-        AND e."orderKeys" ? amk.order_key
+        AND ${emailHasNormalizedOrderKeySql("e", sql`amk.order_key`)}
       JOIN LATERAL (
         SELECT epl."purchaseId" FROM "EmailPurchaseLink" epl
         WHERE epl."emailId" = e.id
@@ -394,10 +412,7 @@ export function buildPurchaseCandidatePairsSql(
       WHERE a.date IS NOT NULL
         AND (
           NOT a.has_alloc
-          OR NOT EXISTS (
-            SELECT 1 FROM "FinancialTransactionAllocation" fa
-            WHERE fa."purchaseId" = b.id AND ${notDeleted("fa")}
-          )
+          OR NOT ${hasLiveAllocationSql("b")}
         )
     ),
     cross_store_exact_window AS (
@@ -413,10 +428,7 @@ export function buildPurchaseCandidatePairsSql(
         AND a.eff_total > 0
         AND (
           NOT a.has_alloc
-          OR NOT EXISTS (
-            SELECT 1 FROM "FinancialTransactionAllocation" fa
-            WHERE fa."purchaseId" = b.id AND ${notDeleted("fa")}
-          )
+          OR NOT ${hasLiveAllocationSql("b")}
         )
         AND (
           a.has_alloc
@@ -431,10 +443,7 @@ export function buildPurchaseCandidatePairsSql(
         AND (
           (
             b."statedTotalMinor" = a.eff_total
-            AND NOT EXISTS (
-              SELECT 1 FROM "FinancialTransactionAllocation" fa
-              WHERE fa."purchaseId" = b.id AND ${notDeleted("fa")}
-            )
+            AND NOT ${hasLiveAllocationSql("b")}
           )
           OR ${effB} = a.eff_total
           OR (
@@ -522,10 +531,7 @@ export function buildPurchaseSplitChargeGroupsSql(
       WHERE ${activeGuard("p")}
         AND p.date IS NOT NULL
         AND ${targetAnchorPredicate}
-        AND NOT EXISTS (
-          SELECT 1 FROM "FinancialTransactionAllocation" fa
-          WHERE fa."purchaseId" = p.id AND ${notDeleted("fa")}
-        )
+        AND NOT ${hasLiveAllocationSql("p")}
     ),
     eligible_targets AS MATERIALIZED (
       SELECT id, "vendorId", date, target_total, stored_value_minor
@@ -567,10 +573,7 @@ export function buildPurchaseSplitChargeGroupsSql(
         AND d.id <> o.id
         AND d."orderId" IS NULL
         AND d.date BETWEEN o.date - ${PURCHASE_SPLIT_CHARGE_BEFORE_DAYS}::int AND o.date + ${PURCHASE_SPLIT_CHARGE_AFTER_DAYS}::int
-        AND EXISTS (
-          SELECT 1 FROM "FinancialTransactionAllocation" fa
-          WHERE fa."purchaseId" = d.id AND ${notDeleted("fa")}
-        )
+        AND ${hasLiveAllocationSql("d")}
         AND NOT EXISTS (
           SELECT 1 FROM "Expense" ex
           WHERE ex."purchaseId" = d.id AND ${notDeleted("ex")}
@@ -643,32 +646,31 @@ function summarizePurchaseAllocations(
 ): Map<string, PurchaseAllocationSummary> {
   const byPurchase = new Map<string, PurchaseAllocationSummary>();
   for (const row of rows) {
+    const isLiveTx =
+      row.txDeletedAt === null &&
+      row.txStatus !== null &&
+      row.txStatus !== financialTransactionStatus.enum.void;
+    if (!isLiveTx) continue;
     const prev = byPurchase.get(row.purchaseId) ?? {
       count: 0,
       hasPositive: false,
       positiveTotal: 0n,
       firstRefundDate: null,
     };
-    const isLiveTx =
-      row.txDeletedAt === null &&
-      row.txStatus !== null &&
-      row.txStatus !== financialTransactionStatus.enum.void;
     let { hasPositive, positiveTotal, firstRefundDate } = prev;
-    if (isLiveTx) {
-      if (row.amountMinor > 0n) {
-        hasPositive = true;
-        positiveTotal += row.amountMinor;
-      } else if (
-        row.amountMinor < 0n &&
-        row.txKind === financialTransactionKind.enum.refund
+    if (row.amountMinor > 0n) {
+      hasPositive = true;
+      positiveTotal += row.amountMinor;
+    } else if (
+      row.amountMinor < 0n &&
+      row.txKind === financialTransactionKind.enum.refund
+    ) {
+      const refundDate = row.transactionDate ?? row.postedDate;
+      if (
+        refundDate !== null &&
+        (firstRefundDate === null || refundDate < firstRefundDate)
       ) {
-        const refundDate = row.transactionDate ?? row.postedDate;
-        if (
-          refundDate !== null &&
-          (firstRefundDate === null || refundDate < firstRefundDate)
-        ) {
-          firstRefundDate = refundDate;
-        }
+        firstRefundDate = refundDate;
       }
     }
     byPurchase.set(row.purchaseId, {
@@ -1301,10 +1303,7 @@ export async function countLikelyCrossStorePurchasePairs(
         CASE WHEN p."orderId" IS NOT NULL THEN ${normP} ELSE '' END AS norm_order_id,
         ${effectivePurchaseTotalSql("p")} AS eff_total,
         ${firstBankRefundDateSql("p")} AS first_refund_date,
-        EXISTS (
-          SELECT 1 FROM "FinancialTransactionAllocation" fa
-          WHERE fa."purchaseId" = p.id AND ${notDeleted("fa")}
-        ) AS has_alloc
+        ${hasLiveAllocationSql("p")} AS has_alloc
       FROM "Purchase" p
       WHERE p."vendorId" = ANY(${uuidArrayParam(vendorIds)})
         AND ${activeGuard("p")}
@@ -1340,7 +1339,7 @@ export async function countLikelyCrossStorePurchasePairs(
       JOIN "Email" e
         ON ${notDeleted("e")}
         AND jsonb_typeof(e."orderKeys") = 'array'
-        AND e."orderKeys" ? a.norm_order_id
+        AND ${emailHasNormalizedOrderKeySql("e", sql`a.norm_order_id`)}
       JOIN LATERAL (
         SELECT epl."purchaseId" FROM "EmailPurchaseLink" epl
         WHERE epl."emailId" = e.id

@@ -1590,7 +1590,7 @@ export async function listProductProjectUses(
     productName: productRow.name,
     brandName: productRow.brandName,
     category,
-    canEdit: category !== null,
+    canEdit: isProjectResourceFeature(category),
     ...publicResourceMetrics(reusableCategory, metrics),
     projects: rows.map((row) => ({
       projectId: parseShortcodeFor("project", row.projectCode),

@@ -360,6 +360,21 @@ describe("checkSplitDraft in a source currency", () => {
     expect(result.split).toBeNull();
     expect(result.reason).toMatch(/positive/);
   });
+
+  it("reports missing USD cost instead of a wrong sign error for an unpriced negative foreign line", () => {
+    const unpricedRefund = original({
+      cost: null,
+      sourceCurrency: "EUR",
+      sourceCostMinor: -2_000,
+    });
+    const result = checkSplitDraft(unpricedRefund, {
+      expenseId: shortcode("EXP-4K7M"),
+      sourceCurrency: "EUR",
+      parts: [part({ sourceCost: "-12" }), part({ sourceCost: "-8" })],
+    });
+    expect(result.split).toBeNull();
+    expect(result.reason).toMatch(/no USD cost yet/);
+  });
 });
 
 describe("lineBasis promotion and per-part product linking", () => {

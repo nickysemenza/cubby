@@ -734,6 +734,7 @@ export async function detachPurchaseProducts(
 ): Promise<RelationMutationOut> {
   const uniqueProductIds = uniq(productIds);
   return withTransaction(db, async (tx) => {
+    await acquireMoneyLock(tx);
     const before = await liveProductShortcodes(tx, purchaseId);
     const removed = await tx
       .update(entityLink)

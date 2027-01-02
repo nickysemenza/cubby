@@ -42,6 +42,7 @@ export async function loadProductIdentifiers(
     .from(entityExternalId)
     .where(
       and(
+        eq(entityExternalId.entityKind, "product"),
         eq(entityExternalId.entityId, productId),
         notDeleted(entityExternalId),
       ),

@@ -267,7 +267,8 @@ export async function applyUpcDataWithSideEffects(
   const lookup = lookups.get(input.upc) ?? null;
 
   const data: UpcProductUpdate = {};
-  const lookupManufacturer = lookup?.brand ?? lookup?.manufacturer ?? null;
+  const lookupManufacturer =
+    lookup?.brand?.trim() || lookup?.manufacturer?.trim() || null;
   if (
     lookupManufacturer != null &&
     current.brandId === null &&

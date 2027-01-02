@@ -196,8 +196,10 @@ function useIdentifierLookup(
     if (
       active.current &&
       readBarcode(active.current.target) !== active.current.barcode
-    )
+    ) {
       active.current = null;
+      setPending(null);
+    }
     if (state && readBarcode(state.target) !== state.barcode) setState(null);
   }, [readBarcode, state]);
   useEffect(
@@ -273,8 +275,10 @@ function useIdentifierLookup(
         true,
       );
     } finally {
-      active.current = null;
-      setPending(null);
+      if (active.current === request) {
+        active.current = null;
+        setPending(null);
+      }
     }
   };
   return { lookup, pending, state };

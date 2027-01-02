@@ -498,17 +498,18 @@ export async function convergePhotoPurchaseDuplicatesPage(
     result.merged += 1;
   }
   result.remaining += mergeCandidates.length - index;
-  const reviewEligible = scanPairs(
-    "review",
-    reviewQueue.filter(isReviewQuestionPair),
-  );
-  const unasked = await unaskedDedupeKeys(
-    db,
-    reviewEligible.map(({ pair }) => keyOf(pair)),
-  );
-  const candidates = reviewEligible.filter(({ pair }) =>
-    unasked.has(keyOf(pair)),
-  );
+  let candidates: ReturnType<typeof scanPairs> = [];
+  if (maxQuestions > 0) {
+    const reviewEligible = scanPairs(
+      "review",
+      reviewQueue.filter(isReviewQuestionPair),
+    );
+    const unasked = await unaskedDedupeKeys(
+      db,
+      reviewEligible.map(({ pair }) => keyOf(pair)),
+    );
+    candidates = reviewEligible.filter(({ pair }) => unasked.has(keyOf(pair)));
+  }
   if (result.remaining > 0) {
     result.nextAfter = sweepCursor({ ...cursor, pairAfter: lastScanned });
     result.remaining += candidates.length;

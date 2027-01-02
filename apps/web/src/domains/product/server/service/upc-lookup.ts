@@ -28,8 +28,6 @@ import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 const log = createLogger("UPC Lookup");
 
-/** Checked misses are retried after this long (negative-cache TTL). */
-const MISS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /**
  * Maximum upstream calls per refresh pass. The free upcitemdb tier allows
  * ~100 lookups/day; larger backlogs resume on the next problem scan.
@@ -112,9 +110,7 @@ export class UpcLookupService {
     return withTrace(TraceNames.api("upc-lookup", "lookup"), async () => {
       const [row] = await this.readCacheRows(this.db, [upc]);
       if (row && isUpcHit(row)) return toUpcLookup(row);
-      const freshMiss =
-        row?.status === "ready" &&
-        Date.now() - row.fetchedAt.getTime() < MISS_TTL_MS;
+      const freshMiss = row != null && isFreshUpcRow(row, new Date());
       if (freshMiss || !this.upstream) return null;
 
       const result = await this.lookupUpstream(upc, this.upstream);

@@ -125,14 +125,27 @@ export const splitProductImages = (
   };
 };
 
+const createdAtMs = (value: Date | string) =>
+  value instanceof Date ? value.getTime() : Date.parse(value);
+
+const comparePrimaryGtinRows = (
+  a: MappableProductExternalId,
+  b: MappableProductExternalId,
+) =>
+  Number(b.source === GTIN_SOURCE) - Number(a.source === GTIN_SOURCE) ||
+  Number(Boolean(b.isPrimary)) - Number(Boolean(a.isPrimary)) ||
+  createdAtMs(a.createdAt) - createdAtMs(b.createdAt) ||
+  (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
 /**
  * The barcode that stands for a product, from its already-loaded external ids.
  *
  * Derived rather than queried: every caller that emits `primaryGtin` on a
  * top-level product shape has `externalIds` in hand, so this costs nothing. A
  * slot can be left with no primary (removing one promotes the oldest survivor,
- * but a replace-payload can leave the slot empty), so fall back to the first
- * live barcode rather than reporting none.
+ * but a replace-payload can leave the slot empty), so break ties with the same
+ * `(source = 'gtin' DESC, isPrimary DESC, createdAt ASC, id ASC)` precedence
+ * used by SQL readers (`gtin.ts`, `crud.ts`, `list-facts.ts`).
  */
 export const primaryGtinOf = (
   externalIds: MappableProductExternalId[] | undefined | null,
@@ -142,11 +155,13 @@ export const primaryGtinOf = (
       row.deletedAt === null &&
       (row.source === GTIN_SOURCE || row.kind === GTIN_KIND),
   );
-  const canonical = live.filter((row) => row.source === GTIN_SOURCE);
-  const pool = canonical.length > 0 ? canonical : live;
-  return (
-    pool.find((row) => row.isPrimary)?.externalId ?? pool[0]?.externalId ?? null
-  );
+  if (live.length === 0) return null;
+  let best = live[0]!;
+  for (let i = 1; i < live.length; i += 1) {
+    const candidate = live[i]!;
+    if (comparePrimaryGtinRows(candidate, best) < 0) best = candidate;
+  }
+  return best.externalId;
 };
 
 export const mapProductExternalIds = (

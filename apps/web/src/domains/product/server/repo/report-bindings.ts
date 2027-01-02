@@ -72,12 +72,24 @@ export const reportBindings = {
         .select({ count: count() })
         .from(productFit)
         .innerJoin(product, eq(product.id, productFit.productId))
-        .where(and(eq(product.shortcode, code), notDeleted(productFit))),
+        .where(
+          and(
+            eq(product.shortcode, code),
+            notDeleted(product),
+            notDeleted(productFit),
+          ),
+        ),
       dbc
         .select({ count: count() })
         .from(productUse)
         .innerJoin(product, eq(product.id, productUse.productId))
-        .where(and(eq(product.shortcode, code), notDeleted(productUse))),
+        .where(
+          and(
+            eq(product.shortcode, code),
+            notDeleted(product),
+            notDeleted(productUse),
+          ),
+        ),
       dbc
         .select({ id: product.id })
         .from(product)

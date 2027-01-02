@@ -2049,4 +2049,160 @@ describe("Purchase duplicate detector (Postgres integration)", () => {
     expect(afterRollbackRule?.status).toBe("answered");
     expect(afterRollbackRule?.answeredByUserId).toBe(ctx.actor.userId);
   });
+
+  it("normalizes Email.orderKeys in SQL candidate generation and cross-store matching", async () => {
+    const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic Mail Member",
+      kind: "member",
+    });
+    const storeA = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Order Store A",
+    });
+    const storeB = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Order Store B",
+    });
+
+    const withOrder = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeA.id,
+      date: "2026-08-01",
+      orderId: "SYN-901",
+      statedTotal: 4_200n,
+    });
+    const withUnnormalizedMail = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeB.id,
+      date: "2026-08-01",
+      orderId: null,
+      statedTotal: 4_200n,
+    });
+    const mailA = await insert(ctx.db, "email", {
+      ledgerPartyId: party.id,
+      mailboxId: "synthetic@example.test",
+      messageId: "msg-syn-unnorm-901",
+      checksum: "b".repeat(64),
+      status: "completed",
+      orderKeys: ["Order #syn-901"],
+    });
+    await getDb(ctx.db).insert(emailPurchaseLink).values({
+      emailId: mailA.id,
+      purchaseId: withUnnormalizedMail.id,
+      kind: "linked",
+    });
+
+    // SQL candidate pairs find the pair even though Email.orderKeys is unnormalized.
+    const { rows: pairRows } = await getDb(ctx.db).execute<{
+      left_id: string;
+      right_id: string;
+    }>(buildPurchaseCandidatePairsSql([withOrder.id], false));
+    const expectedKey = canonicalPairKey(
+      "purchase",
+      withOrder.id,
+      withUnnormalizedMail.id,
+    );
+    expect(
+      pairRows.some(
+        (row) =>
+          canonicalPairKey("purchase", row.left_id, row.right_id) ===
+          expectedKey,
+      ),
+    ).toBe(true);
+
+    // Reverse direction (anchor on the mail-backed purchase) also finds the pair.
+    const { rows: reverseRows } = await getDb(ctx.db).execute<{
+      left_id: string;
+      right_id: string;
+    }>(buildPurchaseCandidatePairsSql([withUnnormalizedMail.id], false));
+    expect(
+      reverseRows.some(
+        (row) =>
+          canonicalPairKey("purchase", row.left_id, row.right_id) ===
+          expectedKey,
+      ),
+    ).toBe(true);
+
+    // Cross-store count query also finds the normalized mail cross-reference.
+    const crossCounts = await countLikelyCrossStorePurchasePairs(ctx.db, [
+      [storeA.id, storeB.id],
+    ]);
+    expect(
+      crossCounts.get(canonicalPairKey("vendor", storeA.id, storeB.id)),
+    ).toBe(1);
+  });
+
+  it("ignores void and soft-deleted transaction allocations in duplicate display and bank-only status", async () => {
+    const account = await makeBankAccount();
+    const store = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Void Allocation Store",
+    });
+    const voidedPurchase = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: store.id,
+      date: "2026-08-10",
+      orderId: null,
+      statedTotal: 3_500n,
+    });
+    const voidTx = await insert(ctx.db, "financialTransaction", {
+      accountId: account.entityId,
+      kind: "purchase",
+      status: "void",
+      postedDate: "2026-08-10",
+      amount: 3_500n,
+      merchant: "Synthetic Bank",
+    });
+    await getDb(ctx.db).insert(financialTransactionAllocation).values({
+      transactionId: voidTx.id,
+      purchaseId: voidedPurchase.id,
+      amountMinor: 3_500n,
+      confirmsMerchant: true,
+    });
+
+    const deletedTxPurchase = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: store.id,
+      date: "2026-08-11",
+      orderId: null,
+      statedTotal: 3_500n,
+    });
+    const deletedTx = await insert(ctx.db, "financialTransaction", {
+      accountId: account.entityId,
+      kind: "purchase",
+      status: "posted",
+      postedDate: "2026-08-11",
+      amount: 3_500n,
+      merchant: "Synthetic Bank",
+      deletedAt: new Date("2026-08-12T00:00:00.000Z"),
+    });
+    await getDb(ctx.db).insert(financialTransactionAllocation).values({
+      transactionId: deletedTx.id,
+      purchaseId: deletedTxPurchase.id,
+      amountMinor: 3_500n,
+      confirmsMerchant: true,
+    });
+
+    const display = await loadPurchaseDuplicateDisplay(ctx.db, [
+      voidedPurchase.id,
+      deletedTxPurchase.id,
+    ]);
+    expect(
+      display
+        .get(voidedPurchase.id)
+        ?.facts.find((fact) => fact.key === "paymentStatus")?.value,
+    ).toBe("Unpaid");
+    expect(
+      display
+        .get(deletedTxPurchase.id)
+        ?.facts.find((fact) => fact.key === "paymentStatus")?.value,
+    ).toBe("Unpaid");
+
+    // Neither purchase is classified as bank-only in SQL effectivePurchaseTotalSql
+    // (it falls back to statedTotalMinor = 3500 instead of summing void/deleted tx allocations).
+    const { rows } = await getDb(ctx.db).execute<{
+      id: string;
+      eff_total: string | null;
+    }>(sql`
+      SELECT p.id::text AS id, ${effectivePurchaseTotalSql("p")}::text AS eff_total
+      FROM "Purchase" p
+      WHERE p.id = ANY(${uuidArrayParam([voidedPurchase.id, deletedTxPurchase.id])})
+    `);
+    for (const row of rows) {
+      expect(row.eff_total).toBe("3500");
+    }
+  });
 });

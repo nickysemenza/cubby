@@ -361,6 +361,7 @@ export async function writeCatalogEntries(
   placements: readonly (VerifiedCatalogPlacement<CatalogInput> & {
     cellsHash?: string;
   })[],
+  tables?: readonly Pick<StoredCatalogTable, "id" | "columns">[],
 ): Promise<number> {
   const next = placements.map((p) => {
     const cellsHash = p.cellsHash ?? p.row.inputsHash;
@@ -382,16 +383,57 @@ export async function writeCatalogEntries(
     };
   });
   await upsertEntries(tx, next);
+
+  const labelByTableAndKey = new Map<string, Map<string, string>>();
+  const recordTableLabels = (
+    items: readonly Pick<StoredCatalogTable, "id" | "columns">[],
+  ) => {
+    for (const table of items) {
+      labelByTableAndKey.set(
+        table.id,
+        new Map(table.columns.map((column) => [column.key, column.label])),
+      );
+    }
+  };
+  if (tables) {
+    recordTableLabels(tables);
+  } else {
+    const neededTableIds = [
+      ...new Set(
+        placements.flatMap(({ row, tableId, cells }) =>
+          !row.color?.trim() && tableId && Object.keys(cells).length > 0
+            ? [tableId]
+            : [],
+        ),
+      ),
+    ];
+    if (neededTableIds.length > 0) {
+      const { rows } = await repositoryQueries(tx).execute<
+        Record<string, unknown>
+      >(sql`
+        SELECT id, columns
+        FROM "CatalogTable"
+        WHERE id = ANY(${uuidArrayParam(neededTableIds)})`);
+      const tableColumnsSchema = z.object({
+        id: z.uuid(),
+        columns: z.array(catalogTableColumnSchema),
+      });
+      recordTableLabels(z.array(tableColumnsSchema).parse(rows));
+    }
+  }
+
   await wakeColorNames(
     tx,
-    placements.flatMap(({ row, cells }) => {
+    placements.flatMap(({ row, tableId, cells }) => {
       if (row.color?.trim()) return [];
       const { catalogEntry: entry } = row;
       // Tables ignore cells read from older columns, so those showed nothing.
       const shown = entry?.cellsHash === row.inputsHash ? entry.cells : {};
+      const labels = tableId ? labelByTableAndKey.get(tableId) : undefined;
       return Object.entries(cells).some(
         ([key, { value }]) =>
-          isColorColumn({ label: key }) && value !== shown[key]?.value,
+          isColorColumn({ label: labels?.get(key) ?? key }) &&
+          value !== shown[key]?.value,
       )
         ? [row.id]
         : [];
@@ -430,7 +472,12 @@ export async function writeCategoryCatalog(
   if (tablesChanged)
     await syncTables(tx, categoryId, beforeTables, afterTables);
 
-  const changedCount = await writeCatalogEntries(tx, runId, placements);
+  const changedCount = await writeCatalogEntries(
+    tx,
+    runId,
+    placements,
+    afterTables,
+  );
   if (tablesChanged || changedCount > 0) {
     const beforeEntries = placements.map(({ row }) => ({
       productId: row.id,

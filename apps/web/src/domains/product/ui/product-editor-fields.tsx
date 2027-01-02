@@ -5,7 +5,7 @@ import {
   TIER1_NUTRIENT_KEYS,
   TIER1_NUTRIENTS,
 } from "@cubby/schemas/usda-food";
-import { useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   type FieldValues,
   type UseFormReturn,
@@ -347,12 +347,19 @@ export function ProductLabelNutritionField({
     control: form.control,
     name: `${field.key}.formulation`,
   });
+  const hasFormulation =
+    formulation != null &&
+    Object.values(formulation).some((value) => value != null && value !== "");
   const [labelOpen, setLabelOpen] = useState(hasServing);
-  const [formulaOpen, setFormulaOpen] = useState(
-    () =>
-      formulation != null &&
-      Object.values(formulation).some((value) => value != null && value !== ""),
-  );
+  const [formulaOpen, setFormulaOpen] = useState(hasFormulation);
+  const labelToggledRef = useRef(false);
+  const formulaToggledRef = useRef(false);
+  useEffect(() => {
+    if (hasServing && !labelToggledRef.current) setLabelOpen(true);
+  }, [hasServing]);
+  useEffect(() => {
+    if (hasFormulation && !formulaToggledRef.current) setFormulaOpen(true);
+  }, [hasFormulation]);
   const inferredPath = `${field.key}.inferredZeroNutrients`;
   const inferredZeroNutrients = z
     .array(z.string())
@@ -370,7 +377,10 @@ export function ProductLabelNutritionField({
     <Disclosure
       summary={`Package label${hasServing ? "" : " (optional)"}`}
       open={labelOpen || !!labelNutritionError}
-      onOpenChange={setLabelOpen}
+      onOpenChange={(next) => {
+        labelToggledRef.current = true;
+        setLabelOpen(next);
+      }}
     >
       <Stack gap="sm">
         <NullableNumericField
@@ -392,7 +402,10 @@ export function ProductLabelNutritionField({
             <Disclosure
               summary="Same formulation across packages"
               open={formulaOpen || !!labelNutritionError}
-              onOpenChange={setFormulaOpen}
+              onOpenChange={(next) => {
+                formulaToggledRef.current = true;
+                setFormulaOpen(next);
+              }}
             >
               <Stack gap="sm">
                 <Description>

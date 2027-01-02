@@ -96,3 +96,28 @@ describe("UpcLookupService.lookupBatch", () => {
     });
   });
 });
+
+describe("UpcLookupService.lookup", () => {
+  it("honors manual source exemption for aged checked misses without calling upstream", async () => {
+    const upstream = vi.fn(async () => found);
+    const oldManualMiss = {
+      upc: "012345678905",
+      name: null,
+      manufacturer: null,
+      brand: null,
+      category: null,
+      description: null,
+      priceDollars: null,
+      imageUrl: null,
+      source: "manual",
+      status: "ready",
+      fetchedAt: new Date("2020-01-01T00:00:00.000Z"),
+    };
+    const service = new UpcLookupService({} as Database, upstream, async () => [
+      oldManualMiss,
+    ]);
+
+    await expect(service.lookup("012345678905")).resolves.toBeNull();
+    expect(upstream).not.toHaveBeenCalled();
+  });
+});

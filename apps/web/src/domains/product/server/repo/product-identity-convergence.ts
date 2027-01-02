@@ -1450,7 +1450,7 @@ export async function loadEmbeddedSameBrandPhotoPurchaseCandidates(
       FROM "Product" p
       WHERE ${sql.raw(liveAliasSqlText("p"))}
         AND p."brandId" IS NOT NULL
-        AND ${hasOwnPhotoSql(sql`p.id`)}
+        AND (${hasOwnPhotoSql(sql`p.id`)} OR ${hasPhotoImportSql(sql`p.id`)})
         AND NOT ${hasPurchaseSql(sql`p.id`)}
     ),
     purchase_only AS (
@@ -1462,7 +1462,7 @@ export async function loadEmbeddedSameBrandPhotoPurchaseCandidates(
       WHERE ${sql.raw(liveAliasSqlText("p"))}
         AND p."brandId" IS NOT NULL
         AND ${hasPurchaseSql(sql`p.id`)}
-        AND NOT ${hasOwnPhotoSql(sql`p.id`)}
+        AND NOT (${hasOwnPhotoSql(sql`p.id`)} OR ${hasPhotoImportSql(sql`p.id`)})
     )
     SELECT
       po.id::text AS "photoProductId",

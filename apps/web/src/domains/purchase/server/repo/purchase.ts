@@ -1116,8 +1116,11 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
     vendorId: { sql: purchaseVendorName, nulls: "high" },
     pricedExpenseTotal: purchaseSnapshotOrLiveSql(
       purchaseId,
-      sql`CASE WHEN prs."expenseCount" > prs."unpricedExpenseCount" THEN (prs."pricedExpenseTotalCents"::numeric / 100) END`,
-      sql`CASE WHEN ${purchaseExpenseCount} > ${purchaseUnpricedExpenseCount} THEN ${purchaseSettleableExpenseTotal} END`,
+      sql`CASE WHEN prs."expenseCount" > prs."unpricedExpenseCount" AND (
+        prs."pricedExpenseTotalCents" <> 0
+        OR ${incurredExpenseCount(purchaseId)} > ${unpricedIncurredExpenseCount(purchaseId)}
+      ) THEN (prs."pricedExpenseTotalCents"::numeric / 100) END`,
+      sql`CASE WHEN ${incurredExpenseCount(purchaseId)} > ${unpricedIncurredExpenseCount(purchaseId)} THEN ${purchaseSettleableExpenseTotal} END`,
     ),
     expenseStatus: purchaseSnapshotOrLiveSql(
       purchaseId,

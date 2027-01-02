@@ -288,3 +288,95 @@ it("preserves text fallback and reports visualDegraded when a configured vector 
   );
   expect(warn).toHaveBeenCalled();
 });
+
+it("does not report leftover review remaining with a null cursor when maxQuestions is 0", async ({
+  onTestFinished,
+}) => {
+  const findPairs = vi.spyOn(convergence, "findPhotoPurchaseDuplicatePairs");
+  onTestFinished(() => {
+    findPairs.mockRestore();
+  });
+  const photoProduct = {
+    id: parseEntityId("product", "00000000-0000-4000-8000-000000000091"),
+    shortcode: "PRD-0091",
+    ...side("Synthetic Kettle"),
+    brandName: "Synthetic Gear",
+    size: null,
+    sizeSystem: null,
+    color: null,
+    fit: null,
+    hasOwnPhoto: true,
+    hasPhotoImport: true,
+    hasPurchase: false,
+    verifiedIdentifiers: { gtins: [] },
+  };
+  const purchaseProduct = {
+    id: parseEntityId("product", "00000000-0000-4000-8000-000000000092"),
+    shortcode: "PRD-0092",
+    ...side("Synthetic Camp Kettle"),
+    brandName: "Synthetic Gear",
+    size: null,
+    sizeSystem: null,
+    color: null,
+    fit: null,
+    hasOwnPhoto: false,
+    hasPhotoImport: false,
+    hasPurchase: true,
+    verifiedIdentifiers: { gtins: [] },
+  };
+  const reviewPair = {
+    photoProduct,
+    purchaseProduct,
+    evaluation: {
+      ...convergence.evaluateProductIdentityConvergence(
+        photoProduct,
+        purchaseProduct,
+      ),
+      proofTier: "inferred" as const,
+    },
+    score: 0.9,
+    reasons: ["Synthetic match"],
+    tier: "review_queue" as const,
+  };
+  findPairs
+    .mockResolvedValueOnce({
+      autoMerge: [],
+      reviewQueue: [reviewPair],
+      scannedProductCount: 2,
+      nextCatalogWindow: null,
+    })
+    .mockResolvedValueOnce({
+      autoMerge: [],
+      reviewQueue: [reviewPair],
+      scannedProductCount: 2,
+      nextCatalogWindow: {
+        leftAfter: photoProduct.id,
+        rightAfter: purchaseProduct.id,
+      },
+    });
+  const options = {
+    dryRun: true,
+    maxQuestions: 0,
+    vectorStore: { configured: () => false, getByIds: vi.fn() },
+  };
+
+  // Final window: remaining must be 0 when nextAfter is null.
+  const finalWindow = await convergePhotoPurchaseDuplicatesPage(
+    {} as Database,
+    options,
+  );
+  expect(finalWindow).toMatchObject({
+    questionsOpened: 0,
+    remaining: 0,
+    nextAfter: null,
+  });
+
+  // Non-final window: advances to next window cleanly without stalling.
+  const nextWindow = await convergePhotoPurchaseDuplicatesPage(
+    {} as Database,
+    options,
+  );
+  expect(nextWindow.questionsOpened).toBe(0);
+  expect(nextWindow.remaining).toBe(0);
+  expect(nextWindow.nextAfter).not.toBeNull();
+});

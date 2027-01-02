@@ -431,7 +431,12 @@ function checkSourceParts(
     refuse(
       `This expense was stated in ${lineCurrency ?? original.purchaseSourceCurrency}; split it in that currency.`,
     );
-  const negative = original.cost !== null && original.cost < 0;
+  const knownNegative =
+    original.cost !== null
+      ? original.cost < 0
+      : original.sourceCostMinor != null
+        ? original.sourceCostMinor < 0
+        : null;
   const minors = parts.map((part, index) => {
     const minor = parseSourceMinor(part.sourceCost ?? part.cost, currency);
     if (minor === null) {
@@ -440,9 +445,12 @@ function checkSourceParts(
       );
       return null;
     }
-    if (minor === 0 || minor < 0 !== negative) {
+    if (
+      minor === 0 ||
+      (knownNegative !== null && minor < 0 !== knownNegative)
+    ) {
       refuse(
-        `${label(index)}: its ${currency} amount must be ${negative ? "negative" : "positive"}, like the original.`,
+        `${label(index)}: its ${currency} amount must be ${knownNegative ? "negative" : "positive"}, like the original.`,
       );
       return null;
     }

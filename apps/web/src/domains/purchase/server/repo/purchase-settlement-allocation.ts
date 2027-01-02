@@ -125,7 +125,11 @@ export function checkSettlementAllocationDraft(
     }
     const purchaseId = code.data;
     const amount = row.amount.trim();
-    if (amount && !/^[+-]?(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/u.test(amount)) {
+    if (!amount) {
+      refuse(`${rowLabel(index)}: enter an amount.`);
+      return;
+    }
+    if (!/^[+-]?(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/u.test(amount)) {
       refuse(`${rowLabel(index)}: enter a decimal amount in whole cents.`);
       return;
     }

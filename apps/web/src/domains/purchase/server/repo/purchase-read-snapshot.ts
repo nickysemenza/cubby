@@ -201,6 +201,7 @@ export function computePurchaseReadSnapshotRowsSql(purchaseIdsSql?: SQL): SQL {
         coalesce(bool_or(
           (o."ledgerPartyId" IS NOT NULL AND o."ledgerPartyId" <> va."ledgerPartyId")
           OR capture."vendorAccountId" <> va.id
+          OR capture."vendorId" <> va."vendorId"
           OR capture."ledgerPartyId" <> va."ledgerPartyId"
           OR (CASE WHEN dcs.kind = ${sqlEnumConstant(decisionKind, decisionKind.enum.set)} THEN dcs.value #>> '{}' END) <> va.id::text
         ), false)

@@ -130,6 +130,7 @@ export async function projectPortfolioAnalytics(
 
   const costVsEstimate = ids.map((id) => {
     const subtree = subtreeRollups.get(id) ?? EMPTY_PROJECT_SUBTREE_ROLLUP;
+    const seen = new Set<ProjectId>([id]);
     let parent = parentById.get(id);
     let isScopeRoot = true;
     while (parent) {
@@ -137,6 +138,8 @@ export async function projectPortfolioAnalytics(
         isScopeRoot = false;
         break;
       }
+      if (seen.has(parent)) break;
+      seen.add(parent);
       parent = parentById.get(parent);
     }
     const coverage = projectEstimateCoverage(subtreeLoad, id);
