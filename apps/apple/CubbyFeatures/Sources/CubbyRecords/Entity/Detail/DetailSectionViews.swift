@@ -1353,36 +1353,35 @@ private struct DetailFieldContentStyle: LabeledContentStyle {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     func makeBody(configuration: Configuration) -> some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                configuration.label
-                configuration.content
-                    .multilineTextAlignment(.leading)
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                stacked(configuration)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.md) {
+                        configuration.label
+                            .fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: CubbyTokens.Space.sm)
+                        configuration.content
+                            .multilineTextAlignment(.trailing)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            .accessibilityElement(children: .combine)
-        } else {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.md) {
-                    configuration.label
-                        .fixedSize(horizontal: true, vertical: false)
-                    Spacer(minLength: CubbyTokens.Space.sm)
-                    configuration.content
-                        .multilineTextAlignment(.trailing)
-                        .fixedSize(horizontal: false, vertical: true)
+                    stacked(configuration)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                    configuration.label
-                    configuration.content
-                        .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .fixedSize(horizontal: false, vertical: true)
             }
-            .accessibilityElement(children: .combine)
         }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func stacked(_ configuration: Configuration) -> some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            configuration.label
+            configuration.content
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 

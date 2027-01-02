@@ -123,34 +123,13 @@ struct DeviceInstallsDetailSlot: View {
             if !installs.isEmpty {
                 HStack(spacing: CubbyTokens.Space.sm) {
                     if anyActive {
-                        Button {
-                            Task { await setAllPaused(true) }
-                        } label: {
-                            Text("Pause all")
-                                .frame(minHeight: CubbyTokens.hitTarget)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.bordered)
-                        #if os(macOS)
-                            .controlSize(.small)
-                        #endif
-                        .disabled(settingAllPaused || !busyIDs.isEmpty)
-                        .accessibilityIdentifier("device.installs.pauseAll")
+                        bulkPauseButton(
+                            title: "Pause all", pause: true, identifier: "device.installs.pauseAll")
                     }
                     if anyPaused {
-                        Button {
-                            Task { await setAllPaused(false) }
-                        } label: {
-                            Text("Resume all")
-                                .frame(minHeight: CubbyTokens.hitTarget)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.bordered)
-                        #if os(macOS)
-                            .controlSize(.small)
-                        #endif
-                        .disabled(settingAllPaused || !busyIDs.isEmpty)
-                        .accessibilityIdentifier("device.installs.resumeAll")
+                        bulkPauseButton(
+                            title: "Resume all", pause: false,
+                            identifier: "device.installs.resumeAll")
                     }
                 }
             }
@@ -183,6 +162,22 @@ struct DeviceInstallsDetailSlot: View {
         .reloadsForEntityChanges(of: [.device, .deviceInstall]) {
             await load()
         }
+    }
+
+    private func bulkPauseButton(title: String, pause: Bool, identifier: String) -> some View {
+        Button {
+            Task { await setAllPaused(pause) }
+        } label: {
+            Text(title)
+                .frame(minHeight: CubbyTokens.hitTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.bordered)
+        #if os(macOS)
+            .controlSize(.small)
+        #endif
+        .disabled(settingAllPaused || !busyIDs.isEmpty)
+        .accessibilityIdentifier(identifier)
     }
 
     @ViewBuilder

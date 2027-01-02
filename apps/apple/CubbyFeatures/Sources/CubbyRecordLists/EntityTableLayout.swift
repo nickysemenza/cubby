@@ -61,22 +61,12 @@ struct EntityTableTitleCell: View {
                 if shortcode != nil || subtitle != nil {
                     if dynamicTypeSize.isAccessibilitySize {
                         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                            if let shortcode {
-                                Text(shortcode).font(.caption.monospaced())
-                            }
-                            if let subtitle {
-                                Text(subtitle).font(.caption)
-                            }
+                            metadataLabels
                         }
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                     } else {
                         HStack(spacing: CubbyTokens.Space.xs) {
-                            if let shortcode {
-                                Text(shortcode).font(.caption.monospaced())
-                            }
-                            if let subtitle {
-                                Text(subtitle).font(.caption)
-                            }
+                            metadataLabels
                         }
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                         .lineLimit(1)
@@ -85,6 +75,15 @@ struct EntityTableTitleCell: View {
                 }
             }
             .layoutPriority(1)
+        }
+    }
+
+    @ViewBuilder private var metadataLabels: some View {
+        if let shortcode {
+            Text(shortcode).font(.caption.monospaced())
+        }
+        if let subtitle {
+            Text(subtitle).font(.caption)
         }
     }
 }
