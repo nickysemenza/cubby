@@ -16,6 +16,7 @@ import {
   dataQualityFacets,
   dataChecksByEntity,
   qualityScoringOptionsFor,
+  type QualityScoringOptions,
   type QualityTerm,
   qualityStatusOf,
   qualityCompleteness,
@@ -85,9 +86,15 @@ export const isExpected = (
 ): boolean =>
   row.checks[check] !== undefined && row.checks[check] !== "not_applicable";
 
+export type EvaluateRowOptions = {
+  scoring?: Partial<QualityScoringOptions>;
+  blankSummary?: string | null;
+};
+
 export const evaluateRow = (
   entity: ScoredEntity,
   row: QualityPresentationRow,
+  options?: EvaluateRowOptions,
 ): Evaluated => {
   const checks = dataChecksByEntity[entity].options;
   const targetId = parseShortcodeFor(entity, row.shortcode);
@@ -141,7 +148,11 @@ export const evaluateRow = (
     gaps.map((gap) => gap.check),
     activeChecks,
   );
-  const scoring = qualityScoringOptionsFor(entity);
+  const scoring: QualityScoringOptions = {
+    ...qualityScoringOptionsFor(entity),
+    ...options?.scoring,
+  };
+  const completeness = qualityCompleteness(terms, scoring);
   const facets = dataQualityFacets[entity].map((name) => ({
     name,
     status: qualityStatusOf(
@@ -157,7 +168,10 @@ export const evaluateRow = (
   }));
   return {
     status: qualityStatusOf(terms, scoring),
-    ...qualityCompleteness(terms, scoring),
+    ...completeness,
+    ...(completeness.score === null && options?.blankSummary
+      ? { blankSummary: options.blankSummary }
+      : {}),
     facets,
     gaps,
     exceptions,
@@ -168,6 +182,38 @@ const publishedQualityValue = z.object({
   checks: z.record(z.string(), entityQualityCheckState),
 });
 
+/**
+ * Unassessed quality for a stored publication whose `rulesVersion` no longer
+ * matches the current evaluator. Matches SQL's `rulesVersion` gate so old
+ * check outcomes can never be promoted to a new `100` before republication.
+ */
+export function unassessedPublishedQuality(
+  entity: ScoredEntity,
+  context: DataQuality,
+): DataQuality {
+  return {
+    status: "not_assessed",
+    passed: 0,
+    missing: 0,
+    exempt: 0,
+    earnedWeight: 0,
+    totalWeight: 0,
+    halved: false,
+    score: null,
+    blankReason: "not_checked",
+    blankSummary: null,
+    facets: dataQualityFacets[entity].map((name) => ({
+      name,
+      status: "not_assessed",
+      gaps: [],
+    })),
+    gaps: [],
+    exceptions: context.exceptions,
+    relatedGaps: context.relatedGaps,
+    relatedExceptions: context.relatedExceptions,
+  };
+}
+
 /** Format this exact publication; do not pair another read's checks with its timestamp. */
 export function presentPublishedQuality(
   entity: ScoredEntity,
@@ -176,14 +222,29 @@ export function presentPublishedQuality(
   context: DataQuality,
 ): DataQuality {
   const snapshot = publishedQualityValue.parse(value);
+  const runContextOptions: EvaluateRowOptions | undefined =
+    entity === "run" && context.score === null
+      ? {
+          ...(context.blankReason
+            ? { scoring: { unscoredBlankReason: context.blankReason } }
+            : {}),
+          ...(context.blankSummary
+            ? { blankSummary: context.blankSummary }
+            : {}),
+        }
+      : undefined;
   return {
-    ...evaluateRow(entity, {
-      shortcode,
-      checks: snapshot.checks,
-      exceptions: context.exceptions.map((exception) =>
-        dataException.parse(exception),
-      ),
-    }),
+    ...evaluateRow(
+      entity,
+      {
+        shortcode,
+        checks: snapshot.checks,
+        exceptions: context.exceptions.map((exception) =>
+          dataException.parse(exception),
+        ),
+      },
+      runContextOptions,
+    ),
     relatedGaps: context.relatedGaps,
     relatedExceptions: context.relatedExceptions,
   };

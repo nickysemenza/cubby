@@ -141,6 +141,8 @@ export const qualityCounts = {
   exempt: z.int().nonnegative(),
   score: z.int().min(0).max(100).nullable(),
   blankReason: dataQualityBlankReason.nullable().optional(),
+  /** Server-owned state + saved progress wording when `score` is null (e.g. `"Failed · 4 of 5 saved"`). */
+  blankSummary: z.string().nullable().optional(),
   earnedWeight: z.int().nonnegative().optional(),
   totalWeight: z.int().nonnegative().optional(),
   halved: z.boolean().optional(),

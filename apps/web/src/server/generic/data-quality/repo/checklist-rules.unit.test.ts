@@ -114,17 +114,32 @@ describe("checklist 100/100 rules and helpers", () => {
         ["orderId", "statedTotal", "date", "vendorId"],
       ),
     ).toBe(false);
-    // Unstructured or null diff passes field comparison (existence is still checked).
-    expect(diffMatchesLiveRecord(null, livePurchase, ["orderId"])).toBe(true);
+    // Null, empty, or unsupported diffs must fail so unproven results never certify 100.
+    expect(diffMatchesLiveRecord(null, livePurchase, ["orderId"])).toBe(false);
+    expect(diffMatchesLiveRecord({}, livePurchase, ["orderId"])).toBe(false);
+    expect(
+      diffMatchesLiveRecord(
+        { unsupportedField: { from: null, to: "x" } },
+        livePurchase,
+        ["orderId"],
+      ),
+    ).toBe(false);
+    expect(
+      diffMatchesLiveRecord(
+        { orderId: { nested: "unsupported" } },
+        livePurchase,
+        ["orderId"],
+      ),
+    ).toBe(false);
   });
 
   it("describes shipment_tracking_progress as requiring dated movement and dated delivered events", () => {
     const progressRule = shipmentChecks
       .describe()
       .find((rule) => rule.key === "shipment_tracking_progress");
-    expect(progressRule?.pass.map((segment) => segment.text).join(" ")).toContain(
-      "dated movement event and a dated delivered event",
-    );
+    expect(
+      progressRule?.pass.map((segment) => segment.text).join(" "),
+    ).toContain("dated movement event and a dated delivered event");
   });
 
   it("gates imageJob checks on finished non-superseded states", () => {
@@ -201,8 +216,20 @@ describe("checklist 100/100 rules and helpers", () => {
     // Direct term checks for run without verified result stay blank.
     const opts = qualityScoringOptionsFor("run");
     const terms = [
-      { check: "run_attribution", assessed: false, defect: true, weight: 0, state: "satisfied" as const },
-      { check: "run_timeline", assessed: false, defect: true, weight: 0, state: "satisfied" as const },
+      {
+        check: "run_attribution",
+        assessed: false,
+        defect: true,
+        weight: 0,
+        state: "satisfied" as const,
+      },
+      {
+        check: "run_timeline",
+        assessed: false,
+        defect: true,
+        weight: 0,
+        state: "satisfied" as const,
+      },
     ];
     expect(qualityStatusOf(terms, opts)).toBe("not_assessed");
     expect(qualityCompleteness(terms, opts)).toMatchObject({

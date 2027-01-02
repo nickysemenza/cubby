@@ -1,4 +1,5 @@
 import {
+  dataQualityBlankReasonLabel,
   dataQualityScoreBandFloor,
   type DataQualityBlankReason,
   type DataQualityScoreBand,
@@ -38,7 +39,89 @@ export type QualityScoringOptions = {
   requiredPassCheck?: string;
   /** True when having no applicable check yet means the record is waiting to finish (e.g. `imageJob`). */
   waitingWhenUnassessed?: boolean;
+  /**
+   * Authoritative blank reason from record lifecycle state (for example a
+   * failed, stalled, waiting, or needs-review Run) when `score` is null and no
+   * open defect check already explains it.
+   */
+  unscoredBlankReason?: DataQualityBlankReason;
 };
+
+export type RunBlankStateInput = {
+  status: string;
+  stalled?: boolean;
+  savedCount?: number | null;
+  totalCount?: number | null;
+};
+
+const RUN_FAILED_STATUSES = new Set(["failed", "dispatch_failed"]);
+const RUN_WAITING_STATUSES = new Set([
+  "queued",
+  "running",
+  "waiting",
+  "paused",
+  "paused_auth",
+  "paused_offline",
+  "needs_review",
+]);
+
+/** Single-owner Run lifecycle blank reason shared by list, detail, breakdown, and clients. */
+export function runBlankReasonOf(
+  input: Pick<RunBlankStateInput, "status" | "stalled">,
+): DataQualityBlankReason {
+  if (
+    RUN_FAILED_STATUSES.has(input.status) ||
+    (input.status === "running" && input.stalled === true)
+  ) {
+    return "failed";
+  }
+  if (RUN_WAITING_STATUSES.has(input.status)) {
+    return "waiting";
+  }
+  return "not_checked";
+}
+
+function runBlankStateLabel(
+  input: Pick<RunBlankStateInput, "status" | "stalled">,
+  blankReason: DataQualityBlankReason,
+): string {
+  if (input.status === "running" && input.stalled) return "Stalled";
+  if (RUN_FAILED_STATUSES.has(input.status)) return "Failed";
+  if (input.status === "needs_review") return "Needs review";
+  if (
+    input.status === "paused" ||
+    input.status === "paused_auth" ||
+    input.status === "paused_offline"
+  ) {
+    return "Paused";
+  }
+  if (input.status === "cancelled") return "Cancelled";
+  if (
+    input.status === "running" ||
+    input.status === "queued" ||
+    input.status === "waiting"
+  ) {
+    return "Waiting";
+  }
+  return dataQualityBlankReasonLabel[blankReason];
+}
+
+/** Server-computed state + saved progress phrase for an unscored Run (excluding unresolved/needs-member items from saved). */
+export function runBlankSummaryOf(
+  input: RunBlankStateInput,
+  blankReason: DataQualityBlankReason,
+): string {
+  const stateLabel = runBlankStateLabel(input, blankReason);
+  const saved = input.savedCount ?? null;
+  const total = input.totalCount ?? null;
+  if (saved !== null && total !== null && total > 0) {
+    return `${stateLabel} · ${saved} of ${total} saved`;
+  }
+  if (saved !== null && saved > 0) {
+    return `${stateLabel} · ${saved} saved`;
+  }
+  return stateLabel;
+}
 
 function resolveScoringMode(
   terms: readonly QualityTerm[],
@@ -115,6 +198,9 @@ export function qualityBlankReason(
   const applicable = terms.filter((term) => term.state !== "not_applicable");
   if (applicable.some((term) => term.defect && term.state === "gap")) {
     return "failed";
+  }
+  if (options?.unscoredBlankReason) {
+    return options.unscoredBlankReason;
   }
   const { needsVerifiedResult, verifiedResultPassed, waitingWhenUnassessed } =
     resolveScoringMode(terms, options);

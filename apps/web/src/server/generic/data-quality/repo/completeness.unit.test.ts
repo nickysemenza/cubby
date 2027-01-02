@@ -6,6 +6,8 @@ import {
   qualityScoreBand,
   qualityScoringOptionsFor,
   qualityStatusOf,
+  runBlankReasonOf,
+  runBlankSummaryOf,
   scoredEntities,
   type QualityTerm,
   type ScoredEntity,
@@ -388,7 +390,12 @@ describe("record completeness", () => {
         ["product_orphaned"],
         [],
       ),
-    ).toMatchObject({ status: "defect", score: 99, missing: 0, blankReason: null });
+    ).toMatchObject({
+      status: "defect",
+      score: 99,
+      missing: 0,
+      blankReason: null,
+    });
   });
 
   it("identifies all problem-only system types and scores them 100 when clean, blank otherwise", () => {
@@ -534,7 +541,9 @@ describe("record completeness", () => {
       score: null,
       blankReason: "not_checked",
     });
-    expect(qualityScoreBand(uncheckedRun.status, uncheckedRun.score)).toBeNull();
+    expect(
+      qualityScoreBand(uncheckedRun.status, uncheckedRun.score),
+    ).toBeNull();
 
     // Failed target verification -> defect + blank (failed).
     const brokenRun = evaluateRow("run", {
@@ -584,9 +593,7 @@ describe("record completeness", () => {
       score: null,
       blankReason: "waiting",
     });
-    expect(
-      buildQualityBreakdown([], [], [], [], "imageJob"),
-    ).toMatchObject({
+    expect(buildQualityBreakdown([], [], [], [], "imageJob")).toMatchObject({
       status: "not_assessed",
       score: null,
       blankReason: "waiting",
@@ -662,5 +669,90 @@ describe("record completeness", () => {
       expect(blankReason).toBe(qualityBlankReason(terms, score, opts));
       expect(score === null).toBe(blankReason !== null);
     }
+  });
+
+  it("derives semantic blankReason and blankSummary for failed, stalled, waiting, and unchecked Runs", () => {
+    expect(runBlankReasonOf({ status: "failed" })).toBe("failed");
+    expect(runBlankReasonOf({ status: "dispatch_failed" })).toBe("failed");
+    expect(runBlankReasonOf({ status: "running", stalled: true })).toBe(
+      "failed",
+    );
+    for (const status of [
+      "queued",
+      "running",
+      "waiting",
+      "paused",
+      "paused_auth",
+      "paused_offline",
+      "needs_review",
+    ]) {
+      expect(runBlankReasonOf({ status, stalled: false })).toBe("waiting");
+    }
+    expect(runBlankReasonOf({ status: "cancelled" })).toBe("not_checked");
+    expect(runBlankReasonOf({ status: "completed" })).toBe("not_checked");
+
+    expect(
+      runBlankSummaryOf(
+        { status: "failed", savedCount: 4, totalCount: 5 },
+        "failed",
+      ),
+    ).toBe("Failed · 4 of 5 saved");
+    expect(
+      runBlankSummaryOf(
+        { status: "running", stalled: true, savedCount: 2, totalCount: 5 },
+        "failed",
+      ),
+    ).toBe("Stalled · 2 of 5 saved");
+    expect(
+      runBlankSummaryOf(
+        { status: "needs_review", savedCount: 4, totalCount: 5 },
+        "waiting",
+      ),
+    ).toBe("Needs review · 4 of 5 saved");
+    expect(runBlankSummaryOf({ status: "cancelled" }, "not_checked")).toBe(
+      "Cancelled",
+    );
+
+    const failedRun = evaluateRow(
+      "run",
+      {
+        shortcode: testShortcode("run", "failed-state"),
+        checks: {
+          run_attribution: "pass",
+          run_timeline: "pass",
+          run_target_outcomes: "not_applicable",
+        },
+        exceptions: [],
+      },
+      {
+        scoring: { unscoredBlankReason: "failed" },
+        blankSummary: "Failed · 4 of 5 saved",
+      },
+    );
+    expect(failedRun).toMatchObject({
+      status: "not_assessed",
+      score: null,
+      blankReason: "failed",
+      blankSummary: "Failed · 4 of 5 saved",
+    });
+
+    const failedBreakdown = buildQualityBreakdown(
+      ["run_attribution", "run_timeline"],
+      [],
+      [],
+      [],
+      "run",
+      {
+        scoring: { unscoredBlankReason: "failed" },
+        blankSummary: "Failed · 4 of 5 saved",
+      },
+    );
+    expect(failedBreakdown).toMatchObject({
+      status: "not_assessed",
+      score: null,
+      blankReason: "failed",
+      blankSummary: "Failed · 4 of 5 saved",
+      summary: "Failed · 4 of 5 saved",
+    });
   });
 });
