@@ -6,7 +6,9 @@ import {
   patchTouchesShipmentIdentity,
   SHIPMENT_TRACKING_PERIOD_CHECK_CONSTRAINT,
   SHIPMENT_TRACKING_PERIOD_UNIQUE_CONSTRAINT,
+  updateShipmentObservationsWithIdentity,
 } from "~/domains/shipment/server/repo/shipment-identity-writer";
+import type { Database } from "~/server/db/database";
 import {
   findPgError,
   isIntegrityViolation,
@@ -83,5 +85,25 @@ describe("Shipment identity errors", () => {
         sourceCaptureId: "c1",
       }),
     ).toBe(true);
+  });
+
+  it("refuses unfiltered observation updates when where is undefined before executing SQL", async () => {
+    let touchedDb = false;
+    const guardDb = new Proxy(
+      {},
+      {
+        get() {
+          touchedDb = true;
+          throw new Error("DB must not be touched for unfiltered UPDATE");
+        },
+      },
+    ) as unknown as Database;
+
+    await expect(
+      updateShipmentObservationsWithIdentity(guardDb, undefined, {
+        lastSeenAt: new Date(),
+      }),
+    ).rejects.toThrow("Refusing unfiltered UPDATE");
+    expect(touchedDb).toBe(false);
   });
 });

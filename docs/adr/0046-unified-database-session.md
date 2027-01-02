@@ -4,7 +4,7 @@ Status: Accepted December 30, 2026.
 
 Interactive Worker database traffic was split across two Hyperdrive bindings (`HYPERDRIVE` strong with max 2 sockets and `HYPERDRIVE_CACHED` bounded-stale with max 2 sockets and an origin limit of 5), guarded by a signed `cubby.last_write` cookie and client-side `sessionStorage` write barriers. That split starved batched and strong reads on 2 sockets, created severe acquire stalls on the 5-slot cached origin, and forced ~1,800+ lines of cache-coherence machinery across server and web while remaining unused by Apple, MCP, financial entities, and post-write windows.
 
-We delete `HYPERDRIVE_CACHED`, `boundedStaleDb`, and the read-consistency cookie/barrier machinery, unifying interactive access behind one `DbSession` seam backed by a lazy per-request `pg.Pool({ max: 4 })` on `HYPERDRIVE` (origin limit raised from 15 to 20 to absorb the former cached slots), while keeping `HYPERDRIVE_BACKGROUND` (`max: 2`, origin limit 14) as a dedicated bulkhead for queues, crons, and Durable Objects. Request-origin tracking (foreground vs background writes) stays decoupled from cache coherence.
+We delete `HYPERDRIVE_CACHED`, `boundedStaleDb`, and the read-consistency cookie/barrier machinery, unifying interactive access behind one `DbSession` seam backed by a lazy per-request `pg.Pool({ max: 4 })` on `HYPERDRIVE` (origin limit raised from 15 to 20 to absorb the former cached slots), while keeping `HYPERDRIVE_BACKGROUND` (`max: 2`, origin limit 28) as a dedicated bulkhead for queues, crons, and Durable Objects. Request-origin tracking (foreground vs background writes) stays decoupled from cache coherence.
 
 ## Considered Options
 

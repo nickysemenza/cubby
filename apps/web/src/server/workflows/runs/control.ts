@@ -114,10 +114,13 @@ export async function controlWorkflowRun(
   if (refusal) throw createAppError("RUN_CONTROL_REFUSED", refusal);
   if (input.action === "pause") {
     await withTransactionDatabase(db, async (tx) => {
-      await getDb(tx)
+      const [paused] = await getDb(tx)
         .update(runTable)
         .set({ status: "paused" })
-        .where(eq(runTable.id, row.id));
+        .where(and(eq(runTable.id, row.id), eq(runTable.status, "running")))
+        .returning({ id: runTable.id });
+      if (!paused)
+        throw createAppError("RUN_CONTROL_REFUSED", "Run is no longer running");
       await stopHostedRunWork(tx, {
         id: row.id,
         purpose,
@@ -168,7 +171,7 @@ export async function controlWorkflowRun(
       .select({ status: runTable.status })
       .from(runTable)
       .where(eq(runTable.id, row.id))
-      .for("update");
+      .for("no key update");
     const [cancelled] = await database
       .update(runTable)
       .set({
@@ -286,7 +289,7 @@ export async function promoteMailDiscovery(
       .from(runTable)
       .leftJoin(ledgerParty, eq(ledgerParty.id, runTable.ledgerPartyId))
       .where(eq(runTable.id, target.id))
-      .for("update", { of: runTable });
+      .for("no key update", { of: runTable });
     if (!row) throw createAppError("RUN_NOT_FOUND", "Run was not found");
     if (!row.controlled)
       throw refuse("Only the member this Run belongs to can control it");

@@ -121,6 +121,10 @@ async function checkAgainstProduction(adminUrl: string): Promise<string[]> {
   const productionUrl = process.env.PRODUCTION_DIRECT_DATABASE_URL;
   if (!productionUrl)
     return ["--against-production needs PRODUCTION_DIRECT_DATABASE_URL"];
+  if (new URL(productionUrl).hostname.includes("-pooler"))
+    return [
+      "PRODUCTION_DIRECT_DATABASE_URL is a pooled endpoint; --against-production needs the direct host.",
+    ];
   return withScratchDatabase(adminUrl, "migrations", async (migrationsUrl) => {
     await withDb(migrationsUrl, migrateDatabase);
     return diffSchemaCatalogs(

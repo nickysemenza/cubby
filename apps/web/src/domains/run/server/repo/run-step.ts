@@ -166,7 +166,7 @@ export async function startRunStep(
         })
         .from(run)
         .where(eq(run.id, runId))
-        .for("update");
+        .for("share");
       if (!lockedRun) return null;
       if (stableJson(lockedRun.input ?? null) !== snapshot.inputJson) {
         return null;

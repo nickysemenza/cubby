@@ -45,7 +45,7 @@ import {
   SHIPMENT_MILESTONE_KEY_PREFIX,
 } from "./admission";
 import type { ApnsTransport } from "./apns";
-import { dispatchBackgroundAlerts } from "./delivery";
+import { dispatchBackgroundAlerts, MAX_ALERT_ATTEMPTS } from "./delivery";
 import { givePhone, syntheticApnsCredentials } from "./delivery.fixtures";
 
 const ctx = withTestDb();
@@ -930,4 +930,136 @@ it("settles stale rotated registration rows without starving newer alerts", asyn
   expect(result.buyer[0]!.body).toContain("Synthetic fresh gen2 order");
   expect(result.buyer[0]!.body).not.toContain("Synthetic stale gen1 order");
   expect(await unsettled()).toBe(0);
+});
+
+it("dead-letters a poison-pill alert at MAX_ALERT_ATTEMPTS so later alerts proceed", async () => {
+  const { buyer, order, admit } = await household();
+  const credentials = await syntheticApnsCredentials();
+
+  // Admit Alert #1 and backdate it by 10 minutes so Alert #2 lands in a separate batch.
+  const firstOrder = await order("Synthetic poison alert", buyer.party.id);
+  await admit("purchase", [firstOrder.id]);
+  const [firstRow] = await getDb(ctx.db)
+    .select({ id: deviceAlertDelivery.id })
+    .from(deviceAlertDelivery)
+    .where(eq(deviceAlertDelivery.deviceId, buyer.installId));
+  if (!firstRow) throw new Error("Expected Alert #1 row");
+  const earlier = new Date(Date.now() - 10 * 60_000);
+  await getDb(ctx.db)
+    .update(deviceAlertDelivery)
+    .set({
+      createdAt: earlier,
+      availableAt: earlier,
+      attempts: MAX_ALERT_ATTEMPTS - 1,
+    })
+    .where(eq(deviceAlertDelivery.id, firstRow.id));
+
+  // Admit Alert #2 on the same device (outside the 2-minute coalescing window) and make it due now.
+  const secondOrder = await order("Synthetic healthy alert", buyer.party.id);
+  await admit("purchase", [secondOrder.id]);
+  await getDb(ctx.db)
+    .update(deviceAlertDelivery)
+    .set({ availableAt: new Date(0) });
+
+  // Remove the other member's rows so dispatch exercises buyer's queue directly.
+  const sentBodies: string[] = [];
+  const transport: ApnsTransport = async (req) => {
+    if (req.body.includes("Synthetic poison alert")) {
+      return { status: 500, reason: "InternalServerError" };
+    }
+    sentBodies.push(req.body);
+    return { status: 200, reason: null };
+  };
+
+  // One dispatch pass: Alert #1 hits attempt MAX_ALERT_ATTEMPTS and is dead-lettered,
+  // unblocking Alert #2 on the next iteration of the same pass.
+  const nextWake = await dispatchBackgroundAlerts(ctx.db, {
+    transport,
+    credentials,
+  });
+
+  const [poisonAfter] = await getDb(ctx.db)
+    .select({
+      attempts: deviceAlertDelivery.attempts,
+      acceptedAt: deviceAlertDelivery.acceptedAt,
+      deadAt: deviceAlertDelivery.deadAt,
+      claimToken: deviceAlertDelivery.claimToken,
+      lastError: deviceAlertDelivery.lastError,
+    })
+    .from(deviceAlertDelivery)
+    .where(eq(deviceAlertDelivery.id, firstRow.id));
+  expect(poisonAfter).toMatchObject({
+    attempts: MAX_ALERT_ATTEMPTS,
+    acceptedAt: null,
+    claimToken: null,
+    lastError: "APNs 500: InternalServerError",
+  });
+  expect(poisonAfter?.deadAt).toBeInstanceOf(Date);
+  expect(
+    sentBodies.some((body) => body.includes("Synthetic healthy alert")),
+  ).toBe(true);
+  // Dead-lettered rows must not schedule infinite wakeups.
+  expect(nextWake).toBeNull();
+});
+
+it("recovers from a crash on the final attempt by dead-lettering expired exhausted rows and unblocking later alerts", async () => {
+  const { buyer, order, admit } = await household();
+  const credentials = await syntheticApnsCredentials();
+
+  const crashedOrder = await order("Synthetic crashed alert", buyer.party.id);
+  await admit("purchase", [crashedOrder.id]);
+  const [crashedRow] = await getDb(ctx.db)
+    .select({ id: deviceAlertDelivery.id })
+    .from(deviceAlertDelivery)
+    .where(eq(deviceAlertDelivery.deviceId, buyer.installId));
+  if (!crashedRow) throw new Error("Expected crashed row");
+
+  const expired = new Date(Date.now() - 10 * 60_000);
+  await getDb(ctx.db)
+    .update(deviceAlertDelivery)
+    .set({
+      createdAt: expired,
+      availableAt: expired,
+      attempts: MAX_ALERT_ATTEMPTS,
+      claimToken: randomUUID(),
+      acceptedAt: null,
+      deadAt: null,
+    })
+    .where(eq(deviceAlertDelivery.id, crashedRow.id));
+
+  const nextOrder = await order("Synthetic unblocked alert", buyer.party.id);
+  await admit("purchase", [nextOrder.id]);
+  await getDb(ctx.db)
+    .update(deviceAlertDelivery)
+    .set({ availableAt: new Date(0) });
+
+  const sentBodies: string[] = [];
+  const transport: ApnsTransport = async (req) => {
+    sentBodies.push(req.body);
+    return { status: 200, reason: null };
+  };
+
+  const nextWake = await dispatchBackgroundAlerts(ctx.db, {
+    transport,
+    credentials,
+  });
+
+  const [crashedAfter] = await getDb(ctx.db)
+    .select({
+      attempts: deviceAlertDelivery.attempts,
+      deadAt: deviceAlertDelivery.deadAt,
+      claimToken: deviceAlertDelivery.claimToken,
+    })
+    .from(deviceAlertDelivery)
+    .where(eq(deviceAlertDelivery.id, crashedRow.id));
+  expect(crashedAfter?.attempts).toBe(MAX_ALERT_ATTEMPTS);
+  expect(crashedAfter?.claimToken).toBeNull();
+  expect(crashedAfter?.deadAt).toBeInstanceOf(Date);
+  expect(
+    sentBodies.some((body) => body.includes("Synthetic unblocked alert")),
+  ).toBe(true);
+  expect(
+    sentBodies.some((body) => body.includes("Synthetic crashed alert")),
+  ).toBe(false);
+  expect(nextWake).toBeNull();
 });

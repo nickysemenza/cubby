@@ -778,22 +778,17 @@ export async function commitSettlementAllocations(
         : undefined;
       for (const { transactionId, next } of sets) {
         const ftRow = ftById.get(transactionId)!;
-        const resolvedNext = await Promise.all(
-          next.map(async (row) => {
-            const confirmsMerchant = await resolveAllocationConfirmsMerchant(
-              tx,
-              {
-                merchant: ftRow.merchant,
-                rawDescription: ftRow.rawDescription,
-                targetVendorId:
-                  livePurchases.get(row.purchaseId)?.vendorId ?? null,
-                requested: row.confirmsMerchant,
-                context,
-              },
-            );
-            return { ...row, confirmsMerchant };
-          }),
-        );
+        const resolvedNext: AllocationMinorInput[] = [];
+        for (const row of next) {
+          const confirmsMerchant = await resolveAllocationConfirmsMerchant(tx, {
+            merchant: ftRow.merchant,
+            rawDescription: ftRow.rawDescription,
+            targetVendorId: livePurchases.get(row.purchaseId)?.vendorId ?? null,
+            requested: row.confirmsMerchant,
+            context,
+          });
+          resolvedNext.push({ ...row, confirmsMerchant });
+        }
         resolvedSets.push({ transactionId, next: resolvedNext });
       }
     } else {

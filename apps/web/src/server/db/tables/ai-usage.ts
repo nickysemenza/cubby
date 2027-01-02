@@ -86,6 +86,10 @@ export const aiUsage = pgTable(
       "AiUsage_transport_check",
       sql`${table.transport} IN (${sqlEnumList(aiUsageTransport)})`,
     ),
+    check(
+      "AiUsage_entity_pair_check",
+      sql`(${table.entityId} IS NULL) = (${table.entityKind} IS NULL)`,
+    ),
     // Both columns are nullable (a call may have no subject entity); MATCH
     // SIMPLE skips the FK check whenever either is null (ADR 0006).
     entityRefFk("AiUsage_entity_fk", table),

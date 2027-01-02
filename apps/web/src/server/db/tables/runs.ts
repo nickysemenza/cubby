@@ -421,11 +421,13 @@ export const deviceAlertDelivery = pgTable(
     registration: uuid("registration").notNull(),
     batchId: uuid("batchId"),
     claimToken: uuid("claimToken"),
+    attempts: integer("attempts").notNull().default(0),
     availableAt: timestamp("availableAt", { mode: "date" })
       .notNull()
       .defaultNow(),
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
     acceptedAt: timestamp("acceptedAt", { mode: "date" }),
+    deadAt: timestamp("deadAt", { mode: "date" }),
     lastError: text("lastError"),
   },
   (table): PgTableExtraConfigValue[] => [
@@ -436,7 +438,8 @@ export const deviceAlertDelivery = pgTable(
     ),
     index("DeviceAlertDelivery_pending_idx")
       .on(table.availableAt)
-      .where(sql`"acceptedAt" IS NULL`),
+      .where(sql`"acceptedAt" IS NULL AND "deadAt" IS NULL`),
+    check("DeviceAlertDelivery_attempts_check", sql`${table.attempts} >= 0`),
   ],
 );
 

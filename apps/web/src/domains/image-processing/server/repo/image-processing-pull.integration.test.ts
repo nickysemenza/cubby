@@ -198,8 +198,10 @@ describe("background companion leases", () => {
       ),
     ];
     const prepare = companionDispatch.prepareCompanionImageCommand;
+    const leaseMs = 500;
     let prepared = 0;
     let firstDeadline = 0;
+    let afterPrepareDbNow = 0;
     const spy = vi
       .spyOn(companionDispatch, "prepareCompanionImageCommand")
       .mockImplementation(async (claimed) => {
@@ -207,22 +209,39 @@ describe("background companion leases", () => {
         prepared += 1;
         if (prepared === 1) {
           firstDeadline = Date.parse(command.deadline);
-          vi.setSystemTime(new Date(firstDeadline - 10_000));
+          // Advance most of the first lease before claiming item 2, leaving
+          // room for item 1's executor assignment while ensuring item 1 expires
+          // during item 2's preparation.
+          await new Promise((resolve) => setTimeout(resolve, 300));
         }
-        if (prepared === 2) vi.setSystemTime(new Date(firstDeadline + 10_000));
+        if (prepared === 2) {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          const [clockRow] = (
+            await getDb(ctx.db).execute<{ now: Date | string }>(
+              sql`SELECT clock_timestamp() AS now`,
+            )
+          ).rows;
+          const now = clockRow?.now;
+          afterPrepareDbNow =
+            now instanceof Date ? now.getTime() : Date.parse(String(now));
+        }
         return command;
       });
-    vi.useFakeTimers({ toFake: ["Date"] });
     try {
       // There is a free slot after both jobs prepare, and the first lease is now expired.
-      const pulled = await batchPull(3);
+      const pulled = await claimCompanionImageCommands(ctx.db, {
+        device: hello(),
+        userId,
+        leaseMs,
+        maxCommands: 3,
+      });
       expect(pulled.commands.map((command) => command.jobId).sort()).toEqual(
         [...jobs].sort(),
       );
-      expect(firstDeadline).toBeLessThan(Date.now());
+      expect(firstDeadline).toBeLessThan(afterPrepareDbNow);
       expect(
         pulled.commands.every(
-          (command) => Date.parse(command.deadline) >= Date.now() + 59_000,
+          (command) => Date.parse(command.deadline) > afterPrepareDbNow,
         ),
       ).toBe(true);
       const executions = await getDb(ctx.db).select().from(imageProcessingJob);
@@ -239,7 +258,6 @@ describe("background companion leases", () => {
       expect(attempts).toHaveLength(2);
       expect(new Set(attempts.map((attempt) => attempt.jobId)).size).toBe(2);
     } finally {
-      vi.useRealTimers();
       spy.mockRestore();
     }
   });

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { testShortcode } from "@cubby/schemas/testing";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -564,5 +564,67 @@ describe("background result alerts", () => {
       );
       expect(await pending()).toHaveLength(before + 1);
     }
+  });
+
+  it("pages microsecond-separated AuditLog rows in the same millisecond without skipping while keeping 3-digit entryKey", async () => {
+    const { decodeAuditCursor, encodeAuditCursor } =
+      await import("./audit-log");
+    const { getDb } = await import("~/server/db/helpers/core");
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic microsecond audit vendor",
+    });
+
+    const idHigh = "00000000-0000-4000-8000-000000000003";
+    const idMid = "00000000-0000-4000-8000-000000000002";
+    const idLow = "00000000-0000-4000-8000-000000000001";
+
+    await getDb(ctx.db)
+      .insert(auditLog)
+      .values(
+        [idHigh, idMid, idLow].map((id) => ({
+          id,
+          entityKind: "vendor" as const,
+          entityId: vendor.id,
+          action: "update" as const,
+          userId: ctx.actor.userId,
+          channel: "web" as const,
+        })),
+      );
+    await getDb(ctx.db).execute(sql`
+      UPDATE "AuditLog"
+      SET "createdAt" = CASE id
+        WHEN ${idHigh}::uuid THEN '2026-05-01T12:00:00.123789'::timestamp
+        WHEN ${idMid}::uuid  THEN '2026-05-01T12:00:00.123456'::timestamp
+        WHEN ${idLow}::uuid  THEN '2026-05-01T12:00:00.123456'::timestamp
+      END
+      WHERE id IN (${idHigh}::uuid, ${idMid}::uuid, ${idLow}::uuid)
+    `);
+
+    const seenIds: string[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 5; page++) {
+      const result = await listAuditLog(ctx.db, {
+        entityKind: "vendor",
+        entityId: vendor.shortcode,
+        limit: 1,
+        cursor,
+      });
+      for (const entry of result.entries) {
+        const decodedKey = decodeAuditCursor(entry.entryKey);
+        // Optimistic-concurrency entryKey must remain 3-digit JS Date ISO.
+        expect(entry.entryKey).toBe(
+          encodeAuditCursor({
+            id: decodedKey.id,
+            createdAt: entry.createdAt,
+          }),
+        );
+        expect(decodedKey.createdAtIso).toBe("2026-05-01T12:00:00.123Z");
+        seenIds.push(decodedKey.id);
+      }
+      if (!result.nextCursor) break;
+      cursor = result.nextCursor;
+    }
+
+    expect(seenIds).toEqual([idHigh, idMid, idLow]);
   });
 });

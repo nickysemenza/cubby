@@ -22,6 +22,7 @@ import {
   migrateDatabase,
   pendingLockTargets,
   refreshSearchedSpend,
+  resolveActivePostTxIndexes,
   transactionalIndexStatement,
 } from "./db-migrate";
 
@@ -170,6 +171,7 @@ function fixture(failure?: { text: string; code: string; times: number }) {
       text !== "begin" &&
       text !== "commit" &&
       text !== "SELECT pg_backend_pid() AS pid" &&
+      !text.includes("pg_advisory_xact_lock") &&
       !text.startsWith("SET LOCAL ")
     ) {
       writes.push(text);
@@ -490,4 +492,35 @@ it("surfaces pool-close errors and bounds shutdown without hiding a primary migr
   } finally {
     process.exitCode = prevExitCode;
   }
+});
+
+it("tracks active post-tx indexes in order and removes indexes dropped by DROP INDEX or DROP TABLE", () => {
+  const active = resolveActivePostTxIndexes([
+    {
+      sql: [
+        '-- cubby:post-tx-index\nCREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_keep" ON "KeepTable" ("id");',
+        '-- cubby:post-tx-index\nCREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "idx_drop_direct" ON "KeepTable" ("code");',
+        '-- cubby:post-tx-index\nCREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_drop_table" ON "GoneTable" ("id");',
+        '-- cubby:post-tx-index\nCREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_recreate" ON "KeepTable" ("label");',
+      ],
+    },
+    {
+      sql: [
+        'DROP INDEX CONCURRENTLY IF EXISTS "idx_drop_direct";',
+        'DROP TABLE IF EXISTS public."GoneTable" CASCADE;',
+        'DROP INDEX "idx_recreate";',
+      ],
+    },
+    {
+      sql: [
+        '-- cubby:post-tx-index\nCREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_recreate" ON "KeepTable" ("label") WHERE "label" IS NOT NULL;',
+      ],
+    },
+  ]);
+
+  expect(active.map((entry) => entry.quotedTarget)).toEqual([
+    '"idx_keep"',
+    '"idx_recreate"',
+  ]);
+  expect(active[1]?.source).toContain('WHERE "label" IS NOT NULL');
 });

@@ -1,19 +1,21 @@
-import { createRequestContext, requireActor } from "./request-context";
+import { authenticate, BROWSER_AUTH, isChallenge } from "./authenticate";
 
 export async function importRunMember(request: Request) {
-  const session = await createRequestContext({ headers: request.headers });
-  if (!session.auth.userId) {
+  const auth = await authenticate(request, BROWSER_AUTH);
+  if (isChallenge(auth)) {
     return Response.json(
-      { error: "Sign in required" },
-      { status: 401, headers: { "Cache-Control": "private, no-store" } },
+      { error: auth.message },
+      {
+        status: auth.status,
+        headers: { "Cache-Control": "private, no-store" },
+      },
     );
   }
-  const context = requireActor(session);
-  const party = await context.currentParty();
+  const party = await auth.context.currentParty();
   if (!party)
     return Response.json(
       { error: "Member identity is required" },
       { status: 403, headers: { "Cache-Control": "private, no-store" } },
     );
-  return { context, party };
+  return { context: auth.context, party };
 }

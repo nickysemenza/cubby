@@ -9,7 +9,7 @@ import {
 } from "~/server/errors/work-errors";
 
 import { createTestSqlStorage } from "./cron-gate.fixtures";
-import { CronGateDurableObjectImpl } from "./durable-object-impl";
+import { asGateStatus, CronGateDurableObjectImpl } from "./durable-object-impl";
 import { deferredWorkDelaySeconds } from "./policy";
 
 describe("CronGateDurableObjectImpl", () => {
@@ -693,5 +693,55 @@ describe("CronGateDurableObjectImpl", () => {
         { nowMs: lateEveningPt },
       ),
     ).toBe((nextMorningPt - lateEveningPt) / 1_000);
+  });
+
+  it("maps valid gate statuses directly and fails closed to rate_limited on unknown values", () => {
+    expect(asGateStatus("open")).toBe("open");
+    expect(asGateStatus("rate_limited")).toBe("rate_limited");
+    expect(asGateStatus("funding")).toBe("funding");
+    expect(asGateStatus("unknown_status")).toBe("rate_limited");
+    expect(asGateStatus("")).toBe("rate_limited");
+  });
+
+  it("indexes sweep_request(at_ms) and bounds expired request pruning to 500 rows per claim", async () => {
+    const sql = createTestSqlStorage();
+    const gate = new CronGateDurableObjectImpl(sql);
+    const now = householdDateTime("2026-12-08", 12 * 60).getTime();
+    const expiredAt = now - 48 * 60 * 60_000;
+
+    // Trigger schema initialization.
+    await gate.tick(now);
+
+    const indexes = [
+      ...sql.exec<{ name: string }>(
+        `SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'sweep_request_at_ms'`,
+      ),
+    ];
+    expect(indexes).toEqual([{ name: "sweep_request_at_ms" }]);
+
+    for (let i = 0; i < 650; i++) {
+      sql.exec(
+        `INSERT INTO sweep_request (pool, message, at_ms) VALUES (?, ?, ?)`,
+        "purchase_discovery",
+        `expired-${i}`,
+        expiredAt + i,
+      );
+    }
+
+    await gate.claimSweep("purchase_discovery", {
+      ask: "mail",
+      from: "fresh-msg-1",
+      token: "tok-1",
+      leaseMs: 60_000,
+      nowMs: now,
+    });
+
+    const [remaining] = [
+      ...sql.exec<{ count: number }>(
+        `SELECT count(*) AS count FROM sweep_request`,
+      ),
+    ];
+    // 650 expired - 500 pruned + 1 newly inserted = 151.
+    expect(remaining?.count).toBe(151);
   });
 });

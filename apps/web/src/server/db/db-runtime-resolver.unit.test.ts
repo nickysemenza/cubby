@@ -47,7 +47,7 @@ describe("DatabaseRuntimeResolver", () => {
   };
 
   it.each([
-    [false, undefined],
+    [false, 10_000],
     [true, 5_000],
   ] as const)(
     "lazily opens one four-socket interactive pool for HTTP requests with MCP=%s",

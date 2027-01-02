@@ -172,7 +172,7 @@ test("productionWorker preserves safety invariants, connection budget, and DO SQ
     productionWorker.env.HYPERDRIVE_STRONG_STATEMENT_TIMEOUT_MS,
     {
       type: "text",
-      value: "30000",
+      value: "20000",
     },
   );
   assert.deepEqual(
@@ -209,21 +209,24 @@ test("productionWorker preserves safety invariants, connection budget, and DO SQ
     "cubby-background-dlq must have a consumer trigger",
   );
 
-  // Queue concurrency budget keeps pooled background connections <= 48
+  // Queue concurrency budget keeps pooled background connections <= 28
   // (the HYPERDRIVE_BACKGROUND origin_connection_limit).
   const queueConcurrency = queueTriggers.reduce(
     (sum, trigger) => sum + (trigger.maxConcurrency ?? 1),
     0,
   );
   assert.ok(
-    2 * (queueConcurrency + 1 + 4) <= 48,
+    2 * (queueConcurrency + 1 + 4) <= 28,
     `Queue concurrency (${queueConcurrency}) exceeds Hyperdrive origin budget`,
   );
 
   // `durableSqlBinding` covers every live SQLite Durable Object binding
   // except credential-bearing account stores intentionally kept off the
   // general-purpose operator SQL surface.
-  const excludedCredentialBindings = new Set(["EXTERNAL_ACCOUNT"]);
+  const excludedCredentialBindings = new Set([
+    "CALENDAR_FEED",
+    "EXTERNAL_ACCOUNT",
+  ]);
   const liveSqliteExports = new Set(
     Object.entries(productionWorker.exports)
       .filter(

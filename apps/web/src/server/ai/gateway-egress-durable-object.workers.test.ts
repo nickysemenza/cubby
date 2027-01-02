@@ -1066,4 +1066,49 @@ describe("Workers AI daily usage", () => {
       priorNeurons: 21.818,
     });
   });
+
+  it("retains yesterday across UTC midnight rollover while pruning days 2+ days old", async () => {
+    const stub = env.AI_GATEWAY_EGRESS.getByName(crypto.randomUUID());
+    const nowMs = Date.now();
+    const today = new Date(nowMs).toISOString().slice(0, 10);
+    const yesterday = new Date(nowMs - 86_400_000).toISOString().slice(0, 10);
+    const twoDaysAgo = new Date(nowMs - 2 * 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+
+    expect(
+      await stub.claimWorkersAiNeurons(twoDaysAgo, "old-event", 40),
+    ).toEqual({ priorNeurons: 0 });
+    expect(
+      await stub.claimWorkersAiNeurons(yesterday, "before-midnight", 120.5),
+    ).toEqual({ priorNeurons: 0 });
+
+    // A claim on today prunes 2+ days ago, but keeps yesterday's total and claim idempotency intact.
+    expect(
+      await stub.claimWorkersAiNeurons(today, "after-midnight", 25),
+    ).toEqual({ priorNeurons: 0 });
+
+    expect(await stub.workersAiDailyNeurons(twoDaysAgo)).toEqual({
+      day: twoDaysAgo,
+      neurons: 0,
+    });
+    expect(await stub.workersAiDailyNeurons(yesterday)).toEqual({
+      day: yesterday,
+      neurons: 120.5,
+    });
+    expect(
+      await stub.claimWorkersAiNeurons(yesterday, "before-midnight", 120.5),
+    ).toEqual({ priorNeurons: 0 });
+    expect(
+      await stub.claimWorkersAiNeurons(yesterday, "late-yesterday", 10),
+    ).toEqual({ priorNeurons: 120.5 });
+    expect(await stub.workersAiDailyNeurons(yesterday)).toEqual({
+      day: yesterday,
+      neurons: 130.5,
+    });
+    expect(await stub.workersAiDailyNeurons(today)).toEqual({
+      day: today,
+      neurons: 25,
+    });
+  });
 });

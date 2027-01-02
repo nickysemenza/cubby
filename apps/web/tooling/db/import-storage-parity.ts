@@ -222,7 +222,14 @@ async function main(): Promise<number> {
     console.error("[db:import-parity] set IMPORT_PARITY_DATABASE_URL");
     return 2;
   }
-  const pool = createPostgresPool({ connectionString, max: 1 });
+  const pool = createPostgresPool({
+    connectionString,
+    max: 1,
+    connectionTimeoutMillis: 15_000,
+  });
+  pool.on("error", (err) =>
+    console.warn("[db:import-parity] idle pool error:", err),
+  );
   try {
     const findings = await readImportParity(drizzle({ client: pool }));
     const orders = new Set(findings.map((row) => row.sourceOrderId));

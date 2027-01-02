@@ -62,6 +62,9 @@ async function writeEmailState(
   where: SQL | undefined,
   settle: "readBack" | "write" | "caller",
 ) {
+  if (!where) {
+    throw new Error("Refusing unfiltered UPDATE");
+  }
   const source = isTransaction(db) ? databaseForTransaction(db) : db;
   // Inside a Gmail publication the write joins it (see `joinGmailPublication`).
   const write = (

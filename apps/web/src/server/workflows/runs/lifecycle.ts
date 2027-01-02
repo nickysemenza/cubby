@@ -332,6 +332,29 @@ async function launchMailDiscoveryRunActor(
   };
 }
 
+async function lockRunNoKeyUpdate(tx: Database, runId: RunId) {
+  const [owner] = await getDb(tx)
+    .select()
+    .from(runTable)
+    .where(eq(runTable.id, runId))
+    .for("no key update");
+  return owner;
+}
+
+async function lockRunWithAdmissionPromotion(tx: Database, runId: RunId) {
+  const [owner] = await getDb(tx)
+    .select({
+      ...getTableColumns(runTable),
+      admissionPromotionAt: sql<
+        string | null
+      >`${runTable.progress}->>${PASS_MEMBER_KEY}`,
+    })
+    .from(runTable)
+    .where(eq(runTable.id, runId))
+    .for("no key update");
+  return owner;
+}
+
 export async function launchWorkflowRun(
   db: Database,
   input: LaunchWorkflowRunInput & { automatic: true },
@@ -355,11 +378,7 @@ export async function launchWorkflowRun(
     );
   return withTransactionDatabase(db, async (tx) => {
     const mailbox = await lockMailDiscoveryRunAdmission(tx, input.runId);
-    const [owner] = await getDb(tx)
-      .select()
-      .from(runTable)
-      .where(eq(runTable.id, input.runId))
-      .for("update");
+    const owner = await lockRunNoKeyUpdate(tx, input.runId);
     if (!owner) throw new Error("Run no longer exists");
     const historyParked = owner.failureCode === HISTORICAL_MAIL_IMPORT_OFF;
     if (!(await canLaunchMailDiscovery(tx, owner, input, historyParked)))
@@ -553,11 +572,7 @@ async function launchPassRun(
   input: LaunchWorkflowRunInput & { purpose: ExecutedRunPurpose },
 ): Promise<LaunchedWorkflowRun | null> {
   return withTransactionDatabase(db, async (tx) => {
-    const [owner] = await getDb(tx)
-      .select()
-      .from(runTable)
-      .where(eq(runTable.id, input.runId))
-      .for("update");
+    const owner = await lockRunNoKeyUpdate(tx, input.runId);
     if (!owner) throw new Error("Run no longer exists");
     if (
       input.automatic &&
@@ -598,7 +613,7 @@ export async function parkHistoricalMailDiscovery(
       .select()
       .from(runTable)
       .where(eq(runTable.id, runId))
-      .for("update");
+      .for("no key update");
     if (!row || row.deletedAt || row.retiredAt) return false;
     if (!(await historyDisabledForRun(tx, runId))) return "enabled";
     if (
@@ -663,16 +678,7 @@ export async function recheckRunningMailDiscoveryAdmission(
         runId,
       });
       if (!conflict) return null;
-      const [owner] = await getDb(tx)
-        .select({
-          ...getTableColumns(runTable),
-          admissionPromotionAt: sql<
-            string | null
-          >`${runTable.progress}->>${PASS_MEMBER_KEY}`,
-        })
-        .from(runTable)
-        .where(eq(runTable.id, runId))
-        .for("update");
+      const owner = await lockRunWithAdmissionPromotion(tx, runId);
       if (
         !owner ||
         owner.status !== "running" ||
@@ -898,18 +904,9 @@ export async function resumeClaimedWorkflowRun(
   try {
     const recoverAt = await withTransactionDatabase(db, async (tx) => {
       const mailbox = await lockMailDiscoveryRunAdmission(tx, runId);
-      const [mailOwner] = mailbox
-        ? await getDb(tx)
-            .select({
-              ...getTableColumns(runTable),
-              admissionPromotionAt: sql<
-                string | null
-              >`${runTable.progress}->>${PASS_MEMBER_KEY}`,
-            })
-            .from(runTable)
-            .where(eq(runTable.id, runId))
-            .for("update")
-        : [];
+      const mailOwner = mailbox
+        ? await lockRunWithAdmissionPromotion(tx, runId)
+        : undefined;
       if (
         mailOwner &&
         mailbox &&
@@ -1216,7 +1213,7 @@ export async function saveMonotonicMailDiscoveryCursor(
       })
       .from(runTable)
       .where(eq(runTable.id, input.runId))
-      .for("update");
+      .for("no key update");
     if (
       !locked ||
       locked.deletedAt ||

@@ -71,6 +71,9 @@ export const updateAndReturn = async <T extends PgTable>(
   values: PgUpdateSetSource<T>,
   where: SQL | undefined,
 ): Promise<InferSelectModel<T>> => {
+  if (!where) {
+    throw new Error("Refusing unfiltered UPDATE");
+  }
   return withTrace(TraceNames.db("update"), async (span) => {
     span.setAttribute("db.table", getTableName(table));
     const client = unwrapDb(db);

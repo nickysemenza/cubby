@@ -405,11 +405,14 @@ export async function insertShipmentObservationWithIdentity(
 }
 
 /** Supersede, move or correct the observations `where` selects. */
-export function updateShipmentObservationsWithIdentity(
+export async function updateShipmentObservationsWithIdentity(
   db: RepositoryQueryInput,
   where: SQL | undefined,
   values: Partial<ObservationInsert>,
 ): Promise<ObservationRow[]> {
+  if (!where) {
+    throw new Error("Refusing unfiltered UPDATE");
+  }
   return inShipmentTransaction(db, async (tx) => {
     const updated = await writeShipmentIdentityRows(
       tx,

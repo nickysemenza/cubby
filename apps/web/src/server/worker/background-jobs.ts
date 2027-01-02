@@ -48,11 +48,20 @@ const calendarInvalidateJobSchema = z.strictObject({
   reason: z.string().min(1),
 });
 
-const derivedSnapshotJobSchema = z.strictObject({
-  version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
-  kind: z.literal("derived_snapshot"),
+const singletonSweepJob = <Kind extends string, Extra extends z.ZodRawShape>(
+  kind: Kind,
+  extra: Extra,
+) =>
+  z.strictObject({
+    version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
+    kind: z.literal(kind),
+    ...extra,
+    cursor: z.json().nullable().optional(),
+    leaseToken: z.string().min(1).optional(),
+  });
+
+const derivedSnapshotJobSchema = singletonSweepJob("derived_snapshot", {
   reason: z.string().min(1).optional(),
-  cursor: z.json().nullable().optional(),
 });
 
 /**
@@ -65,34 +74,22 @@ const derivedDrainJobSchema = z.strictObject({
 });
 
 /** One declaration's keyset sweep, for a write too broad to resolve by ID. */
-const derivedTargetSweepJobSchema = z.strictObject({
-  version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
-  kind: z.literal("derived_target_sweep"),
+const derivedTargetSweepJobSchema = singletonSweepJob("derived_target_sweep", {
   target: z.string().min(1),
-  cursor: z.json().nullable().optional(),
 });
 
-const derivedCatchUpJobSchema = z.strictObject({
-  version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
-  kind: z.literal("derived_catch_up"),
+const derivedCatchUpJobSchema = singletonSweepJob("derived_catch_up", {
   entity: z.string().min(1).optional(),
   recordId: z.string().min(1).optional(),
-  cursor: z.json().nullable().optional(),
 });
 
-const embeddingSyncJobSchema = z.strictObject({
-  version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
-  kind: z.literal("embedding_sync"),
+const embeddingSyncJobSchema = singletonSweepJob("embedding_sync", {
   entity: z.string().min(1).optional(),
   recordId: z.string().min(1).optional(),
-  cursor: z.json().nullable().optional(),
 });
 
-const photoEmbeddingSyncJobSchema = z.strictObject({
-  version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
-  kind: z.literal("photo_embedding_sync"),
+const photoEmbeddingSyncJobSchema = singletonSweepJob("photo_embedding_sync", {
   imageId: z.string().min(1).optional(),
-  cursor: z.json().nullable().optional(),
 });
 
 const imageMetadataJobSchema = z.strictObject({
@@ -144,6 +141,7 @@ const scheduledJobSchema = z.strictObject({
   kind: z.literal("scheduled_job"),
   jobKey: scheduledJobKeySchema,
   cursor: z.json().nullable().optional(),
+  leaseToken: z.string().min(1).optional(),
   /** A member's Run now: runs even during quiet hours. */
   manual: z.boolean().optional(),
 });
@@ -238,6 +236,7 @@ export const backgroundJobMessageSchema = z.discriminatedUnion("kind", [
     version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
     kind: z.enum(["derived_quality", "derived_conversions"]),
     cursor: z.json().nullable().optional(),
+    leaseToken: z.string().min(1).optional(),
   }),
   embeddingSyncJobSchema,
   photoEmbeddingSyncJobSchema,

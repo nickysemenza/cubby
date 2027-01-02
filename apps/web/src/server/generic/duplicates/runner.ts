@@ -182,6 +182,171 @@ function reportBudgetHit(
  * then opens/reopens new rows (proof and likely before possible) up to the
  * type's open-row cap (`entry.volumeBudget`).
  */
+const DUPLICATE_WRITE_CHUNK_SIZE = 200;
+
+type DuplicateUpdateRecord = {
+  id: string;
+  prompt: string;
+  primaryShortcode: string;
+  secondaryEntity: string | null;
+  secondaryEntityId: string | null;
+  secondaryShortcode: string | null;
+  actions: ReturnType<typeof buildLikelyDuplicateActions>;
+  metadata: ReturnType<typeof buildStoredMetadataPayload>;
+};
+
+async function applyDuplicateQuestionWrites(
+  db: Database,
+  q: ReturnType<typeof repositoryQueries>,
+  entry: AnyDuplicateTypeEntry,
+  writes: readonly PlannedWrite[],
+): Promise<{ opened: number; reopened: number; updated: number }> {
+  const neededIds = [
+    ...new Set(
+      writes.flatMap((write) => extractMetadataMemberIds(write.meta.members)),
+    ),
+  ];
+  const displayById = await entry.loadDisplay(db, neededIds);
+  const nowIso = new Date().toISOString();
+  const insertRows: (typeof needsYouQuestion.$inferInsert)[] = [];
+  const reopenRows: DuplicateUpdateRecord[] = [];
+  const updateRows: DuplicateUpdateRecord[] = [];
+
+  for (const write of writes) {
+    const primaryId = primaryMemberId(write.meta.members);
+    const secondaryId = secondaryMemberId(write.meta.members);
+    const primaryDisplay = displayById.get(primaryId);
+    const secondaryDisplay = secondaryId
+      ? displayById.get(secondaryId)
+      : undefined;
+    if (!primaryDisplay || (secondaryId && !secondaryDisplay)) continue;
+    const metadata = buildStoredMetadataPayload(
+      entry.entity,
+      write.meta,
+      displayById,
+    );
+    const actions = buildLikelyDuplicateActions(
+      entry.entity,
+      write.meta.members,
+    );
+    const memberLabels = extractMetadataMemberIds(write.meta.members).map(
+      (id) => displayById.get(id)?.label ?? null,
+    );
+    const prompt = buildLikelyDuplicatePrompt(
+      entry.singularLabel,
+      entry.label,
+      write.meta.members,
+      memberLabels,
+    );
+    const shared = {
+      prompt,
+      primaryShortcode: primaryDisplay.shortcode,
+      secondaryEntity: secondaryId ? entry.entity : null,
+      secondaryEntityId: secondaryId,
+      secondaryShortcode: secondaryDisplay?.shortcode ?? null,
+      actions,
+      metadata,
+    };
+    if (write.kind === "insert") {
+      insertRows.push({
+        dedupeKey: write.dedupeKey,
+        kind: "duplicate_or_conflict",
+        status: needsYouQuestionStatus.enum.open,
+        urgency: needsYouQuestionUrgency.enum.missing_fact,
+        clusterKey: LIKELY_DUPLICATES_CLUSTER_KEY,
+        primaryEntity: entry.entity,
+        primaryEntityId: primaryId,
+        memberPartyId: null,
+        ...shared,
+      });
+    } else if (write.kind === "reopen") {
+      reopenRows.push({ id: write.rowId, ...shared });
+    } else {
+      updateRows.push({ id: write.rowId, ...shared });
+    }
+  }
+
+  let opened = 0;
+  let reopened = 0;
+  let updated = 0;
+
+  for (let i = 0; i < insertRows.length; i += DUPLICATE_WRITE_CHUNK_SIZE) {
+    const chunk = insertRows.slice(i, i + DUPLICATE_WRITE_CHUNK_SIZE);
+    const inserted = await q
+      .insert(needsYouQuestion)
+      .values(chunk)
+      .onConflictDoNothing({ target: needsYouQuestion.dedupeKey })
+      .returning({ id: needsYouQuestion.id });
+    opened += inserted.length;
+  }
+
+  for (let i = 0; i < reopenRows.length; i += DUPLICATE_WRITE_CHUNK_SIZE) {
+    const chunk = reopenRows.slice(i, i + DUPLICATE_WRITE_CHUNK_SIZE);
+    const result = await q.execute<{ id: string }>(sql`
+      UPDATE ${needsYouQuestion} AS q
+      SET
+        status = ${needsYouQuestionStatus.enum.open},
+        urgency = ${needsYouQuestionUrgency.enum.missing_fact},
+        prompt = v.prompt,
+        "primaryShortcode" = v."primaryShortcode",
+        "secondaryEntity" = v."secondaryEntity",
+        "secondaryEntityId" = v."secondaryEntityId",
+        "secondaryShortcode" = v."secondaryShortcode",
+        actions = v.actions,
+        metadata = v.metadata,
+        "updatedAt" = ${nowIso}::timestamp
+      FROM jsonb_to_recordset(${JSON.stringify(chunk)}::jsonb) AS v(
+        id uuid,
+        prompt text,
+        "primaryShortcode" text,
+        "secondaryEntity" text,
+        "secondaryEntityId" uuid,
+        "secondaryShortcode" text,
+        actions jsonb,
+        metadata jsonb
+      )
+      WHERE q.id = v.id
+        AND q.status = ${needsYouQuestionStatus.enum.dismissed}
+        AND q."answeredByUserId" IS NULL
+        AND q."answeredAt" IS NULL
+      RETURNING q.id
+    `);
+    reopened += result.rows.length;
+  }
+
+  for (let i = 0; i < updateRows.length; i += DUPLICATE_WRITE_CHUNK_SIZE) {
+    const chunk = updateRows.slice(i, i + DUPLICATE_WRITE_CHUNK_SIZE);
+    const result = await q.execute<{ id: string }>(sql`
+      UPDATE ${needsYouQuestion} AS q
+      SET
+        prompt = v.prompt,
+        "primaryShortcode" = v."primaryShortcode",
+        "secondaryEntity" = v."secondaryEntity",
+        "secondaryEntityId" = v."secondaryEntityId",
+        "secondaryShortcode" = v."secondaryShortcode",
+        actions = v.actions,
+        metadata = v.metadata,
+        "updatedAt" = ${nowIso}::timestamp
+      FROM jsonb_to_recordset(${JSON.stringify(chunk)}::jsonb) AS v(
+        id uuid,
+        prompt text,
+        "primaryShortcode" text,
+        "secondaryEntity" text,
+        "secondaryEntityId" uuid,
+        "secondaryShortcode" text,
+        actions jsonb,
+        metadata jsonb
+      )
+      WHERE q.id = v.id
+        AND q.status = ${needsYouQuestionStatus.enum.open}
+      RETURNING q.id
+    `);
+    updated += result.rows.length;
+  }
+
+  return { opened, reopened, updated };
+}
+
 async function reconcileDetectedDuplicates(
   db: Database,
   entry: AnyDuplicateTypeEntry,
@@ -353,118 +518,10 @@ async function reconcileDetectedDuplicates(
   let reopened = 0;
   let updated = 0;
   if (writes.length > 0) {
-    const neededIds = [
-      ...new Set(
-        writes.flatMap((write) => extractMetadataMemberIds(write.meta.members)),
-      ),
-    ];
-    const displayById = await entry.loadDisplay(db, neededIds);
-    const now = new Date();
-
-    for (const write of writes) {
-      const primaryId = primaryMemberId(write.meta.members);
-      const secondaryId = secondaryMemberId(write.meta.members);
-      const primaryDisplay = displayById.get(primaryId);
-      const secondaryDisplay = secondaryId
-        ? displayById.get(secondaryId)
-        : undefined;
-      if (!primaryDisplay || (secondaryId && !secondaryDisplay)) {
-        // Record vanished concurrently before write; skip safely.
-        continue;
-      }
-      const metadata = buildStoredMetadataPayload(
-        entry.entity,
-        write.meta,
-        displayById,
-      );
-      const actions = buildLikelyDuplicateActions(
-        entry.entity,
-        write.meta.members,
-      );
-      const memberLabels = extractMetadataMemberIds(write.meta.members).map(
-        (id) => displayById.get(id)?.label ?? null,
-      );
-      const prompt = buildLikelyDuplicatePrompt(
-        entry.singularLabel,
-        entry.label,
-        write.meta.members,
-        memberLabels,
-      );
-
-      if (write.kind === "insert") {
-        const inserted = await q
-          .insert(needsYouQuestion)
-          .values({
-            dedupeKey: write.dedupeKey,
-            kind: "duplicate_or_conflict",
-            status: needsYouQuestionStatus.enum.open,
-            urgency: needsYouQuestionUrgency.enum.missing_fact,
-            clusterKey: LIKELY_DUPLICATES_CLUSTER_KEY,
-            prompt,
-            primaryEntity: entry.entity,
-            primaryEntityId: primaryId,
-            primaryShortcode: primaryDisplay.shortcode,
-            secondaryEntity: secondaryId ? entry.entity : null,
-            secondaryEntityId: secondaryId,
-            secondaryShortcode: secondaryDisplay?.shortcode ?? null,
-            memberPartyId: null,
-            actions,
-            metadata,
-          })
-          .onConflictDoNothing({ target: needsYouQuestion.dedupeKey })
-          .returning({ id: needsYouQuestion.id });
-        if (inserted.length > 0) opened += 1;
-      } else if (write.kind === "reopen") {
-        const rows = await q
-          .update(needsYouQuestion)
-          .set({
-            status: needsYouQuestionStatus.enum.open,
-            urgency: needsYouQuestionUrgency.enum.missing_fact,
-            prompt,
-            primaryShortcode: primaryDisplay.shortcode,
-            secondaryEntity: secondaryId ? entry.entity : null,
-            secondaryEntityId: secondaryId,
-            secondaryShortcode: secondaryDisplay?.shortcode ?? null,
-            actions,
-            metadata,
-            updatedAt: now,
-          })
-          .where(
-            and(
-              eq(needsYouQuestion.id, write.rowId),
-              eq(
-                needsYouQuestion.status,
-                needsYouQuestionStatus.enum.dismissed,
-              ),
-              sql`${needsYouQuestion.answeredByUserId} IS NULL`,
-              sql`${needsYouQuestion.answeredAt} IS NULL`,
-            ),
-          )
-          .returning({ id: needsYouQuestion.id });
-        if (rows.length > 0) reopened += 1;
-      } else {
-        const rows = await q
-          .update(needsYouQuestion)
-          .set({
-            prompt,
-            primaryShortcode: primaryDisplay.shortcode,
-            secondaryEntity: secondaryId ? entry.entity : null,
-            secondaryEntityId: secondaryId,
-            secondaryShortcode: secondaryDisplay?.shortcode ?? null,
-            actions,
-            metadata,
-            updatedAt: now,
-          })
-          .where(
-            and(
-              eq(needsYouQuestion.id, write.rowId),
-              eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-            ),
-          )
-          .returning({ id: needsYouQuestion.id });
-        if (rows.length > 0) updated += 1;
-      }
-    }
+    const applied = await applyDuplicateQuestionWrites(db, q, entry, writes);
+    opened += applied.opened;
+    reopened += applied.reopened;
+    updated += applied.updated;
   }
 
   let budgetWarned = options.budgetWarned;

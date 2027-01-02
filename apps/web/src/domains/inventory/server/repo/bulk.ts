@@ -624,6 +624,29 @@ const applyInventoryMoveItem = (
   return targetSlot;
 };
 
+const deleteHardDeletedMoveSources = async (
+  tx: DrizzleTransaction,
+  payload: ResolvedMoveInventoryEntriesPayload,
+  sourceById: Map<InventoryId, InventoryRow>,
+  plan: InventoryMovePlan,
+  occupantBySlot: Map<string, InventoryId>,
+) => {
+  const seen = new Set<InventoryId>();
+  const ids: InventoryId[] = [];
+  for (const item of payload.items) {
+    if (plan.slotByEntryId.has(item.inventoryEntryId)) continue;
+    const entry = sourceById.get(item.inventoryEntryId);
+    if (!entry || seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    ids.push(entry.id);
+    occupantBySlot.delete(inventorySlotKey(entry));
+  }
+  if (ids.length > 0) {
+    await tx.delete(inventoryEntry).where(inArray(inventoryEntry.id, ids));
+  }
+  return ids;
+};
+
 const persistInventoryMovePlan = async (
   tx: DrizzleTransaction,
   payload: ResolvedMoveInventoryEntriesPayload,
@@ -635,7 +658,6 @@ const persistInventoryMovePlan = async (
   actor: ActorContext,
 ) => {
   const auditEntries: AuditEntryInput[] = [];
-  const hardDeletedSourceIds: InventoryId[] = [];
   const idBySlot = new Map<string, InventoryId>();
   const sourceById = new Map(sourceEntries.map((entry) => [entry.id, entry]));
   const occupantBySlot = new Map<string, InventoryId>(
@@ -644,14 +666,13 @@ const persistInventoryMovePlan = async (
       entry.id,
     ]),
   );
-  for (const item of payload.items) {
-    if (plan.slotByEntryId.has(item.inventoryEntryId)) continue;
-    const entry = sourceById.get(item.inventoryEntryId);
-    if (!entry || hardDeletedSourceIds.includes(entry.id)) continue;
-    await tx.delete(inventoryEntry).where(eq(inventoryEntry.id, entry.id));
-    hardDeletedSourceIds.push(entry.id);
-    occupantBySlot.delete(inventorySlotKey(entry));
-  }
+  const hardDeletedSourceIds = await deleteHardDeletedMoveSources(
+    tx,
+    payload,
+    sourceById,
+    plan,
+    occupantBySlot,
+  );
   const pending = [...plan.plannedBySlot];
   while (pending.length > 0) {
     const ready = pending.filter(([key, row]) => {

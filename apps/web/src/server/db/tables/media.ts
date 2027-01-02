@@ -168,6 +168,8 @@ export const imageProcessingOrphan = pgTable(
     key: text("key").notNull(),
     attemptId: uuid("attemptId"),
     reason: text("reason").notNull(),
+    claimToken: uuid("claimToken"),
+    claimedUntil: timestamp("claimedUntil", { mode: "date" }),
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
   },
   (table): PgTableExtraConfigValue[] => [
@@ -240,6 +242,7 @@ export const imageProcessingSubmissionJob = pgTable(
       table.submissionId,
       table.jobId,
     ),
+    index("ImageProcessingSubmissionJob_jobId_idx").on(table.jobId),
     check(
       "ImageProcessingSubmissionJob_disposition_check",
       sql`${table.disposition} IN (${sqlEnumList(imageProcessingSubmissionJobDisposition, undefined, ",")})`,

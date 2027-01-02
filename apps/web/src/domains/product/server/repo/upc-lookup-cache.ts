@@ -7,7 +7,7 @@
  * `manual` rows (hand-entered, imported from the retired lookup Worker) are
  * authoritative and are never overwritten or aged out by a provider refresh.
  */
-import { count, ilike, inArray, isNotNull, or, sql } from "drizzle-orm";
+import { asc, count, ilike, inArray, isNotNull, or, sql } from "drizzle-orm";
 
 import {
   productSourceSchema,
@@ -173,7 +173,12 @@ export const searchCachedUpcs = async (
     ilike(upcLookupCache.manufacturer, pattern),
   )})`;
   const [rows, [total]] = await Promise.all([
-    getDb(db).select().from(upcLookupCache).where(where).limit(limit),
+    getDb(db)
+      .select()
+      .from(upcLookupCache)
+      .where(where)
+      .orderBy(asc(upcLookupCache.upc))
+      .limit(limit),
     getDb(db).select({ n: count() }).from(upcLookupCache).where(where),
   ]);
   return { rows, total: total?.n ?? 0 };

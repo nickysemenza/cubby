@@ -381,7 +381,7 @@ export const mealRecipePortion = pgTable(
   (${table.amountValue} IS NULL AND ${table.amountUnit} IS NULL) OR (
     ${table.amountValue} IS NOT NULL AND ${table.amountUnit} IS NOT NULL
     AND ${table.amountValue} > 0 AND ${table.amountValue} < 'Infinity'::double precision
-    AND length(trim(${table.amountUnit})) > 0 AND ${table.amountUnit} = trim(${table.amountUnit})
+    AND length(btrim(${table.amountUnit}, E' \\t\\r\\n')) > 0 AND ${table.amountUnit} = btrim(${table.amountUnit}, E' \\t\\r\\n')
   )
 `,
     ),
@@ -430,13 +430,13 @@ export const mealFoodEntry = pgTable(
   (${table.amountValue} IS NULL AND ${table.amountUnit} IS NULL) OR (
     ${table.amountValue} IS NOT NULL AND ${table.amountUnit} IS NOT NULL
     AND ${table.amountValue} > 0 AND ${table.amountValue} < 'Infinity'::double precision
-    AND length(trim(${table.amountUnit})) > 0 AND ${table.amountUnit} = trim(${table.amountUnit})
+    AND length(btrim(${table.amountUnit}, E' \\t\\r\\n')) > 0 AND ${table.amountUnit} = btrim(${table.amountUnit}, E' \\t\\r\\n')
   )
 `,
     ),
     check(
       "MealFoodEntry_source_check",
-      sql`(${table.sourceKind} = ${sqlEnumConstant(mealFoodSourceKind, "ingredient")} AND ${table.ingredientId} IS NOT NULL AND ${table.productId} IS NULL AND ${table.amountValue} IS NOT NULL AND ${table.name} IS NULL AND ${table.nutrients} IS NULL) OR (${table.sourceKind} = ${sqlEnumConstant(mealFoodSourceKind, "product")} AND ${table.ingredientId} IS NULL AND ${table.productId} IS NOT NULL AND ${table.amountValue} IS NOT NULL AND ${table.name} IS NULL AND ${table.nutrients} IS NULL) OR (${table.sourceKind} = ${sqlEnumConstant(mealFoodSourceKind, "manual")} AND ${table.ingredientId} IS NULL AND ${table.productId} IS NULL AND length(trim(${table.name})) > 0 AND ${table.name} IS NOT NULL AND ${table.nutrients} IS NOT NULL AND jsonb_typeof(${table.nutrients}) = 'object' AND ${table.nutrients} <> '{}'::jsonb)`,
+      sql`(${table.sourceKind} = ${sqlEnumConstant(mealFoodSourceKind, "ingredient")} AND ${table.ingredientId} IS NOT NULL AND ${table.productId} IS NULL AND ${table.amountValue} IS NOT NULL AND ${table.name} IS NULL AND ${table.nutrients} IS NULL) OR (${table.sourceKind} = ${sqlEnumConstant(mealFoodSourceKind, "product")} AND ${table.ingredientId} IS NULL AND ${table.productId} IS NOT NULL AND ${table.amountValue} IS NOT NULL AND ${table.name} IS NULL AND ${table.nutrients} IS NULL) OR (${table.sourceKind} = ${sqlEnumConstant(mealFoodSourceKind, "manual")} AND ${table.ingredientId} IS NULL AND ${table.productId} IS NULL AND length(btrim(${table.name}, E' \\t\\r\\n')) > 0 AND ${table.name} IS NOT NULL AND ${table.nutrients} IS NOT NULL AND jsonb_typeof(${table.nutrients}) = 'object' AND ${table.nutrients} <> '{}'::jsonb)`,
     ),
     check(
       "MealFoodEntry_evidence_check",

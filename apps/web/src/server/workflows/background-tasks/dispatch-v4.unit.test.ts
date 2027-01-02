@@ -43,6 +43,8 @@ const {
   reconcileOverdueSourceReminders,
   discoverNutritionRepairs,
   recordDailyGoalProgress,
+  dispatchBackgroundAlerts,
+  syncDeliveryLiveActivities,
 } = vi.hoisted(() => ({
   pollDueTrackingLinks: vi.fn(async () => {}),
   flagExpensiveQueries: vi.fn(async () => {}),
@@ -107,6 +109,10 @@ const {
   reconcileOverdueSourceReminders: vi.fn(async () => {}),
   discoverNutritionRepairs: vi.fn(async () => {}),
   recordDailyGoalProgress: vi.fn(async () => []),
+  dispatchBackgroundAlerts: vi.fn(async (): Promise<Date | null> => null),
+  syncDeliveryLiveActivities: vi.fn(
+    async (): Promise<{ nextWakeAt: Date | null }> => ({ nextWakeAt: null }),
+  ),
 }));
 class LocationHasNoImagesToAnalyzeError extends Error {}
 // oxlint-disable-next-line vitest/no-restricted-vi-methods -- drives WorkDeferredError handling in location_inventory without model calls.
@@ -193,6 +199,14 @@ vi.mock("~/domains/work/server/repo/nutrition-repair-discovery", () => ({
 vi.mock("~/domains/observability/server/repo/goal-progress-day", () => ({
   recordDailyGoalProgress,
 }));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- isolates push_deliver wakeup scheduling without APNs or Postgres.
+vi.mock("~/server/generic/push/repo/delivery", () => ({
+  dispatchBackgroundAlerts,
+}));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- isolates push_deliver live-activity wakeup scheduling without Postgres.
+vi.mock("~/domains/observability/server/repo/delivery-live-activity", () => ({
+  syncDeliveryLiveActivities,
+}));
 
 afterEach(() => {
   vi.useRealTimers();
@@ -245,6 +259,8 @@ afterEach(() => {
     failedCount: 0,
     failedKeys: [],
   });
+  dispatchBackgroundAlerts.mockResolvedValue(null);
+  syncDeliveryLiveActivities.mockResolvedValue({ nextWakeAt: null });
 });
 
 function makeCronGateEnv(options?: {
@@ -660,6 +676,7 @@ it.each(["manual", "write"])(
         version: 4,
         kind: "derived_snapshot",
         cursor: { pages: 1 },
+        leaseToken: expect.any(String),
         ...(reason === "manual" ? { reason } : {}),
       },
       undefined,
@@ -753,6 +770,7 @@ describe("multi-page singleton sweep loop", () => {
         kind: "derived_target_sweep",
         target: "email.dataQuality",
         cursor: { afterId: "id-2", processed: 100 },
+        leaseToken: expect.any(String),
       },
       undefined,
     );
@@ -795,6 +813,7 @@ describe("multi-page singleton sweep loop", () => {
         kind: "derived_target_sweep",
         target: "email.dataQuality",
         cursor: { afterId: "id-1", processed: 50, fenceRetries: 1 },
+        leaseToken: expect.any(String),
       },
       { delaySeconds: 15 },
     );
@@ -1005,6 +1024,7 @@ describe("multi-page singleton sweep loop", () => {
         version: 4,
         kind: "derived_snapshot",
         cursor: { phase: "products" },
+        leaseToken: expect.any(String),
       },
       { delaySeconds: 120 },
     );
@@ -1159,5 +1179,113 @@ describe("multi-page singleton sweep loop", () => {
       kind: "daily_goal_progress",
     });
     expect(recordDailyGoalProgress).toHaveBeenCalledExactlyOnceWith(db);
+  });
+
+  it("schedules push_deliver from alertWakeAt when liveActivity.nextWakeAt is null and picks the earliest wakeup when both exist", async () => {
+    vi.useFakeTimers();
+    const now = new Date("2026-06-15T20:00:00Z");
+    vi.setSystemTime(now);
+    const { env, send } = makeCronGateEnv();
+
+    dispatchBackgroundAlerts.mockResolvedValueOnce(
+      new Date(now.getTime() + 90_000),
+    );
+    syncDeliveryLiveActivities.mockResolvedValueOnce({ nextWakeAt: null });
+
+    await withCfEnv(env, () =>
+      executeBackgroundJobV4(mockWhereDatabase(), {
+        version: 4,
+        kind: "push_deliver",
+      }),
+    );
+
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      { version: 4, kind: "push_deliver" },
+      { delaySeconds: 90 },
+    );
+
+    send.mockClear();
+    dispatchBackgroundAlerts.mockResolvedValueOnce(
+      new Date(now.getTime() + 120_000),
+    );
+    syncDeliveryLiveActivities.mockResolvedValueOnce({
+      nextWakeAt: new Date(now.getTime() + 45_000),
+    });
+
+    await withCfEnv(env, () =>
+      executeBackgroundJobV4(mockWhereDatabase(), {
+        version: 4,
+        kind: "push_deliver",
+      }),
+    );
+
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      { version: 4, kind: "push_deliver" },
+      { delaySeconds: 45 },
+    );
+  });
+
+  it("checks acquireSlot.acquired and defers pre-deploy continuations instead of dropping them", async () => {
+    vi.useFakeTimers();
+    const now = new Date("2026-06-15T20:00:00Z");
+    vi.setSystemTime(now);
+    const send = vi.fn(async () => {});
+    const acquireSlot = vi.fn(async () => ({
+      acquired: false as const,
+      reason: "already_held" as const,
+      activeCount: 1,
+      earliestExpiryMs: now.getTime() + 25_000,
+    }));
+    const releaseSlot = vi.fn(async () => true);
+    const env = fromPartial<Env>({
+      CRON_GATE: {
+        idFromName: () => fromPartial({}),
+        get: () =>
+          fromPartial({
+            activeSlotCount: async () => 0,
+            acquireSlot,
+            releaseSlot,
+          }),
+      },
+      BACKGROUND_QUEUE: fromPartial({ send }),
+    });
+
+    // Continuation without leaseToken meeting an older live lease is deferred, never dropped.
+    await withCfEnv(env, () =>
+      executeBackgroundJobV4(mockWhereDatabase(), {
+        version: 4,
+        kind: "derived_target_sweep",
+        target: "email.dataQuality",
+        cursor: { afterId: "id-9", processed: 10 },
+      }),
+    );
+    expect(sweepDerivedTargetPage).not.toHaveBeenCalled();
+    expect(releaseSlot).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      {
+        version: 4,
+        kind: "derived_target_sweep",
+        target: "email.dataQuality",
+        cursor: { afterId: "id-9", processed: 10 },
+      },
+      { delaySeconds: 25 },
+    );
+
+    // Fresh derived_quality losing the race on acquireSlot defers 60s without running pages.
+    send.mockClear();
+    await withCfEnv(env, () =>
+      executeBackgroundJobV4(mockWhereDatabase(), {
+        version: 4,
+        kind: "derived_quality",
+      }),
+    );
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      {
+        version: 4,
+        kind: "derived_quality",
+        cursor: null,
+      },
+      { delaySeconds: 60 },
+    );
   });
 });

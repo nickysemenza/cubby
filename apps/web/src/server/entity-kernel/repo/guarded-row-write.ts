@@ -37,6 +37,7 @@ export async function writeRowsWithIdentityGuard<Row extends { id?: unknown }>(
   },
 ): Promise<Row[]> {
   const { change, write } = args;
+  if (!change.where) throw new Error("Refusing unfiltered write");
   const table = getTableName(args.table);
   if (table !== "Shipment" && table !== "ShipmentObservation")
     return write(change.where);

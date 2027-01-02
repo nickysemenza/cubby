@@ -134,6 +134,10 @@ export const shipmentObservation = pgTable(
     namedFk(table.sourcePackageId, shipmentSourcePackage.id),
     namedFk(table.supersededById, shipmentObservation.id),
     index("ShipmentObservation_shipment_idx").on(table.shipmentId),
+    index("ShipmentObservation_sourcePackage_idx").on(table.sourcePackageId),
+    index("ShipmentObservation_supersededBy_idx")
+      .on(table.supersededById)
+      .where(sql`${table.supersededById} IS NOT NULL`),
     index("ShipmentObservation_sourceCapture_live_idx")
       .on(table.sourceCaptureId)
       .where(sql`${table.supersededById} IS NULL`),
@@ -184,7 +188,7 @@ export const shipmentItem = pgTable(
       name: "ShipmentItem_productId_Product_id_fk",
       columns: [table.productId],
       foreignColumns: [product.id],
-    }).onDelete("cascade"),
+    }).onDelete("restrict"),
     foreignKey({
       name: "ShipmentItem_expenseId_Expense_id_fk",
       columns: [table.expenseId],
@@ -194,6 +198,10 @@ export const shipmentItem = pgTable(
       table.shipmentId,
       table.productId,
     ),
+    index("ShipmentItem_productId_idx").on(table.productId),
+    index("ShipmentItem_expenseId_idx")
+      .on(table.expenseId)
+      .where(sql`${table.expenseId} IS NOT NULL`),
   ],
 );
 

@@ -722,4 +722,53 @@ describe("summarizeAiLadderHealth", () => {
       durationMs: 250,
     });
   });
+
+  it("pages microsecond-separated AiUsage rows in the same millisecond without skipping", async () => {
+    const runId = await ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
+    const idHigh = "00000000-0000-4000-8000-000000000003";
+    const idMid = "00000000-0000-4000-8000-000000000002";
+    const idLow = "00000000-0000-4000-8000-000000000001";
+
+    await getDb(ctx.db)
+      .insert(aiUsage)
+      .values(
+        [idHigh, idMid, idLow].map((id) => ({
+          id,
+          feature: "synthetic-micro",
+          provider: "test",
+          model: "test-model",
+          operation: "suggest",
+          runId,
+          durationMs: 10,
+          status: "succeeded" as const,
+          transport: "direct" as const,
+        })),
+      );
+    await getDb(ctx.db).execute(sql`
+      UPDATE "AiUsage"
+      SET "createdAt" = CASE id
+        WHEN ${idHigh}::uuid THEN '2026-05-01T12:00:00.123789'::timestamp
+        WHEN ${idMid}::uuid  THEN '2026-05-01T12:00:00.123456'::timestamp
+        WHEN ${idLow}::uuid  THEN '2026-05-01T12:00:00.123456'::timestamp
+      END
+      WHERE id IN (${idHigh}::uuid, ${idMid}::uuid, ${idLow}::uuid)
+    `);
+
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < 5; page++) {
+      const result = await listAiUsageForRun(ctx.db, runId, {
+        limit: 1,
+        cursor,
+      });
+      for (const record of result.records) {
+        expect("cursorCreatedAt" in record).toBe(false);
+        seen.push(record.id);
+      }
+      if (!result.nextCursor) break;
+      cursor = result.nextCursor;
+    }
+
+    expect(seen).toEqual([idHigh, idMid, idLow]);
+  });
 });

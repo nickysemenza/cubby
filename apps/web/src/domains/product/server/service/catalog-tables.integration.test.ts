@@ -174,7 +174,7 @@ describe("catalog tables", () => {
   });
 
   it("gates upkeep, drops invented cells, hides stale cells (F), and finds latest paid price past free lines (L)", async () => {
-    const parent = await category("Hardware");
+    const parent = await category("Workshop hardware");
     const fasteners = await category("Fasteners", parent.id);
     const maker = await brand("Acme Forge");
     const s1 = await item("Pan Screw #8-32 1 in", fasteners.id, {

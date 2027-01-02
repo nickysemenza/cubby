@@ -153,6 +153,10 @@ export const needsYouQuestion = pgTable(
       "NeedsYouQuestion_secondary_pair_check",
       sql`(${table.kind} <> ${sqlEnumConstant(needsYouKindSchema, "duplicate_or_conflict")}) OR (${table.secondaryEntity} IS NOT NULL AND ${table.secondaryEntityId} IS NOT NULL AND ${table.secondaryShortcode} IS NOT NULL) OR (${table.secondaryEntity} IS NULL AND ${table.secondaryEntityId} IS NULL AND ${table.secondaryShortcode} IS NULL)`,
     ),
+    check(
+      "NeedsYouQuestion_secondary_all_or_none_check",
+      sql`num_nonnulls(${table.secondaryEntity}, ${table.secondaryEntityId}, ${table.secondaryShortcode}) IN (0, 3)`,
+    ),
   ],
 );
 

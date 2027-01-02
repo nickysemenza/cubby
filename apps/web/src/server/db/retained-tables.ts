@@ -649,7 +649,7 @@ export const ledgerSourceClaim = pgTable(
             AND (${table.normalizedEvidence}->>'amount')::numeric * 100 = ${table.targetAmountMinor})
           OR (${table.reconciliationDecision} = 'accept_target_amount'
             AND ${table.reconciliationNote} IS NOT NULL
-            AND length(trim(${table.reconciliationNote})) > 0
+            AND length(btrim(${table.reconciliationNote}, E' \\t\\r\\n')) > 0
             AND (${table.normalizedEvidence}->>'amount')::numeric * 100 <> ${table.targetAmountMinor}))`,
     ),
   ],
@@ -715,7 +715,7 @@ export const aiAnalysis = pgTable(
     uniqueIndex("AiAnalysis_active_key")
       .on(
         table.entityKind,
-        table.entityId,
+        sql`coalesce(${table.entityId}, '00000000-0000-0000-0000-000000000000'::uuid)`,
         table.feature,
         table.model,
         table.promptVersion,

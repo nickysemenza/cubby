@@ -1,3 +1,4 @@
+import type { MerchantVendorInference } from "@cubby/schemas/financial-transaction";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 
 import {
@@ -43,27 +44,30 @@ type LiveVendorIdentityRow = {
   aliases: string[];
 };
 
-type MerchantConfirmationContext = {
+export type MerchantConfirmationContext = {
   liveVendors: readonly LiveVendorIdentityRow[];
   distinctVendors: ReadonlySet<string>;
+  inferredByMerchantKey: Map<string, MerchantVendorInference>;
 };
 
 export async function loadMerchantConfirmationContext(
   tx: Database | DrizzleTransaction,
 ): Promise<MerchantConfirmationContext> {
-  const [liveVendors, distinctVendors] = await Promise.all([
-    repositoryQueries(tx)
-      .select({
-        id: vendor.id,
-        name: vendor.name,
-        shortcode: vendor.shortcode,
-        aliases: vendor.aliases,
-      })
-      .from(vendor)
-      .where(notDeleted(vendor)),
-    readDistinctVendorPairs(tx),
-  ]);
-  return { liveVendors, distinctVendors };
+  const liveVendors = await repositoryQueries(tx)
+    .select({
+      id: vendor.id,
+      name: vendor.name,
+      shortcode: vendor.shortcode,
+      aliases: vendor.aliases,
+    })
+    .from(vendor)
+    .where(notDeleted(vendor));
+  const distinctVendors = await readDistinctVendorPairs(tx);
+  return {
+    liveVendors,
+    distinctVendors,
+    inferredByMerchantKey: new Map(),
+  };
 }
 
 /**
@@ -95,12 +99,13 @@ export async function resolveAllocationConfirmsMerchant(
   const merchant = input.merchant?.trim() ?? "";
   if (!merchant) return false;
 
-  const [context, inferred] = await Promise.all([
-    input.context
-      ? Promise.resolve(input.context)
-      : loadMerchantConfirmationContext(tx),
-    merchantVendorInferenceFor(tx, merchant),
-  ]);
+  const context = input.context ?? (await loadMerchantConfirmationContext(tx));
+  const merchantKey = statementMerchantKey(merchant);
+  let inferred = context.inferredByMerchantKey.get(merchantKey);
+  if (!inferred) {
+    inferred = await merchantVendorInferenceFor(tx, merchant);
+    context.inferredByMerchantKey.set(merchantKey, inferred);
+  }
 
   const targetVendor = context.liveVendors.find(
     (row) => row.id === input.targetVendorId,

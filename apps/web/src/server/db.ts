@@ -117,6 +117,8 @@ interface GlobalDatabaseRuntime {
 }
 const globalForDatabase: typeof globalThis & GlobalDatabaseRuntime = globalThis;
 
+const MODULE_CONNECTION_TIMEOUT_MS = 10_000;
+
 let moduleRuntime: DatabaseRuntime | undefined;
 if (!isCFWorkers) {
   const databaseUrl = process.env.E2E_DATABASE_URL || process.env.DATABASE_URL;
@@ -125,7 +127,14 @@ if (!isCFWorkers) {
   }
   moduleRuntime =
     globalForDatabase[MODULE_DATABASE_RUNTIME] ??
-    createPoolRuntime(databaseUrl, 25, "strong");
+    createPoolRuntime(
+      databaseUrl,
+      25,
+      "strong",
+      undefined,
+      undefined,
+      MODULE_CONNECTION_TIMEOUT_MS,
+    );
   if (process.env.NODE_ENV !== "production") {
     globalForDatabase[MODULE_DATABASE_RUNTIME] = moduleRuntime;
   }

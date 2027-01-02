@@ -484,9 +484,17 @@ describe("Parcel tracking sync", () => {
           expiresAt: new Date(now.getTime() + DAY_MS),
         },
       ]);
-    const due = async () =>
-      (await claimDueTrackingLinks(ctx.db, now, 10)).map((link) => link.url);
+    let checkAt = now;
+    const due = async () => {
+      const rows = await claimDueTrackingLinks(ctx.db, checkAt, 10);
+      checkAt = new Date(checkAt.getTime() + 6 * 60_000);
+      return rows.map((link) => link.url);
+    };
     expect(await due()).toHaveLength(2);
+    // While the 5-minute claim lease is active, an immediate re-claim returns nothing.
+    expect(
+      await claimDueTrackingLinks(ctx.db, new Date(now.getTime() + 60_000), 10),
+    ).toEqual([]);
 
     await getDb(ctx.db).insert(shipmentTrackingRegistration).values({
       shipmentId,
@@ -1305,8 +1313,12 @@ describe("Parcel registration safety", () => {
         trackingNumber: upsNumber(6),
         status: "registered",
       });
-    const due = async () =>
-      (await claimDueTrackingLinks(ctx.db, now, 10)).map((link) => link.url);
+    let checkAt = now;
+    const due = async () => {
+      const rows = await claimDueTrackingLinks(ctx.db, checkAt, 10);
+      checkAt = new Date(checkAt.getTime() + 6 * 60_000);
+      return rows.map((link) => link.url);
+    };
     expect(await due()).toEqual([]);
     const { ports } = parcelPorts(() => [], {
       initial: { connected: false, hasCredentials: false },

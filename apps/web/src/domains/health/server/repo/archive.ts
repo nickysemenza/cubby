@@ -102,6 +102,7 @@ import {
   ensureHealthOrigins,
   findCandidateLiveSegmentsForUuids,
   monthKeyBounds,
+  padIsoMicros,
   readArchiveSegmentRecords,
   recomputeCoverageBounds,
   streamArchiveSegmentRecords,
@@ -1560,7 +1561,7 @@ export async function reconcilePendingHealthTombstones(
   let failedStreams = 0;
   let anyStreamHasMore = false;
   let hasUnvisitedPendingStreams = false;
-  let cursorOldest: Date | null = null;
+  let cursorOldestIso: string | null = null;
   let cursorStreamId = 0;
 
   while (
@@ -1574,13 +1575,13 @@ export async function reconcilePendingHealthTombstones(
         streamId: number;
         memberId: LedgerPartyId;
         type: string;
-        oldestUpdatedAt: Date | string;
+        oldestUpdatedAtIso: string;
       }>;
     } = await client.execute<{
       streamId: number;
       memberId: LedgerPartyId;
       type: string;
-      oldestUpdatedAt: Date | string;
+      oldestUpdatedAtIso: string;
     }>(sql`
       WITH per_stream AS (
         SELECT
@@ -1594,12 +1595,16 @@ export async function reconcilePendingHealthTombstones(
           AND t."activeMonthKey" IS NULL
         GROUP BY s.id, s."memberId", s.type
       )
-      SELECT "streamId", "memberId", type, "oldestUpdatedAt"
+      SELECT
+        "streamId",
+        "memberId",
+        type,
+        to_char("oldestUpdatedAt", 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "oldestUpdatedAtIso"
       FROM per_stream
       WHERE ${
-        cursorOldest === null
+        cursorOldestIso === null
           ? sql`TRUE`
-          : sql`("oldestUpdatedAt" > ${cursorOldest} OR ("oldestUpdatedAt" = ${cursorOldest} AND "streamId" > ${cursorStreamId}))`
+          : sql`("oldestUpdatedAt", "streamId") > (${cursorOldestIso}::timestamp, ${cursorStreamId})`
       }
       ORDER BY "oldestUpdatedAt" ASC, "streamId" ASC
       LIMIT ${fetchLimit}
@@ -1617,10 +1622,7 @@ export async function reconcilePendingHealthTombstones(
       }
       processedInPage++;
       const streamId = Number(target.streamId);
-      cursorOldest =
-        target.oldestUpdatedAt instanceof Date
-          ? target.oldestUpdatedAt
-          : new Date(target.oldestUpdatedAt);
+      cursorOldestIso = target.oldestUpdatedAtIso;
       cursorStreamId = streamId;
       if (attemptedStreamIds.has(streamId)) continue;
       attemptedStreamIds.add(streamId);
@@ -2611,13 +2613,22 @@ interface BrowseSampleRow {
   parts: number;
 }
 
-function compareBrowseRowsDesc(a: BrowseSampleRow, b: BrowseSampleRow): number {
-  if (a.start !== b.start) return a.start > b.start ? -1 : 1;
+interface BrowseSampleMergeRow extends BrowseSampleRow {
+  sortStart: string;
+}
+
+export function compareBrowseRowsDesc(
+  a: Pick<BrowseSampleRow, "start" | "uuid"> & { sortStart?: string },
+  b: Pick<BrowseSampleRow, "start" | "uuid"> & { sortStart?: string },
+): number {
+  const aStart = padIsoMicros(a.sortStart ?? a.start);
+  const bStart = padIsoMicros(b.sortStart ?? b.start);
+  if (aStart !== bStart) return aStart > bStart ? -1 : 1;
   if (a.uuid !== b.uuid) return a.uuid > b.uuid ? -1 : 1;
   return 0;
 }
 
-function matchesArchivedFilter(
+export function matchesArchivedFilter(
   sample: ArchivedHealthSample,
   options: {
     overlap: boolean;
@@ -2646,8 +2657,10 @@ function matchesArchivedFilter(
   }
   if (options.cursor) {
     const uuid = sample.uuid.toLowerCase();
-    if (sample.start > options.cursor.start) return false;
-    if (sample.start === options.cursor.start && uuid >= options.cursor.uuid)
+    const sampleStart = padIsoMicros(sample.start);
+    const cursorStart = padIsoMicros(options.cursor.start);
+    if (sampleStart > cursorStart) return false;
+    if (sampleStart === cursorStart && uuid >= options.cursor.uuid)
       return false;
   }
   return true;
@@ -2671,6 +2684,20 @@ export function browseHealth(
   );
 }
 
+function buildHealthPageResult(
+  rows: Iterable<BrowseSampleMergeRow>,
+  limit: number,
+) {
+  const merged = [...rows].sort(compareBrowseRowsDesc);
+  const page = merged.slice(0, limit);
+  const last = page[limit - 1];
+  return {
+    nextCursor:
+      merged.length > limit && last ? `${last.sortStart}/${last.uuid}` : null,
+    samples: page.map(({ sortStart: _sortStart, ...row }) => row),
+  };
+}
+
 async function readHealthPage(
   db: Database,
   id: LedgerPartyId,
@@ -2684,7 +2711,9 @@ async function readHealthPage(
 ) {
   const [date, uuid] = input.cursor?.split("/") ?? [];
   const cursor =
-    date && uuid ? { start: date, uuid: uuid.toLowerCase() } : undefined;
+    date && uuid
+      ? { start: padIsoMicros(date), uuid: uuid.toLowerCase() }
+      : undefined;
   const fromDate = input.from ? new Date(input.from) : undefined;
   const beforeDate = input.before ? new Date(input.before) : undefined;
 
@@ -2706,6 +2735,7 @@ async function readHealthPage(
       .select({
         uuid: reading.uuid,
         start: reading.start,
+        startIso: sql<string>`to_char(${reading.start}, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
         end: reading.end,
         source: origin.source,
         label: reading.label,
@@ -2720,15 +2750,11 @@ async function readHealthPage(
           eq(reading.streamId, streamRow.id),
           isNotNull(reading.start),
           range,
-          cursor ? lte(reading.start, new Date(cursor.start)) : undefined,
           cursor
-            ? or(
-                lt(reading.start, new Date(cursor.start)),
-                and(
-                  eq(reading.start, new Date(cursor.start)),
-                  lt(reading.uuid, cursor.uuid),
-                ),
-              )
+            ? sql`${reading.start} <= ${cursor.start}::timestamp`
+            : undefined,
+          cursor
+            ? sql`(${reading.start}, ${reading.uuid}) < (${cursor.start}::timestamp, ${cursor.uuid}::uuid)`
             : undefined,
         ),
       )
@@ -2760,7 +2786,7 @@ async function readHealthPage(
                 ? lt(healthArchiveSegment.minStart, beforeDate)
                 : undefined,
               cursor
-                ? lte(healthArchiveSegment.minStart, new Date(cursor.start))
+                ? sql`${healthArchiveSegment.minStart} <= ${cursor.start}::timestamp`
                 : undefined,
             ),
           )
@@ -2800,26 +2826,29 @@ async function readHealthPage(
     const last = hotRows[input.limit - 1];
     return {
       nextCursor:
-        hotRows.length > input.limit && last?.start
-          ? `${last.start.toISOString()}/${last.uuid}`
+        hotRows.length > input.limit && last?.startIso
+          ? `${last.startIso}/${last.uuid}`
           : null,
-      samples: hotRows.slice(0, input.limit).map((row) => ({
-        ...row,
-        start: row.start!.toISOString(),
-        end: row.end!.toISOString(),
-      })),
+      samples: hotRows
+        .slice(0, input.limit)
+        .map(({ startIso: _startIso, ...row }) => ({
+          ...row,
+          start: row.start!.toISOString(),
+          end: row.end!.toISOString(),
+        })),
     };
   }
 
   // Dual-source merge outside the DB transaction: hot HealthReading rows and
   // HealthReadingTombstone from the consistent snapshot always take precedence
   // over immutable R2 segments (at most one live segment per stream-month).
-  const byUuid = new Map<string, BrowseSampleRow>();
+  const byUuid = new Map<string, BrowseSampleMergeRow>();
   for (const row of hotRows) {
     const normalizedUuid = row.uuid.toLowerCase();
     byUuid.set(normalizedUuid, {
       uuid: normalizedUuid,
       start: row.start!.toISOString(),
+      sortStart: row.startIso,
       end: row.end!.toISOString(),
       source: row.source,
       label: row.label,
@@ -2860,8 +2889,9 @@ async function readHealthPage(
       if (!matchesArchivedFilter(rec, filterOpts)) continue;
       byUuid.set(normalizedUuid, {
         uuid: normalizedUuid,
-        start: rec.start,
-        end: rec.end,
+        start: new Date(rec.start).toISOString(),
+        sortStart: padIsoMicros(rec.start),
+        end: new Date(rec.end).toISOString(),
         source: rec.source,
         label: rec.label,
         value: rec.value,
@@ -2872,22 +2902,17 @@ async function readHealthPage(
 
     // Segments are strictly partitioned by start monthKey DESC; once we have
     // limit + 1 records at or after this month's start, older months cannot win.
-    const monthStartIso = monthKeyBounds(seg.monthKey).monthStart.toISOString();
+    const monthStartIso = padIsoMicros(
+      monthKeyBounds(seg.monthKey).monthStart.toISOString(),
+    );
     let countAtOrAfterMonth = 0;
     for (const row of byUuid.values()) {
-      if (row.start >= monthStartIso) countAtOrAfterMonth++;
+      if (row.sortStart >= monthStartIso) countAtOrAfterMonth++;
     }
     if (countAtOrAfterMonth >= input.limit + 1) break;
   }
 
-  const merged = [...byUuid.values()].sort(compareBrowseRowsDesc);
-  const page = merged.slice(0, input.limit);
-  const last = page[input.limit - 1];
-  return {
-    nextCursor:
-      merged.length > input.limit && last ? `${last.start}/${last.uuid}` : null,
-    samples: page,
-  };
+  return buildHealthPageResult(byUuid.values(), input.limit);
 }
 
 /**

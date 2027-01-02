@@ -22,6 +22,12 @@ const BACKGROUND_CONNECTIONS = 2;
  */
 const BACKGROUND_CONNECTION_TIMEOUT_MS = 10_000;
 
+/**
+ * Bound interactive HTTP pool connection acquisition so a stalled Hyperdrive
+ * origin fails fast instead of hanging until Cloudflare cancels the Worker.
+ */
+const INTERACTIVE_CONNECTION_TIMEOUT_MS = 10_000;
+
 /** Three checkouts plus backoff fit the 18s MCP read budget. */
 const MCP_CONNECTION_TIMEOUT_MS = 5_000;
 
@@ -97,7 +103,7 @@ export class DatabaseRuntimeResolver {
           ? BACKGROUND_CONNECTION_TIMEOUT_MS
           : scope.connections.mcp
             ? MCP_CONNECTION_TIMEOUT_MS
-            : undefined,
+            : INTERACTIVE_CONNECTION_TIMEOUT_MS,
         background ? undefined : scope.connections.statementTimeoutMs,
       );
       scope.runtime = runtime;

@@ -5143,4 +5143,132 @@ describe("Health R2 archive, dual-source reads & v2 HealthDay rollups", () => {
       healthyStatus.coverage.find((c) => c.type === healthyType)?.count,
     ).toBe(0);
   });
+
+  it("preserves microsecond timestamps across archive, compaction, and restore when sub-ms order opposes UUID order", async () => {
+    const STEPS = "HKQuantityTypeIdentifierStepCount";
+    const { phone, owner, generation } = await setupMember([STEPS]);
+    const mem = createMemoryR2Bucket();
+    const client = getDb(ctx.db);
+
+    const smallerUuidLaterMicros = "00000000-0000-4000-8000-000000000001";
+    const largerUuidEarlierMicros = "00000000-0000-4000-8000-000000000002";
+    const lateArrivalUuid = "00000000-0000-4000-8000-000000000003";
+
+    await uploadHealth(phone, {
+      generation,
+      type: STEPS,
+      complete: true,
+      deleted: [],
+      samples: [
+        {
+          uuid: smallerUuidLaterMicros,
+          start: "2025-01-15T12:00:00.123Z",
+          end: "2025-01-15T12:01:00.123Z",
+          source: "Watch",
+          unit: "count",
+          value: 10,
+          detail: "{}",
+          parts: 0,
+        },
+        {
+          uuid: largerUuidEarlierMicros,
+          start: "2025-01-15T12:00:00.123Z",
+          end: "2025-01-15T12:01:00.123Z",
+          source: "Watch",
+          unit: "count",
+          value: 20,
+          detail: "{}",
+          parts: 0,
+        },
+      ],
+    });
+
+    const [stepStream] = await client
+      .select({ id: healthStream.id })
+      .from(healthStream)
+      .where(
+        and(eq(healthStream.memberId, owner.id), eq(healthStream.type, STEPS)),
+      );
+
+    // Stamp distinct microsecond offsets in Postgres inside the same millisecond
+    // with microsecond order opposite to UUID order.
+    await client.execute(sql`
+      UPDATE "HealthReading"
+      SET start = '2025-01-15 12:00:00.123789'::timestamp,
+          "end" = '2025-01-15 12:01:00.123789'::timestamp
+      WHERE "streamId" = ${stepStream!.id} AND uuid = ${smallerUuidLaterMicros}::uuid
+    `);
+    await client.execute(sql`
+      UPDATE "HealthReading"
+      SET start = '2025-01-15 12:00:00.123456'::timestamp,
+          "end" = '2025-01-15 12:01:00.123456'::timestamp
+      WHERE "streamId" = ${stepStream!.id} AND uuid = ${largerUuidEarlierMicros}::uuid
+    `);
+
+    // 1) Archive & prune hot rows: must stay sorted descending without truncating micros.
+    const gen1 = await archiveHealthStreamMonth(ctx.db, mem.bucket, {
+      streamId: stepStream!.id,
+      monthKey: "2025-01",
+      pruneAfterArchive: true,
+    });
+    expect(gen1).not.toBeNull();
+
+    // 2) Add a late-arriving sample in the same month and compact gen1 -> gen2.
+    await uploadHealth(
+      phone,
+      {
+        generation,
+        type: STEPS,
+        complete: true,
+        deleted: [],
+        samples: [
+          {
+            uuid: lateArrivalUuid,
+            start: "2025-01-16T12:00:00.000Z",
+            end: "2025-01-16T12:01:00.000Z",
+            source: "Watch",
+            unit: "count",
+            value: 30,
+            detail: "{}",
+            parts: 0,
+          },
+        ],
+      },
+      mem.bucket,
+    );
+    const gen2 = await archiveHealthStreamMonth(ctx.db, mem.bucket, {
+      streamId: stepStream!.id,
+      monthKey: "2025-01",
+      pruneAfterArchive: true,
+    });
+    expect(gen2).not.toBeNull();
+
+    // 3) Restore gen2 back into hot Postgres and verify full 6-digit microseconds survive.
+    await verifyAndRestoreHealthSegment(ctx.db, mem.bucket, gen2!.segment.id);
+    const restored = await client.execute<{
+      uuid: string;
+      startIso: string;
+      endIso: string;
+    }>(sql`
+      SELECT uuid::text AS uuid,
+        to_char(start, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "startIso",
+        to_char("end", 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "endIso"
+      FROM "HealthReading"
+      WHERE "streamId" = ${stepStream!.id}
+        AND uuid IN (${smallerUuidLaterMicros}::uuid, ${largerUuidEarlierMicros}::uuid)
+      ORDER BY start DESC, uuid DESC
+    `);
+    expect(restored.rows).toEqual([
+      {
+        uuid: smallerUuidLaterMicros,
+        startIso: "2025-01-15T12:00:00.123789Z",
+        endIso: "2025-01-15T12:01:00.123789Z",
+      },
+      {
+        uuid: largerUuidEarlierMicros,
+        startIso: "2025-01-15T12:00:00.123456Z",
+        endIso: "2025-01-15T12:01:00.123456Z",
+      },
+    ]);
+  });
 });
