@@ -489,6 +489,7 @@ describe("data quality: list filters, sort and hydration agree", () => {
       "product_brand",
       "product_external_id",
       "product_category",
+      "product_image",
       "product_display_image",
     ]);
     expect(hydrated.get(weak.entityId)?.gaps.map((gap) => gap.check)).toContain(
@@ -775,6 +776,7 @@ describe("data quality: list filters, sort and hydration agree", () => {
     expect(gaps(uncategorized)).toEqual([
       "product_orphaned",
       "product_category",
+      "product_image",
       "product_display_image",
     ]);
     expect(gaps(blank)).toContain("product_name");

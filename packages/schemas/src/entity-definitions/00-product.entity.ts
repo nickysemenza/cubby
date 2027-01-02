@@ -3225,7 +3225,8 @@ Rules:
             satisfiedLabel: "Image attached",
             placement: { section: "images" },
             facet: "provenance",
-            label: "No image (stocked)",
+            tier: "polish",
+            label: "No image",
             message: "No product image is attached.",
           },
           {

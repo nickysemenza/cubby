@@ -44,6 +44,10 @@ export const SERVICE_PRODUCT_FEATURES: readonly ProductCategoryFeature[] = [
   "services",
 ];
 
+/** Pure services (repairs, utilities, obligations) do not require a dedicated product image. */
+export const IMAGE_EXEMPT_PRODUCT_FEATURES: readonly ProductCategoryFeature[] =
+  ["services"];
+
 export const isServiceProductCategory = (
   category: { feature: ProductCategoryFeature | null } | null | undefined,
 ): boolean => isServiceProductFeature(category?.feature);

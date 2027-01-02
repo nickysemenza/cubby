@@ -42,6 +42,7 @@ import {
   productRows,
 } from "~/domains/product/server/repo/repair-products";
 import {
+  isAmbiguousReceiptTitle,
   lineProductName,
   namesStock,
 } from "~/domains/purchase-import/server/policy/receipt-product";
@@ -307,6 +308,15 @@ async function linkAcceptedReceiptLine(
   const accepted = await acceptedReceiptLine(tx, scope, item.id);
   if (!accepted || !scope.target.vendorId)
     return refuse("held", "No verified receipt line matches this booked item.");
+  if (
+    "create" in choice &&
+    !scope.confirmed &&
+    isAmbiguousReceiptTitle(accepted.line.title)
+  )
+    return refuse(
+      "held",
+      "The accepted receipt prints an ambiguous or unresolved product title, so no Product was made.",
+    );
   const resolution =
     "create" in choice
       ? { kind: "new" as const }
@@ -442,17 +452,20 @@ async function linkLine(
     "create" in choice &&
     !more.length &&
     !scope.confirmed &&
-    found.unlisted &&
-    !(
-      evidence.standsAlone &&
-      isFullName(item.name) &&
-      namesStock(item.name) &&
-      Number(item.cost) > 0
-    )
+    (isAmbiguousReceiptTitle(item.name) ||
+      (found.unlisted &&
+        !(
+          evidence.standsAlone &&
+          isFullName(item.name) &&
+          namesStock(item.name) &&
+          Number(item.cost) > 0
+        )))
   )
     refuse(
       "held",
-      "The page links no listing for this item and prints no full product name for it, so no Product was made.",
+      isAmbiguousReceiptTitle(item.name)
+        ? "The line prints an ambiguous or unresolved product title, so no Product was made."
+        : "The page links no listing for this item and prints no full product name for it, so no Product was made.",
     );
   const doubts = [
     item.doubt ?? [],
@@ -829,7 +842,13 @@ async function weighListing(
   const folded = (name: SQL) =>
     sql`regexp_replace(lower(${name}), '[^[:alnum:]]+', '', 'g')`;
   const title = item.name.trim().toLowerCase();
-  const named = sql`${folded(sql`item.name`)} = ${folded(sql`${lineProductName(item.name)}::text`)}`;
+  const titleAmbiguous = isAmbiguousReceiptTitle(item.name);
+  const named = titleAmbiguous
+    ? sql`false`
+    : sql`${folded(sql`item.name`)} = ${folded(sql`${lineProductName(item.name)}::text`)}`;
+  const rememberedExpr = titleAmbiguous
+    ? sql`false`
+    : sql`item.id::text IN (SELECT id FROM title)`;
   // Every code this store may have issued, and this member's own sightings.
   // A stored address may be spelled otherwise, so each is read as the page's.
   const { rows } = await repositoryQueries(tx).execute<{
@@ -914,7 +933,7 @@ async function weighListing(
         ${effectiveFieldSql("productCategory", "ratingProfile", { id: sql`item."categoryId"` })} AS "ratingProfile",
         held.url, held.barcode, held.issued,
         held.words, held.digits, ${named} AS named,
-        item.id::text IN (SELECT id FROM title) AS remembered,
+        ${rememberedExpr} AS remembered,
         coalesce(strpos(CASE WHEN held.issued OR held.words !~ '^[0-9 ]{1,5}$'
             THEN ${printed.words}::text ELSE ${labelled}::text END,
             ' ' || held.words || ' ') > 0
@@ -1067,6 +1086,7 @@ async function weighListing(
   const isNamed = (existing: string) =>
     evidence.standsAlone &&
     !isCut(item.name) &&
+    !titleAmbiguous &&
     namesakes.every(([code]) => code === existing) &&
     rows.some(
       (row) => row.shortcode === existing && sameWords(item.name, row.name),

@@ -4,6 +4,7 @@ import {
 } from "@cubby/schemas/data-quality-shape";
 import { externalIdKind } from "@cubby/schemas/external-id";
 import {
+  IMAGE_EXEMPT_PRODUCT_FEATURES,
   type ProductCategoryFeature,
   productCategoryFeatureValues,
   SERVICE_PRODUCT_FEATURES,
@@ -98,6 +99,9 @@ const commodityCategorySql = (categoryIdExpr: SQL): SQL<boolean> => {
 
 const serviceCategorySql = (categoryIdExpr: SQL): SQL<boolean> =>
   categoryFeatureInSql(categoryIdExpr, SERVICE_PRODUCT_FEATURES);
+
+const imageExemptCategorySql = (categoryIdExpr: SQL): SQL<boolean> =>
+  categoryFeatureInSql(categoryIdExpr, IMAGE_EXEMPT_PRODUCT_FEATURES);
 
 type Product = typeof product;
 
@@ -215,11 +219,16 @@ const CONSUMABLE_PRODUCT_FEATURES: readonly ProductCategoryFeature[] = [
 const isMiscCollection = (t: Product) =>
   sql<boolean>`lower(${t.name}) LIKE 'misc:%'`;
 const isService = (t: Product) => serviceCategorySql(outer(t.categoryId));
+const isImageExempt = (t: Product) =>
+  imageExemptCategorySql(outer(t.categoryId));
 // The Product's own flag, or a commodity category at or above its category.
 const isCommodity = (t: Product) =>
   sql<boolean>`(${t.commodity} OR ${commodityCategorySql(outer(t.categoryId))})`;
 export const catalogResearchDoesNotApply = (t: Product) =>
   sql`${isCommodity(t)} OR ${isMiscCollection(t)} OR ${isService(t)}`;
+// Software and subscriptions still want artwork/icons; only pure services skip product_image.
+const imageResearchDoesNotApply = (t: Product) =>
+  sql`${isCommodity(t)} OR ${isMiscCollection(t)} OR ${isImageExempt(t)}`;
 
 const isStockedOrTracked = (t: Product) =>
   sql<boolean>`(${hasInventory(t)} OR ${t.stockTracked} IS TRUE)`;
@@ -282,7 +291,7 @@ const catalogChecks = (t: Product, applies: SQL) => ({
     WHEN ${hasLiveCategory(t)} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
   product_image: sql<
     Exclude<EntityQualityCheckState, "waived">
-  >`CASE WHEN NOT ${hasInventory(t)} OR ${catalogResearchDoesNotApply(t)} THEN ${entityQualityCheckState.enum.not_applicable}::text
+  >`CASE WHEN ${imageResearchDoesNotApply(t)} OR NOT ${applies} THEN ${entityQualityCheckState.enum.not_applicable}::text
     WHEN ${productHasDisplayableImageSql(t.id)} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
 });
 
@@ -330,6 +339,13 @@ const liveChecksOverlay = (t: Product): SQL => {
     SERVICE_PRODUCT_FEATURES.map(categoryFeatureLiteral),
     sql`, `,
   );
+  const imageExemptMatch =
+    IMAGE_EXEMPT_PRODUCT_FEATURES.length > 0
+      ? sql`COALESCE(cat.eff_feature IN (${sql.join(
+          IMAGE_EXEMPT_PRODUCT_FEATURES.map(categoryFeatureLiteral),
+          sql`, `,
+        )}), false)`
+      : sql`false`;
   const durableList = sql.join(
     DURABLE_PRODUCT_FEATURES.map(categoryFeatureLiteral),
     sql`, `,
@@ -349,7 +365,7 @@ const liveChecksOverlay = (t: Product): SQL => {
         WHEN ${hasTextSql(sql`${t.model}`)} OR ${hasExternalId(t)} THEN ${pass} ELSE ${gap} END,
       'product_category', CASE WHEN NOT p_ov.applies THEN ${na}
         WHEN p_ov.has_cat THEN ${pass} ELSE ${gap} END,
-      'product_image', CASE WHEN NOT p_ov.has_inv OR p_ov.skip THEN ${na}
+      'product_image', CASE WHEN p_ov.img_skip OR NOT p_ov.applies THEN ${na}
         WHEN ${productHasDisplayableImageSql(t.id)} THEN ${pass} ELSE ${gap} END
     )
     FROM (
@@ -362,6 +378,12 @@ const liveChecksOverlay = (t: Product): SQL => {
           OR ${isMiscCollection(t)}
           OR COALESCE(cat.eff_feature IN (${serviceList}), false)
         ) AS skip,
+        (
+          ${t.commodity}
+          OR COALESCE(cat.is_commodity, false)
+          OR ${isMiscCollection(t)}
+          OR ${imageExemptMatch}
+        ) AS img_skip,
         COALESCE(
           inv.has_inv
           OR ${t.stockTracked} IS TRUE
@@ -396,7 +418,7 @@ export const orderCatalogChecks = () => ({
   product_nutrition: nutritionCheck(product),
 });
 
-const PRODUCT_QUALITY_RULES_VERSION = 11;
+const PRODUCT_QUALITY_RULES_VERSION = 12;
 
 /**
  * Every physical SQL column of `"Purchase"` that affects stored Product quality
@@ -438,6 +460,7 @@ export const productChecks = defineStoredEntityChecks({
   },
   facts: {
     miscCollection: "misc collection",
+    imageExempt: "service category",
     brandId: "brand",
     model: "model number",
     hasExternalId: "has external ID",
@@ -480,9 +503,16 @@ export const productChecks = defineStoredEntityChecks({
       },
       pass: { hasPrice: true },
     },
-    // Installed fixtures count as inventory for image and purchase evidence.
+    // Every researched non-commodity, non-service Product (including durable
+    // goods, software, and subscriptions) expects its own image rather than a
+    // brand-logo fallback.
     product_image: {
-      when: { ...catalogued, hasInventory: true },
+      when: {
+        commodity: false,
+        miscCollection: false,
+        imageExempt: false,
+        any: researched,
+      },
       pass: { hasProductImage: true },
     },
     // Wardrobe cards compose apparel cutouts; with no photo at all there is
@@ -559,6 +589,7 @@ async function loadProductQualityRecords(
       commodity: isCommodity(product),
       acquisitionOrigin: product.acquisitionOrigin,
       service: isService(product),
+      imageExempt: isImageExempt(product),
       miscCollection: isMiscCollection(product),
       orphaned: sql<boolean>`${orphanedProductCondition(product)}`,
       hasInventory: sql<boolean>`${hasInventory(product)}`,

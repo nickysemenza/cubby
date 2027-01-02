@@ -64,8 +64,9 @@ const EXCEPTION_REASONS: Partial<
   product_brand: ["not_applicable"],
   product_category: ["not_applicable"],
   product_external_id: ["not_issued"],
-  // A catalogue bucket has no single representative image.
-  product_image: ["not_applicable"],
+  // A catalogue bucket has no single representative image; a discontinued or
+  // unstocked item can have no surviving photo to attach.
+  product_image: ["unavailable", "not_applicable"],
   // A subject may not lift from its photo, and some stock never needs a cutout.
   product_cutout: ["unavailable", "not_applicable"],
   // A regional or defunct vendor can have no mark or site worth recording.

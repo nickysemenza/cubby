@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   extractTitleEvidenceTokens,
+  isFullName,
   matchesProductTitles,
   statesMore,
   titleEvidenceTokenSet,
@@ -286,4 +287,13 @@ it.each([
   ["$3.99/lb", false],
 ])("%s says more than a white 16 oz mug: %s", (line, more) => {
   expect(statesMore(line, "Pine mug White 16 oz")).toBe(more);
+});
+
+it("rejects unresolved template placeholders and bare subscription tiers in isFullName", () => {
+  expect(isFullName("Cloud: @@planCapacity@@ Storage Plan Monthly")).toBe(
+    false,
+  );
+  expect(isFullName("Individual (Automatic Renewal)")).toBe(false);
+  expect(isFullName("Family (Automatic Renewal) (Monthly)")).toBe(false);
+  expect(isFullName("Ceramic Mug Violet")).toBe(true);
 });

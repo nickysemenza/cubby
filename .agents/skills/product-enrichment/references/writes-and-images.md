@@ -66,6 +66,7 @@ Keep a write singular when it needs judgment during the mutation: a collision,
 gallery drift, cover replacement, or fresh display-order decision.
 
 Before attachment, compare the page and image with the standalone Product.
+For discontinued hardware, legacy software, or subscriptions whose live manufacturer/retailer page has retired, check manufacturer asset CDNs (keyed to the exact SKU) and verified secondary or archival catalog sources (major retailer archives, hardware databases, Internet Archive, Wikipedia/Fandom, or receipt artwork) before giving up. Always inspect the pixels directly before attaching — reject "Image Unavailable" placeholders, multi-variant lineups, wrong-SKU listings, and lifestyle clutter.
 Inspect pixels as well as persisted `source` and `purpose`: an unknown-source
 catalog illustration is not an own photo, and a filename or generated image
 description does not establish provenance. Preserve originals, labels, order

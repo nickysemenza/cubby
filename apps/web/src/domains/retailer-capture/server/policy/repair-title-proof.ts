@@ -1,5 +1,8 @@
 import { extractNetQuantities } from "~/domains/product/server/repo/product-identity-variant-guards";
-import { lineProductName } from "~/domains/purchase-import/server/policy/receipt-product";
+import {
+  isAmbiguousReceiptTitle,
+  lineProductName,
+} from "~/domains/purchase-import/server/policy/receipt-product";
 
 const TITLE_STOP_WORDS = new Set([
   "an",
@@ -128,9 +131,11 @@ export const isCut = (name: string) =>
   /(?:\.{2}|\u2026)$/u.test(lineProductName(name));
 
 /** Whether a name is whole and says what the thing is, in more than one such
- * word, unlike "Shirt" or "Online order". */
+ * word, unlike "Shirt", "Online order", a broken template, or a bare tier. */
 export const isFullName = (name: string) =>
-  !isCut(name) && new Set(titleWords(name)).size > 1;
+  !isCut(name) &&
+  !isAmbiguousReceiptTitle(name) &&
+  new Set(titleWords(name)).size > 1;
 
 /** Whether two names have at least one such word in common. */
 export function sharesTitleWord(title: string, name: string): boolean {

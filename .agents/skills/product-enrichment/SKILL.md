@@ -23,7 +23,7 @@ Use supplied `PRD-` IDs regardless of stock. Enrichment never turns import lines
 
 ### Product quality rules
 
-Brand, Identifier, and Category checks flag active (≤1 year, non-consumable), stocked/stock-tracked, recurring (>1 acquisition), or durable goods, skipping one-off consumables, non-stocked items >1 year old, `commodity: true` (Product or category), services, and `misc:` collections. Missing images (`product_image`, `product_display_image`) are optional and do not block `research-queue`.
+Brand, Identifier, and Category checks flag active (≤1 year, non-consumable), stocked/stock-tracked, recurring (>1 acquisition), or durable goods, skipping one-off consumables, non-stocked items >1 year old, `commodity: true`, `misc:` collections, and `software`/`services` (for brand/ID). `product_image` (`tier: "polish"`) applies to all researched non-commodity, non-service Products, including durables, software, and subscriptions — only pure `services` stay exempt.
 
 Read a candidate immediately before every write. `imageCount` is the complete
 attachment count used by upload preconditions; `itemImageCount` and
@@ -74,7 +74,7 @@ Record only published evidence: add UPC/EAN/ISBN/GTIN through the typed
 `externalIds` collection, preserving leading zeroes in source evidence. Add
 Amazon ASIN as `amazon`/`asin` and retailer SKUs in their typed slots. A proven
 exact-variant maker part uses `manufacturer_part` with its established issuer source;
-a shared family/style code stays descriptive in `model`. An unclassified printed
+a shared family/style code stays descriptive in `model` (including regional regulatory model numbers when shipping establishes the region). An unclassified printed
 code stays in evidence until its meaning is established. Use lowercase kebab-case
 source slugs. A source/kind/
 external-ID tuple has one live owner; do not invent, relabel, or choose between
@@ -135,8 +135,7 @@ metadata/identifier/image writes up to 50, image verification up to 20. Each
 item has its own precondition and idempotency key. Re-read and re-decide a
 failed item; do not increment a stale image count.
 
-For one cover, choose a clean exact manufacturer asset or exact retailer asset.
-Reject lifestyle, bundle, watermarked, thumbnail, and unproven-variant images.
+For one cover, follow the [image source ladder](references/writes-and-images.md) (live manufacturer/retailer → SKU-keyed CDN → verified archival/secondary catalog sources) and inspect pixels before attaching; reject multi-variant lineups, placeholders, lifestyle/bundle clutter, watermarks, thumbnails, and unproven variants.
 Keep catalog evidence with `source: catalog`, `sourcePageUrl`, `sourceAssetUrl`,
 and `sourceName`; retain own photos as `source: own`, and use `unknown` only
 when the provenance is unavailable. On Product attachments, set `purpose` to

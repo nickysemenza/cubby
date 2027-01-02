@@ -87,7 +87,10 @@ import {
   titleNamesBrand,
   type PackageFields,
 } from "~/domains/product/server/repo/separate-package";
-import { canBindProvenGoods } from "~/domains/purchase-import/server/policy/receipt-product";
+import {
+  canBindProvenGoods,
+  isAmbiguousReceiptTitle,
+} from "~/domains/purchase-import/server/policy/receipt-product";
 import {
   beginMailSettlement,
   mailFillsBooked,
@@ -1287,7 +1290,8 @@ function automaticProductChoice(
   )
     return null;
   if (provenChoice) return provenChoice;
-  if (!allowNew || proven.length > 1) return null;
+  if (!allowNew || proven.length > 1 || isAmbiguousReceiptTitle(line.title))
+    return null;
   const hasReviewCandidate = candidates.some(
     (candidate) =>
       candidate.convergenceTier === "review_queue" ||
@@ -1718,7 +1722,10 @@ export async function bookConnectedOrder(
     const resolution =
       proven.length === 1
         ? { kind: "existing" as const, productId: proven[0]!.productId }
-        : proven.length > 1 || rivals.length > 0 || !line.identifiers.sku
+        : proven.length > 1 ||
+            rivals.length > 0 ||
+            !line.identifiers.sku ||
+            isAmbiguousReceiptTitle(line.title)
           ? {
               kind: "unresolved" as const,
               reason: "Shop did not establish a unique proven catalog match.",

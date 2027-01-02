@@ -185,18 +185,18 @@ describe("observability overview", () => {
       { entity: "product", record: product.shortcode.toLowerCase() },
       null,
     );
-    expect(rules.find((rule) => rule.key === "product_image")).toMatchObject({
+    expect(rules.find((rule) => rule.key === "product_cutout")).toMatchObject({
       when: expect.arrayContaining([
         { kind: "fact", text: "has inventory", holds: false },
       ]),
       // The rule does not apply, so its pass condition has no result.
-      pass: [{ kind: "fact", text: "has photo", holds: null }],
+      pass: [{ kind: "fact", text: "has cutout", holds: null }],
     });
     const states = Object.fromEntries(
       record!.checks.map((check) => [check.check, check.state]),
     );
     expect(states).toMatchObject({ product_name: "satisfied" });
-    expect(states).not.toHaveProperty("product_image");
+    expect(states).not.toHaveProperty("product_cutout");
   });
 
   it("shows held history checks as inapplicable until the member enables history", async () => {
