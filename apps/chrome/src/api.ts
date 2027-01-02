@@ -33,6 +33,7 @@ import type {
   browserQuickActionInput,
   browserRunInterventionInput,
 } from "@cubby/schemas/browser-companion";
+import { decodedForms } from "@cubby/schemas/values/safe-page-url";
 
 import { BROWSER_NAME, BROWSER_TARGET } from "./capture-origins.ts";
 import {
@@ -164,25 +165,6 @@ function parseHttpsUrl(value: string | null | undefined): URL | null {
   }
 }
 
-/** Strict up-to-two-round percent-decoding matching `cubby-capture`. */
-function hasSafeUrlPath(pathname: string): boolean {
-  let current = pathname;
-  for (let round = 0; round < 2 && current.includes("%"); round++) {
-    try {
-      current = decodeURIComponent(current);
-    } catch {
-      return false;
-    }
-    if (current.includes("@")) return false;
-  }
-  if (/%[0-9a-f]{2}/iu.test(current) || pathname.includes("@")) return false;
-  for (let i = 0; i < current.length; i++) {
-    const code = current.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) return false;
-  }
-  return true;
-}
-
 /**
  * `value` as origin and path only, so a signed link's token never leaves the
  * browser; null for anything not https or carrying a
@@ -190,7 +172,8 @@ function hasSafeUrlPath(pathname: string): boolean {
  */
 export function bareUrl(value: string | null | undefined): string | null {
   const url = parseHttpsUrl(value);
-  if (!url || !hasSafeUrlPath(url.pathname)) return null;
+  const forms = url ? decodedForms(url.pathname) : null;
+  if (!url || !forms || forms.some((form) => form.includes("@"))) return null;
   return url.origin + url.pathname;
 }
 

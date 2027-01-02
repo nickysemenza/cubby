@@ -1401,14 +1401,8 @@ function sanitizeInvestigateUrl(
 async function popupGrant(expectedGrantId?: string) {
   const state = await readState();
   const { connection } = state;
-  const grantId = state.config?.config.grant.id;
-  if (
-    state.paused ||
-    !connection ||
-    connection.refusedAt ||
-    connection.signedOut ||
-    !grantId
-  )
+  const grantId = connection ? activeGrantId(connection, state) : null;
+  if (!connection || !grantId)
     return { ok: false as const, message: "Cubby is paused or signed out." };
   return expectedGrantId && expectedGrantId !== grantId
     ? { ok: false as const, message: "Cubby account changed." }

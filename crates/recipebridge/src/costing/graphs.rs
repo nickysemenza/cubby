@@ -13,7 +13,7 @@ use ingredient::unit::{
 
 use crate::food_mappings::{
     ProductPairs, WAveragePrice, WMeasuredPrice, WPriceGroup, WProductInput,
-    product_non_price_mapping_pairs,
+    product_non_price_mapping_pairs, valid_price_edge,
 };
 use crate::quantity::canonical_measure;
 
@@ -21,38 +21,24 @@ use crate::quantity::canonical_measure;
 /// dollar price. Rejects non-finite/non-positive amounts, blank units,
 /// money-to-money prices, and negative or non-finite prices ($0 is valid).
 pub(crate) fn valid_measured_price(mp: &WMeasuredPrice) -> Option<(Measure, f64)> {
-    if !mp.price.is_finite()
-        || mp.price < 0.0
-        || !mp.amount.value.is_finite()
-        || mp.amount.value <= 0.0
+    if mp.amount.unit.trim().is_empty()
         || mp
             .amount
             .upper_value
             .is_some_and(|upper| !upper.is_finite() || upper <= 0.0)
-        || mp.amount.unit.trim().is_empty()
     {
         return None;
     }
-    let amount = mp.amount.to_measure();
-    if amount.kind() == MeasureKind::Money {
-        return None;
-    }
-    let dollars = if mp.price == 0.0 { 0.0 } else { mp.price };
-    Some((amount, dollars))
+    valid_price_edge(mp.amount.to_measure(), mp.price)
 }
 
 /// Validate one average-price group and return its 1-unit measure and
 /// non-negative dollar rate.
 fn valid_average_price(ap: &WAveragePrice) -> Option<(Measure, f64)> {
-    if ap.count == 0 || !ap.price.is_finite() || ap.price < 0.0 || ap.unit.trim().is_empty() {
+    if ap.count == 0 || ap.unit.trim().is_empty() {
         return None;
     }
-    let amount = Measure::new(&ap.unit, 1.0);
-    if amount.kind() == MeasureKind::Money {
-        return None;
-    }
-    let dollars = if ap.price == 0.0 { 0.0 } else { ap.price };
-    Some((amount, dollars))
+    valid_price_edge(Measure::new(&ap.unit, 1.0), ap.price)
 }
 
 /// Valid average-price group edge specifications for one product.
@@ -1200,6 +1186,79 @@ mod tests {
             neg_graphs
                 .product_money(0, neg_only.price, &[Measure::new("g", 500.0)], None, false)
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn shared_price_validation_normalizes_negative_zero_and_rejects_invalid_edges() {
+        use crate::WAmount;
+        use crate::food_mappings::{WAveragePrice, WMeasuredPrice, stored_money_edge};
+
+        let free_measured = WMeasuredPrice {
+            amount: WAmount {
+                unit: "g".into(),
+                value: 100.0,
+                upper_value: None,
+            },
+            price: -0.0,
+        };
+        let (amt, dollars) = valid_measured_price(&free_measured).expect("free measured price");
+        assert_eq!(amt.unit().to_str(), "g");
+        assert_eq!(dollars.to_bits(), 0.0_f64.to_bits());
+
+        let blank_measured = WMeasuredPrice {
+            amount: WAmount {
+                unit: "   ".into(),
+                value: 100.0,
+                upper_value: None,
+            },
+            price: 2.0,
+        };
+        assert!(valid_measured_price(&blank_measured).is_none());
+
+        let money_measured = WMeasuredPrice {
+            amount: WAmount {
+                unit: "dollar".into(),
+                value: 1.0,
+                upper_value: None,
+            },
+            price: 2.0,
+        };
+        assert!(valid_measured_price(&money_measured).is_none());
+
+        let free_avg = WAveragePrice {
+            unit: "lb".into(),
+            price: -0.0,
+            count: 2,
+            estimated: false,
+        };
+        let (_, avg_dollars) = valid_average_price(&free_avg).expect("free average price");
+        assert_eq!(avg_dollars.to_bits(), 0.0_f64.to_bits());
+        assert!(
+            valid_average_price(&WAveragePrice {
+                count: 0,
+                ..free_avg.clone()
+            })
+            .is_none()
+        );
+        assert!(
+            valid_average_price(&WAveragePrice {
+                unit: "dollar".into(),
+                ..free_avg
+            })
+            .is_none()
+        );
+
+        let (stored_amt, stored_money) =
+            stored_money_edge((Measure::new("dollar", -0.0), Measure::new("each", 1.0)))
+                .expect("stored free money edge");
+        assert_eq!(stored_amt.unit().to_str(), "each");
+        assert_eq!(stored_money.value().to_bits(), 0.0_f64.to_bits());
+        assert!(
+            stored_money_edge((Measure::new("dollar", 1.0), Measure::new("dollar", 2.0))).is_none()
+        );
+        assert!(
+            stored_money_edge((Measure::new("each", 1.0), Measure::new("dollar", -1.0))).is_none()
         );
     }
 }

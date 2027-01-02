@@ -455,42 +455,14 @@ impl PhotoHashIndex {
 mod tests {
     use super::*;
 
-    fn brute_force_dct(rgba: &[u8]) -> u64 {
-        let cos = &*COSINE_TABLE;
-        let gray: Vec<f64> = rgba
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|px| {
-                0.299 * f64::from(px[0]) + 0.587 * f64::from(px[1]) + 0.114 * f64::from(px[2])
-            })
-            .collect();
-        let mut coeffs = Vec::with_capacity(64);
-        for v in 0..8 {
-            for u in 0..8 {
-                let mut sum = 0.0;
-                for y in 0..32 {
-                    for x in 0..32 {
-                        sum += gray[y * 32 + x] * cos[u][x] * cos[v][y];
-                    }
-                }
-                coeffs.push(sum);
-            }
-        }
-        let mut sorted = coeffs.clone();
-        sorted.sort_by(f64::total_cmp);
-        let median = (sorted[31] + sorted[32]) / 2.0;
-        let mut hash = 0_u64;
-        for (i, &c) in coeffs.iter().enumerate() {
-            if c > median {
-                hash |= 1_u64 << (63 - i);
-            }
-        }
-        hash
-    }
-
     #[test]
     fn dct_matches_rev1_golden_and_edge_images() {
+        // Pinned rev-1 64-bit DCT hashes independently computed from the BT.601
+        // luminance + 4-loop 8x8 DCT-II + median + MSB-first specification.
+        const PATTERN_GOLDEN: u64 = 0x94a3_0eb4_2a62_ef5b;
+        const STEP_GOLDEN: u64 = 0x9339_62c5_c5b3_b147;
+        const SOLID_WHITE_GOLDEN: u64 = 0x96e6_f842_be27_4881;
+
         let mut rgba = vec![255_u8; 32 * 32 * 4];
         for y in 0..32 {
             for x in 0..32 {
@@ -500,13 +472,10 @@ mod tests {
                 rgba[idx + 2] = ((x * 11 + y * 5 + 90) % 256) as u8;
             }
         }
-        assert_eq!(
-            perceptual_hash_rgba32(&rgba).unwrap(),
-            brute_force_dct(&rgba)
-        );
+        assert_eq!(perceptual_hash_rgba32(&rgba), Some(PATTERN_GOLDEN));
 
-        // Sharp 32x32 step, solid white, and mirror-symmetric inputs must match
-        // the rev-1 naive 4-loop summation order bit-for-bit.
+        // Sharp 32x32 step and solid white inputs depend on the exact rev-1
+        // 4-loop summation order for near-zero floating-point rounding.
         let mut step = vec![255_u8; 32 * 32 * 4];
         for y in 0..32 {
             for x in 0..16 {
@@ -516,16 +485,14 @@ mod tests {
                 step[idx + 2] = 0;
             }
         }
-        assert_eq!(
-            perceptual_hash_rgba32(&step).unwrap(),
-            brute_force_dct(&step)
-        );
+        assert_eq!(perceptual_hash_rgba32(&step), Some(STEP_GOLDEN));
 
         let solid = vec![255_u8; 32 * 32 * 4];
-        assert_eq!(
-            perceptual_hash_rgba32(&solid).unwrap(),
-            brute_force_dct(&solid)
-        );
+        assert_eq!(perceptual_hash_rgba32(&solid), Some(SOLID_WHITE_GOLDEN));
+
+        // Non-32x32 buffers must be rejected cleanly.
+        assert_eq!(perceptual_hash_rgba32(&solid[..4092]), None);
+        assert_eq!(perceptual_hash_rgba32(&solid[..4095]), None);
     }
 
     #[test]

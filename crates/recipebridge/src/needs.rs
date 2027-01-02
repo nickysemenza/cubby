@@ -286,23 +286,6 @@ pub(crate) fn yield_ratio_measure_multi(
     yield_ratio(&yield_measures, &amount_measures)
 }
 
-pub fn yield_verdict(
-    recipe_yield: Option<&WAmount>,
-    amounts: &[WAmount],
-) -> Result<f64, WNeedsBlockReason> {
-    yield_verdict_multi(recipe_yield, &[], amounts)
-}
-
-/// Multi-equivalent + `Unit::Batch` verdict ladder, on the low bound.
-pub fn yield_verdict_multi(
-    recipe_yield: Option<&WAmount>,
-    equivalents: &[WAmount],
-    amounts: &[WAmount],
-) -> Result<f64, WNeedsBlockReason> {
-    let amounts: Vec<_> = amounts.iter().map(WAmount::to_measure).collect();
-    yield_verdict_range(recipe_yield, equivalents, &amounts, &[]).map(|batches| batches.value())
-}
-
 /// The verdict ladder with both bounds: one cup of a sauce that yields 2–4 cups
 /// is a quarter to a half of a batch.
 fn yield_verdict_range(
@@ -1024,16 +1007,19 @@ mod tests {
         );
     }
 
-    // `yield_verdict` is the ladder `expand_batch` and the wasm export share.
+    // `yield_verdict_range` is the ladder `expand_batch` and the wasm export share.
     // Its reason ordering is load-bearing: it decides which fix a disclosure
     // asks the user for.
 
     #[test]
     fn verdict_reports_a_missing_amount_before_a_missing_yield() {
         // Both are wrong, but "this line has no amount" is the nearer fix.
-        assert_eq!(yield_verdict(None, &[]), Err(WNeedsBlockReason::NoAmount));
         assert_eq!(
-            yield_verdict(Some(&amount("cup", 4.0)), &[]),
+            yield_verdict_range(None, &[], &[], &[]),
+            Err(WNeedsBlockReason::NoAmount)
+        );
+        assert_eq!(
+            yield_verdict_range(Some(&amount("cup", 4.0)), &[], &[], &[]),
             Err(WNeedsBlockReason::NoAmount)
         );
     }
@@ -1042,13 +1028,18 @@ mod tests {
     fn verdict_treats_an_unusable_yield_as_missing() {
         for bad in [0.0, -4.0, f64::NAN, f64::INFINITY] {
             assert_eq!(
-                yield_verdict(Some(&amount("cup", bad)), &[amount("cup", 2.0)]),
+                yield_verdict_range(
+                    Some(&amount("cup", bad)),
+                    &[],
+                    &[Measure::new("cup", 2.0)],
+                    &[],
+                ),
                 Err(WNeedsBlockReason::MissingYield),
                 "yield value {bad}",
             );
         }
         assert_eq!(
-            yield_verdict(None, &[amount("cup", 2.0)]),
+            yield_verdict_range(None, &[], &[Measure::new("cup", 2.0)], &[]),
             Err(WNeedsBlockReason::MissingYield)
         );
     }
@@ -1056,7 +1047,12 @@ mod tests {
     #[test]
     fn verdict_reports_unrelatable_units_as_unscalable() {
         assert_eq!(
-            yield_verdict(Some(&amount("servings", 8.0)), &[amount("g", 200.0)]),
+            yield_verdict_range(
+                Some(&amount("servings", 8.0)),
+                &[],
+                &[Measure::new("g", 200.0)],
+                &[],
+            ),
             Err(WNeedsBlockReason::Unscalable)
         );
     }
@@ -1184,16 +1180,19 @@ mod tests {
         assert_eq!(buttermilk.alternate_options[0].option_index, 1);
 
         // Multi-equivalent yield also scales via weight equivalent (240 g of 480 g = 0.5).
-        let eq_frac = yield_verdict_multi(
+        let eq_frac = yield_verdict_range(
             Some(&amount("cup", 2.0)),
             &[amount("g", 480.0)],
-            &[amount("g", 240.0)],
-        );
+            &[Measure::new("g", 240.0)],
+            &[],
+        )
+        .map(|batches| batches.value());
         assert_eq!(eq_frac, Ok(0.5));
 
         // "0.5 recipe" scales even when sub-recipe has no declared yield.
         assert_eq!(
-            yield_verdict_multi(None, &[], &[amount("recipe", 0.5)]),
+            yield_verdict_range(None, &[], &[Measure::new("recipe", 0.5)], &[])
+                .map(|batches| batches.value()),
             Ok(0.5)
         );
     }
