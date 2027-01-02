@@ -27,12 +27,11 @@ export const UnitPriceLine: FC<{
   /** Compact hides the label and the per-gram figure (list/table cells). */
   compact?: boolean;
 }> = ({ mappings = [], product, prices: suppliedPrices, compact = false }) => {
-  const computedPrices = useMemo(() => {
+  const prices = useMemo(() => {
     if (suppliedPrices !== undefined) return suppliedPrices;
     if (product) return getProductDisplays([product])[0]?.unitPrice ?? null;
     return computePerUnitPrices(mappings);
   }, [suppliedPrices, product, mappings]);
-  const prices = computedPrices;
   if (!prices?.natural) return null;
 
   const natural = formatPerUnitPrice(prices.natural);

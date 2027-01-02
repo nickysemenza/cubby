@@ -34,6 +34,13 @@ const principalLine = sqlEnumConstant(
   expenseLineKindSchema.enum.principal,
 );
 
+const formatCategoryGroupLabel = (
+  name: string | null,
+  principalLineCount: number,
+  distinctPurchaseCount: number,
+) =>
+  `${name} · ${principalLineCount} lines / ${distinctPurchaseCount} purchases`;
+
 /** Authoritative saved evidence deliberately excludes vendor-resolved category summaries. */
 export async function loadVendorSuggestionContext(
   db: Database | DrizzleTransaction,
@@ -264,7 +271,11 @@ function vendorSuggestionContext(
     basis,
     groups: [...groups.values()].map(({ purchases, ...group }) => ({
       ...group,
-      name: `${group.name} · ${group.principalLineCount} lines / ${purchases.size} purchases`,
+      name: formatCategoryGroupLabel(
+        group.name,
+        group.principalLineCount,
+        purchases.size,
+      ),
       distinctPurchaseCount: purchases.size,
     })),
     unknownLineCount: sample.filter((line) => !line.productCategoryId).length,
@@ -313,7 +324,11 @@ export async function loadVendorCategoryEvidence(
                     {
                       ...group,
                       id: parseShortcodeFor("productCategory", group.id),
-                      name: `${group.name} · ${group.principalLineCount} lines / ${group.distinctPurchaseCount} purchases`,
+                      name: formatCategoryGroupLabel(
+                        group.name,
+                        group.principalLineCount,
+                        group.distinctPurchaseCount,
+                      ),
                     },
                   ]
                 : [],

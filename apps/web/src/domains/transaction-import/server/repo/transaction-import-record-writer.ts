@@ -96,15 +96,13 @@ function wrapMembershipDirtyCaptureSql(parts: {
 /**
  * Owning writer for `"TransactionImportRecord"` memberships. Performs the
  * idempotent membership upsert and records coalesced `"DerivedDirtyTarget"`
- * rows (with the E1 shared source-table commit fence) in a single atomic CTE
- * matching `derived_membership_{insert,update}()` semantics so C2f-2 can drop
- * the SQL membership triggers with zero drift.
+ * rows (with the E1 shared source-table commit fence) in a single atomic CTE.
  *
  * Uses `jsonb_to_recordset` so arbitrarily large batches execute in one
  * statement without hitting Postgres bind limits, evaluates the >1,000 distinct
  * `(importId, statementRowId)` broad threshold independently for inserted vs
- * updated rows (mirroring the separate INSERT and UPDATE statement triggers),
- * and coalesces overlapping targets before the single `ORDER BY 2` upsert.
+ * updated rows, and coalesces overlapping targets before the single
+ * `ORDER BY 2` upsert.
  */
 export async function upsertTransactionImportRecords(
   tx: TransactionImportRecordWriteClient,
@@ -223,8 +221,7 @@ type DeletedTransactionImportRecordRow = {
 /**
  * Owning delete helper for `"TransactionImportRecord"` memberships. Deletes
  * matching rows and records coalesced `"DerivedDirtyTarget"` rows (with the E1
- * shared source-table commit fence) in a single atomic CTE matching retired
- * `derived_membership_delete()` semantics.
+ * shared source-table commit fence) in a single atomic CTE.
  */
 export async function deleteTransactionImportRecords(
   tx: TransactionImportRecordWriteClient,

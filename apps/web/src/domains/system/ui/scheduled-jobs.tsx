@@ -572,7 +572,6 @@ export function ScheduledJobsSection() {
         ? RUNNING_REFRESH_MS
         : false,
   });
-  // The Queue view refetches on mount, so the started work shows there too.
   const run = useActionMutation({
     mutationFn: () => machinery.runScheduledJobNow.mutationOptions(),
     success: (result: { started: boolean; reason?: string }) =>

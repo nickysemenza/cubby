@@ -1129,14 +1129,6 @@ function planHead(
   };
 }
 
-function planHeads(
-  chosen: ChosenRow[],
-  loaded: SourceIntakeLoaded,
-  explicitlyObserved: boolean,
-): RowOutcome[] {
-  return chosen.map((row) => planHead(row, loaded, explicitlyObserved));
-}
-
 /** The provider events of this source a request confirms as removed. */
 const withdrawalOwners = (
   confirmedWithdrawals: readonly string[],
@@ -1285,10 +1277,8 @@ export function planSourceIntake(
   const { source, existingBatch, observedAt, members, byKey, locked } = loaded;
   const explicitlyObserved = input.import.observedAt !== undefined;
   const prepared = rows.map((row) => retainedSubmission(source, row, members));
-  const rowOutcomes = planHeads(
-    chooseRows(prepared, loaded),
-    loaded,
-    explicitlyObserved,
+  const rowOutcomes = chooseRows(prepared, loaded).map((row) =>
+    planHead(row, loaded, explicitlyObserved),
   );
   const chosen = rowOutcomes.map(({ row }) => row);
   const novel = rowOutcomes.filter(({ row }) => !row.observation);

@@ -812,7 +812,6 @@ function chartRows(f: UiFixture): ChartRowsDatum[] {
 
 const CHART_MONTHS = ["Sep", "Oct", "Nov"] as const;
 
-/** Spend by category per month, with a refund that pulls one month below zero. */
 const sunburstNode = (
   name: string,
   own: number,
@@ -855,6 +854,7 @@ function SunburstChartSpecimen() {
   );
 }
 
+/** Spend by category per month, with a refund that pulls one month below zero. */
 function ChartCardSpecimen() {
   const f = useFixture();
   const tokens = useChartTokens();

@@ -7,14 +7,23 @@ type LogoPorts = Parameters<
   typeof createVendorLogoService<null, null, string, string>
 >[0];
 
-function fixture(replace: LogoPorts["replaceVendorLogo"]) {
-  const read = vi.fn(async () => {
-    throw new Error("synthetic response read failure");
-  });
+function fixture(
+  replace: LogoPorts["replaceVendorLogo"],
+  overrides?: {
+    generateImageKey?: LogoPorts["generateImageKey"];
+    readVendorById?: LogoPorts["readVendorById"];
+  },
+) {
+  const read =
+    overrides?.readVendorById ??
+    vi.fn(async () => {
+      throw new Error("synthetic response read failure");
+    });
   const removeNew = vi.fn(async () => {});
   const removeOld = vi.fn(async () => {});
   const service = createVendorLogoService({
-    generateImageKey: () => "synthetic-new-key",
+    generateImageKey:
+      overrides?.generateImageKey ?? (() => "synthetic-new-key"),
     deleteUploadedObject: removeNew,
     deleteDetachedObjects: removeOld,
     filenameForContentType: () => "synthetic.png",
@@ -112,43 +121,16 @@ it("forwards beforeWrite into the write transaction and rolls back the upload wh
 
 it("cleans up the uploaded object and succeeds without warning when skipIfPresent skips writing", async () => {
   const read = vi.fn(async () => "synthetic-vendor-out");
-  const removeNew = vi.fn(async () => {});
-  const removeOld = vi.fn(async () => {});
   const replace = vi.fn(async (_db, input) => {
     expect(input.skipIfPresent).toBe(true);
     // Skipped: does not call storage.onReadyToCommit().
     return "synthetic-vendor";
   });
-  const service = createVendorLogoService({
+  const { attach, removeNew, removeOld } = fixture(replace, {
     generateImageKey: () => "synthetic-skipped-key",
-    deleteUploadedObject: removeNew,
-    deleteDetachedObjects: removeOld,
-    filenameForContentType: () => "synthetic.png",
-    getVendor: async () => ({ website: "https://example.com" }),
     readVendorById: read,
-    replaceVendorLogo: replace,
-    fetchResponse: async () =>
-      new Response(new Uint8Array([1]), {
-        headers: { "content-type": "image/png" },
-      }),
-    inspect: async () => ({
-      contentType: "image/png",
-      detectedContentType: "image/png",
-      width: 64,
-      height: 64,
-      sha256: "a".repeat(64),
-      renderStatus: "verified",
-      storageStatus: "available",
-      verifiedAt: new Date("2026-09-01T19:00:00Z"),
-    }),
-    upload: async () => {},
-  } satisfies LogoPorts);
-  const result = await service.fetchAndAttachVendorLogo(
-    null,
-    parseShortcodeFor("vendor", "VEN-TST2"),
-    null,
-    { skipIfPresent: true },
-  );
+  });
+  const result = await attach({ skipIfPresent: true });
   expect(result).toEqual({
     output: "synthetic-vendor-out",
     entityId: "synthetic-vendor",

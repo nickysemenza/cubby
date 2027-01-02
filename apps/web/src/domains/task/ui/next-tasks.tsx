@@ -27,6 +27,12 @@ type ActionableTasksOut = Awaited<ReturnType<typeof task.listActionable.call>>;
 type ActionableTaskOut = ActionableTasksOut["next"][number];
 type BlockedTaskOut = ActionableTasksOut["blocked"][number];
 
+const lookupDisplayImage = (
+  displayImages: EntityDisplayImageMap,
+  entityKind: "task" | "project",
+  entityId: string,
+) => displayImages[entityDisplayImageKey({ entityKind, entityId })] ?? null;
+
 /** A single chain node (task or project) as a linked breadcrumb chip. */
 function ChainNodeLink({
   node,
@@ -41,13 +47,9 @@ function ChainNodeLink({
   };
   displayImages: EntityDisplayImageMap;
 }) {
-  const displayImage =
-    displayImages[
-      entityDisplayImageKey({ entityKind: node.type, entityId: node.id })
-    ] ?? null;
   return (
     <EntityRefLink
-      displayImage={displayImage}
+      displayImage={lookupDisplayImage(displayImages, node.type, node.id)}
       entity={node.type}
       id={node.id}
       name={node.name}
@@ -99,14 +101,7 @@ function TaskRows({
           cell: (t) => (
             <Row align="center" gap="xs" className="min-w-0">
               <EntityRefLink
-                displayImage={
-                  displayImages[
-                    entityDisplayImageKey({
-                      entityKind: "task",
-                      entityId: t.id,
-                    })
-                  ] ?? null
-                }
+                displayImage={lookupDisplayImage(displayImages, "task", t.id)}
                 entity="task"
                 data={{ id: t.id, name: t.name }}
               />
@@ -133,14 +128,11 @@ function TaskRows({
             const projectId = fieldValueOf(t.fields.projectId);
             return projectId && t.projectName ? (
               <EntityRefLink
-                displayImage={
-                  displayImages[
-                    entityDisplayImageKey({
-                      entityKind: "project",
-                      entityId: projectId,
-                    })
-                  ] ?? null
-                }
+                displayImage={lookupDisplayImage(
+                  displayImages,
+                  "project",
+                  projectId,
+                )}
                 entity="project"
                 data={{
                   id: projectId,
@@ -259,14 +251,11 @@ function NextTasksBody({ data }: { data: ActionableTasksOut }) {
               <Stack key={bt.task.id} gap="xs">
                 <Row gap="sm" align="center">
                   <EntityRefLink
-                    displayImage={
-                      displayImages[
-                        entityDisplayImageKey({
-                          entityKind: "task",
-                          entityId: bt.task.id,
-                        })
-                      ] ?? null
-                    }
+                    displayImage={lookupDisplayImage(
+                      displayImages,
+                      "task",
+                      bt.task.id,
+                    )}
                     entity="task"
                     data={{
                       id: bt.task.id,

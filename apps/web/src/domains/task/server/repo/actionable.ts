@@ -30,18 +30,24 @@ import { listAll } from "~/server/generic/list/repo/list-all";
 import { loadTaskDependencyGraph } from "./actionability";
 import { taskScaffold } from "./lookup";
 
+/** Nulls-last ascending plain-date comparator. */
+function compareNullableDate(a: string | null, b: string | null): number {
+  if (a === b) return 0;
+  if (a == null) return 1;
+  if (b == null) return -1;
+  return a.localeCompare(b);
+}
+
 /**
  * `next` order: effective due date ascending (nulls last, which places overdue
  * dates first), then `in_progress` before `not_started`, then name ascending.
  */
 function compareNext(a: RawActionableTaskOut, b: RawActionableTaskOut): number {
-  const aDue = effectiveTaskDueDate(a);
-  const bDue = effectiveTaskDueDate(b);
-  if (aDue !== bDue) {
-    if (aDue == null) return 1;
-    if (bDue == null) return -1;
-    return aDue.localeCompare(bDue);
-  }
+  const byDue = compareNullableDate(
+    effectiveTaskDueDate(a),
+    effectiveTaskDueDate(b),
+  );
+  if (byDue !== 0) return byDue;
   if (a.status !== b.status) {
     return a.status === "in_progress" ? -1 : 1;
   }
@@ -57,25 +63,21 @@ function compareLater(
   a: RawActionableTaskOut,
   b: RawActionableTaskOut,
 ): number {
-  const aStart = a.due?.start ?? null;
-  const bStart = b.due?.start ?? null;
-  if (aStart !== bStart) {
-    if (aStart === null) return 1;
-    if (bStart === null) return -1;
-    return aStart.localeCompare(bStart);
-  }
+  const byStart = compareNullableDate(
+    a.due?.start ?? null,
+    b.due?.start ?? null,
+  );
+  if (byStart !== 0) return byStart;
   return b.updatedAt.getTime() - a.updatedAt.getTime();
 }
 
 /** `blocked` order: effective due date ascending (nulls last), then name ascending. */
 function compareBlocked(a: RawBlockedTaskOut, b: RawBlockedTaskOut): number {
-  const aDue = effectiveTaskDueDate(a.task);
-  const bDue = effectiveTaskDueDate(b.task);
-  if (aDue !== bDue) {
-    if (aDue == null) return 1;
-    if (bDue == null) return -1;
-    return aDue.localeCompare(bDue);
-  }
+  const byDue = compareNullableDate(
+    effectiveTaskDueDate(a.task),
+    effectiveTaskDueDate(b.task),
+  );
+  if (byDue !== 0) return byDue;
   return a.task.name.localeCompare(b.task.name);
 }
 

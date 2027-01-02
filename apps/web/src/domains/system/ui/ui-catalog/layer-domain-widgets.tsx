@@ -572,11 +572,11 @@ function RecipeTagsScaleSpecimen() {
 }
 
 function GardenWorkbenchSpecimen() {
-  const [mode, setMode] = useState<GardenMode>("timing");
+  const [mode, setMode] = useState<Exclude<GardenMode, "plan">>("timing");
   const [year, setYear] = useState(2026);
   return (
     <GardenWorkbench
-      mode={mode === "plan" ? "timing" : mode}
+      mode={mode}
       year={year}
       onModeChange={(next) => setMode(next === "plan" ? "timing" : next)}
       onYearChange={setYear}

@@ -25,12 +25,6 @@ export function resolveUpdatedCompletedOn(
   return next === "done" && before?.status !== "done" ? today : undefined;
 }
 
-export const resolveCreatedCompletedOn = (
-  status: Status | undefined,
-  given: string | null | undefined,
-  today?: string,
-) => resolveUpdatedCompletedOn(status, given, null, today);
-
 const TRADE_SOURCES = [
   "trade",
   "parentTaskId",

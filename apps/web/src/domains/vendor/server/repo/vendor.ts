@@ -198,7 +198,7 @@ const withMoneyLockTransaction = <T>(
   });
 
 type DecisionRecord = {
-  channel: "identity" | "assignment" | "veto" | "rejection";
+  channel: "identity" | "assignment";
   kind: typeof decision.$inferInsert.kind;
   subject: string;
   field?: string | null;
@@ -219,8 +219,6 @@ async function recordDecisions(
     .insert(decision)
     .values(
       decisions.map((entry) => {
-        if (entry.channel !== "identity" && entry.channel !== "assignment")
-          throw new Error(`Vendor merge records no ${entry.channel} decision`);
         if (!entry.field)
           throw new Error(`A ${entry.channel} decision names its field`);
         const [subject, other] =

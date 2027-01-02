@@ -376,8 +376,10 @@ export function ProvidersDetailView({
         attachments: () => (
           <AttachmentSearch attachments={data.attachmentSearch} />
         ),
-        calendar_feed: () => <CalendarFeedInspectorCard />,
-      } satisfies Record<ProviderDetailId, () => ReactNode>)
+      } satisfies Record<
+        Exclude<ProviderDetailId, "calendar_feed">,
+        () => ReactNode
+      >)
     : null;
 
   return (

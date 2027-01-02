@@ -44,7 +44,6 @@ const KindAccent: React.FC<{
   return <KindIcon kind={kind} lit={covered.has(kind)} />;
 };
 
-// Component for lazy loading food data and rendering FoodPillLink
 const LazyFoodPillLink: React.FC<{ fdcId: number }> = ({ fdcId }) => {
   const { data: usdaFood, isLoading: foodLoading } = useQuery({
     ...usdaFoodOperations.detail.queryOptions({ id: fdcId }),
@@ -54,7 +53,6 @@ const LazyFoodPillLink: React.FC<{ fdcId: number }> = ({ fdcId }) => {
   const food = hydrated ? usdaFood : undefined;
   const isLoading = !hydrated || foodLoading;
 
-  // Show placeholder while loading or if no data
   const displayFood = food || {
     fdc_id: fdcId,
     foodInfo: { description: `food ${fdcId}${isLoading ? "..." : ""}` },
@@ -63,7 +61,6 @@ const LazyFoodPillLink: React.FC<{ fdcId: number }> = ({ fdcId }) => {
   return <EntityRefLink entity="usda-food" data={displayFood} />;
 };
 
-// Component for lazy loading product data and rendering ProductPillLink
 const LazyProductPillLink: React.FC<{ productId: string }> = ({
   productId,
 }) => {
