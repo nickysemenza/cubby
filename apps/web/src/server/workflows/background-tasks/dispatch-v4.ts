@@ -1303,6 +1303,22 @@ const wakeCloudImageJobs = (delaySeconds = 0) =>
     { delaySeconds },
   );
 
+async function runDerivedSnapshotSweep(
+  db: Database,
+  cursor: string | null,
+  manual: boolean,
+): Promise<void> {
+  const computes = await loadDerivedComputes();
+  await runSingletonSweepPage(
+    db,
+    "derived_snapshot",
+    cursor,
+    (currentCursor, claim) =>
+      rebuildSnapshotPage(db, computes, currentCursor, claim),
+    singletonSweep("derived_snapshot", manual),
+  );
+}
+
 async function runScheduledJob(
   db: Database,
   jobKey: CronGateJobKey,
@@ -1521,15 +1537,7 @@ async function runScheduledJob(
         );
         break;
       case "derived-rebuild": {
-        const computes = await loadDerivedComputes();
-        await runSingletonSweepPage(
-          db,
-          "derived_snapshot",
-          null,
-          (currentCursor, claim) =>
-            rebuildSnapshotPage(db, computes, currentCursor, claim),
-          singletonSweep("derived_snapshot", manual),
-        );
+        await runDerivedSnapshotSweep(db, null, manual);
         break;
       }
       default: {
@@ -1930,14 +1938,10 @@ async function runBackgroundJobV4(
     case "derived_quality":
       return runQualitySweep(db, message.cursor, message.kind);
     case "derived_snapshot": {
-      const computes = await loadDerivedComputes();
-      await runSingletonSweepPage(
+      await runDerivedSnapshotSweep(
         db,
-        "derived_snapshot",
         message.cursor ?? null,
-        (currentCursor, claim) =>
-          rebuildSnapshotPage(db, computes, currentCursor, claim),
-        singletonSweep("derived_snapshot", message.reason === "manual"),
+        message.reason === "manual",
       );
       return;
     }

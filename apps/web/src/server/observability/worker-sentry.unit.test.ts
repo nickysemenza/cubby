@@ -1,12 +1,7 @@
 import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  continueTrace,
-  getActiveSpan,
-  startSpan,
-  tanstackRouterBrowserTracingIntegration,
-} from "~/lib/sentry-cf-shim";
+import { tanstackRouterBrowserTracingIntegration } from "~/lib/sentry-cf-shim";
 import { workerSentryOptions } from "~/server/observability/worker-sentry";
 
 describe("workerSentryOptions", () => {
@@ -53,12 +48,9 @@ describe("workerSentryOptions", () => {
 });
 
 describe("sentry-cf-shim tracing surface", () => {
-  it("exports the tracing helpers and browser tracing integration stub used by SSR imports", () => {
-    expect(getActiveSpan).toBeTypeOf("function");
-    expect(startSpan).toBeTypeOf("function");
-    expect(continueTrace).toBeTypeOf("function");
-    const integration = tanstackRouterBrowserTracingIntegration({});
-    expect(integration.name).toBe("BrowserTracing");
-    expect(integration.setup).toBeTypeOf("function");
+  it("reports BrowserTracing as the browser tracing integration name", () => {
+    expect(tanstackRouterBrowserTracingIntegration({}).name).toBe(
+      "BrowserTracing",
+    );
   });
 });

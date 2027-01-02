@@ -1,8 +1,3 @@
-/**
- * TanStack Start tracing middleware
- * Traces all server-side requests including auth and explicit API routes
- */
-
 import {
   createMiddleware,
   type RequestMiddlewareAfterServer,

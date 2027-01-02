@@ -568,12 +568,8 @@ async function checkMailScope(
           source.orderKeys?.length === 0 &&
           !!source.tracking &&
           corroboratesOrderId(candidate, printed, source.tracking) &&
-          !orderCitationError(
-            candidate,
-            [claim.read?.subject, printed.preheader, printed.bodyText]
-              .filter(Boolean)
-              .join("\n"),
-          )),
+          completeClaimText !== null &&
+          !orderCitationError(candidate, completeClaimText)),
       checkPackages,
       verifyLine,
       permittedOrderTarget,

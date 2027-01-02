@@ -484,10 +484,8 @@ function memberNext(
       return more ? { o: at.o + shown } : null;
     }
     case "offset": {
-      // Linked rows (graph nodes) come from per-branch pages, so only the
-      // branches' own nextOffset says whether more exists.
-      if (linked) {
-        const more = Object.values(output).some(
+      const hasBranchNextOffset = () =>
+        Object.values(output).some(
           (value) =>
             Array.isArray(value) &&
             value.some(
@@ -496,7 +494,10 @@ function memberNext(
                 "number",
             ),
         );
-        return more && limit ? { o: at.o + limit } : null;
+      // Linked rows (graph nodes) come from per-branch pages, so only the
+      // branches' own nextOffset says whether more exists.
+      if (linked) {
+        return hasBranchNextOffset() && limit ? { o: at.o + limit } : null;
       }
       const next =
         output.nextOffset === undefined ? output.nextCursor : output.nextOffset;
@@ -506,16 +507,7 @@ function memberNext(
       if (total !== undefined)
         return at.o + fetched < total ? { o: at.o + fetched } : null;
       // One offset shared by several branches, each reporting its own next.
-      const branched = Object.values(output).some(
-        (value) =>
-          Array.isArray(value) &&
-          value.some(
-            (branch) =>
-              typeof outputObject.safeParse(branch).data?.nextOffset ===
-              "number",
-          ),
-      );
-      if (branched && limit) return { o: at.o + limit };
+      if (hasBranchNextOffset() && limit) return { o: at.o + limit };
       return limit !== undefined && fetched >= limit
         ? { o: at.o + fetched }
         : null;

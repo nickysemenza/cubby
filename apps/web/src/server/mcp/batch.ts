@@ -194,13 +194,13 @@ function rejectDuplicateIds(
   }
 }
 
-export function itemsBatchInputSchema<TItemInput extends z.ZodType>(config: {
+function batchEnvelopeFields<TItemInput extends z.ZodType>(config: {
   itemInput: TItemInput;
   maxItems?: number;
   resultDetail?: BatchResultDetail;
 }) {
   const fallback = config.resultDetail ?? "summary";
-  return z.strictObject({
+  return {
     items: z
       .array(config.itemInput)
       .min(1)
@@ -210,7 +210,15 @@ export function itemsBatchInputSchema<TItemInput extends z.ZodType>(config: {
       .describe(
         `How much of each result to return. 'summary' gives {index, status, reference}; 'full' also includes the parsed item. Defaults to '${fallback}'.`,
       ),
-  });
+  };
+}
+
+export function itemsBatchInputSchema<TItemInput extends z.ZodType>(config: {
+  itemInput: TItemInput;
+  maxItems?: number;
+  resultDetail?: BatchResultDetail;
+}) {
+  return z.strictObject(batchEnvelopeFields(config));
 }
 
 export function batchInputSchema<TItemInput extends z.ZodType>(
@@ -219,23 +227,19 @@ export function batchInputSchema<TItemInput extends z.ZodType>(
     "key" | "itemInput" | "maxItems" | "resultDetail" | "uniqueIds"
   >,
 ) {
-  const fallback = config.resultDetail ?? "summary";
-  const envelope = {
-    [config.key]: z
-      .array(config.itemInput)
-      .min(1)
-      .max(config.maxItems ?? MCP_DEFAULT_BATCH_MAX_ITEMS),
-    resultDetail: mcpResultDetail
-      .default(fallback)
-      .describe(
-        `How much of each result to return. 'summary' gives {index, status, reference}; 'full' also includes the parsed item. Defaults to '${fallback}'.`,
-      ),
-  };
-  const schema = z.strictObject(envelope);
+  const { items, resultDetail } = batchEnvelopeFields(config);
+  const schema = z.strictObject({
+    [config.key]: items,
+    resultDetail,
+  });
   return config.uniqueIds
     ? schema.superRefine((input, ctx) => {
-        const items = input[config.key];
-        rejectDuplicateIds(config.key, Array.isArray(items) ? items : [], ctx);
+        const entries = input[config.key];
+        rejectDuplicateIds(
+          config.key,
+          Array.isArray(entries) ? entries : [],
+          ctx,
+        );
       })
     : schema;
 }
@@ -391,6 +395,15 @@ export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
     const itemStartedAt = Date.now();
     return withDatabaseWriteOutcome(async () => {
       let stage: "run" | "output" = "run";
+      const noteOutputBytes = <T extends BatchResult<TItemOutput>>(
+        entry: T,
+      ): T => {
+        if (maxOutputBytes !== undefined) {
+          accumulatedItemBytes += utf8Bytes(entry);
+          if (accumulatedItemBytes > maxOutputBytes) outputBytesExceeded = true;
+        }
+        return entry;
+      };
       try {
         if (preset && !preset.ok) throw preset.error;
         const produced = preset
@@ -428,16 +441,6 @@ export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
                 input.resultDetail,
                 index,
               );
-        const noteOutputBytes = <T extends BatchResult<TItemOutput>>(
-          entry: T,
-        ): T => {
-          if (maxOutputBytes !== undefined) {
-            accumulatedItemBytes += utf8Bytes(entry);
-            if (accumulatedItemBytes > maxOutputBytes)
-              outputBytesExceeded = true;
-          }
-          return entry;
-        };
         stage = "output";
         if (input.resultDetail === "summary" && config.summaryOutput)
           return noteOutputBytes({
@@ -475,11 +478,7 @@ export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
             stage,
           ),
         };
-        if (maxOutputBytes !== undefined) {
-          accumulatedItemBytes += utf8Bytes(failed);
-          if (accumulatedItemBytes > maxOutputBytes) outputBytesExceeded = true;
-        }
-        return failed;
+        return noteOutputBytes(failed);
       } finally {
         slowestMs = Math.max(slowestMs, Date.now() - itemStartedAt);
       }

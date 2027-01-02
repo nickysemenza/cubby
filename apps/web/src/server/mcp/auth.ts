@@ -17,7 +17,6 @@ import { createLogger } from "~/server/observability/log";
 import {
   createMcpTokenVerifier,
   createUnauthorizedResponse,
-  type VerifyMcpAccessToken,
 } from "./auth-verifier";
 
 const log = createLogger("mcp-auth");
@@ -51,12 +50,6 @@ const fetchJwks = () => getAuth().api.getJwks();
 const JWKS_CACHE_KEY = {};
 
 /**
- * The URL an unauthenticated client should fetch to learn how to authenticate.
- * Shape is fixed by RFC 9728 (origin + `/.well-known/oauth-protected-resource`
- * + the resource's path), and matches what the better-auth plugin's own
- * `handleMcpErrors` would emit for this audience.
- */
-/**
  * Verify the `Authorization: Bearer <jwt>` on an MCP request.
  *
  * Returns null for anything unauthenticated — missing header, malformed token,
@@ -64,11 +57,8 @@ const JWKS_CACHE_KEY = {};
  * {@link unauthorizedResponse}. Throws `AUTH_VERIFICATION_UNAVAILABLE` when the
  * token could not be judged, e.g. the key set could not be read.
  */
-const verifyAccessToken: VerifyMcpAccessToken = async (token, options) =>
-  verifyJwsAccessToken(token, options);
-
 const verifyStandardMcpToken = createMcpTokenVerifier({
-  verifyAccessToken,
+  verifyAccessToken: verifyJwsAccessToken,
   verificationOptions: {
     jwksFetch: fetchJwks,
     jwksCacheKey: JWKS_CACHE_KEY,

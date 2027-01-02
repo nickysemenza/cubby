@@ -64,26 +64,17 @@ type SubscriptionImplementationMap<Contract extends OperationContract> = {
   };
 };
 
-function declaredInputSchema<Descriptor extends SubscriptionDomainDescriptor>(
-  descriptor: Descriptor,
-): ParseableSchema<DeclaredSubscriptionInput<Descriptor>>;
-function declaredInputSchema(descriptor: SubscriptionDomainDescriptor) {
-  return descriptor.definition.input;
-}
-
-function declaredEventSchema<Descriptor extends SubscriptionDomainDescriptor>(
-  descriptor: Descriptor,
-): ParseableSchema<z.output<Descriptor["definition"]["event"]>>;
-function declaredEventSchema(descriptor: SubscriptionDomainDescriptor) {
-  return descriptor.definition.event;
-}
-
 function streamHandlerFor<Descriptor extends SubscriptionDomainDescriptor>(
   descriptor: Descriptor,
   run: SubscriptionRun<Descriptor>,
 ): WorkflowStreamHandler {
-  const inputSchema = declaredInputSchema(descriptor);
-  const eventSchema = declaredEventSchema(descriptor);
+  // SAFETY: descriptor.definition schemas match the declared subscription types.
+  const inputSchema = descriptor.definition.input as ParseableSchema<
+    DeclaredSubscriptionInput<Descriptor>
+  >;
+  const eventSchema = descriptor.definition.event as ParseableSchema<
+    z.output<Descriptor["definition"]["event"]>
+  >;
   return async (options) =>
     workflowStream({
       request: options.request,

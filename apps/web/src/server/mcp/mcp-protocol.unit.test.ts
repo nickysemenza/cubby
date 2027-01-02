@@ -483,6 +483,17 @@ describe("MCP protocol smoke", () => {
     ).toBe(false);
   });
 
+  const nullKernel = {
+    entityKernel: {
+      // SAFETY: a pool-bound stand-in; the runner's after-commit work runs at once.
+      db: fromAny<Database, object>({}),
+      actorContext: null,
+      usdaClient: null,
+      upcLookupClient: null,
+      services: null,
+    },
+  };
+
   it("dispatches entity commands through the explicit kernel capability", async () => {
     const runEntity = vi.fn<ExecuteEntity>(async (_context, command) => {
       expect(command).toMatchObject({
@@ -502,21 +513,12 @@ describe("MCP protocol smoke", () => {
     // The tool boundary validates the injected kernel capability before it
     // dispatches. The executor is mocked here, so only that capability shape
     // is exercised, not a database-backed operation.
-    const entityKernel = {
-      // SAFETY: a pool-bound stand-in; the runner's after-commit work runs at once.
-      db: fromAny<Database, object>({}),
-      actorContext: null,
-      usdaClient: null,
-      upcLookupClient: null,
-      services: null,
-    };
-
     const result = await callMcpTool(
       server,
       "entity_read",
       { action: "list", input: { entity: "expense" } },
       {},
-      { entityKernel },
+      nullKernel,
     );
 
     expect(result.isError).not.toBe(true);
@@ -529,17 +531,6 @@ describe("MCP protocol smoke", () => {
       totalCount: 0,
     });
   });
-
-  const nullKernel = {
-    entityKernel: {
-      // SAFETY: a pool-bound stand-in; the runner's after-commit work runs at once.
-      db: fromAny<Database, object>({}),
-      actorContext: null,
-      usdaClient: null,
-      upcLookupClient: null,
-      services: null,
-    },
-  };
 
   it("defaults entity reads to identity summaries and keeps compact product ids", async () => {
     const product = mock(productWithFoodOut, {

@@ -445,7 +445,9 @@ function activeSlotRefusal(input: LaunchWorkflowRunInput, error: unknown) {
     : null;
 }
 
-const progressAttempt = z.object({ attempt: z.number().int().nonnegative() });
+export const progressAttempt = z.object({
+  attempt: z.number().int().nonnegative(),
+});
 
 /** Whether a finished Run still owes queued steps a relaunch would run. */
 async function runOwesWork(tx: Database, runId: RunId) {

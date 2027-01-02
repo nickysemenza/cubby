@@ -377,18 +377,8 @@ export const traceAll = async <
   T extends Record<string, () => Promise<TraceTaskResult>>,
 >(
   tasks: T,
-): Promise<{ [K in keyof T]: Awaited<ReturnType<T[K]>> }> => {
-  const entries = await Promise.all(
-    Object.entries(tasks).map(
-      async ([name, run]) => [name, await withTrace(name, run)] as const,
-    ),
-  );
-  // SAFETY: Each entry is emitted from the same task key exactly once; only
-  // Object.fromEntries erases that key-to-awaited-result correlation.
-  return Object.fromEntries(entries) as {
-    [K in keyof T]: Awaited<ReturnType<T[K]>>;
-  };
-};
+): Promise<{ [K in keyof T]: Awaited<ReturnType<T[K]>> }> =>
+  traceAllBounded(tasks, Math.max(1, Object.keys(tasks).length));
 
 /**
  * Concurrent sibling of {@link traceAll} with an explicit task limit, under

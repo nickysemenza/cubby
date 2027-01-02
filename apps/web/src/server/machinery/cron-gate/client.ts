@@ -38,7 +38,6 @@ export function getCronGateStubFromNamespace(
   });
 }
 
-/** Returns the singleton `CronGateDO` stub from the active Worker env. */
 export function getCronGateStub(): CronGateRpc | null {
   return getCronGateStubFromNamespace(getCronGateNamespace());
 }

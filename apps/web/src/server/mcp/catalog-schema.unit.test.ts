@@ -483,7 +483,6 @@ describe("MCP catalog schemas", () => {
         .filter(
           (tool) =>
             emptyProperties(tool.inputSchema) ||
-            tool.inputSchema === undefined ||
             schemaProperties(tool.inputSchema) === undefined,
         )
         .map((tool) => tool.name),

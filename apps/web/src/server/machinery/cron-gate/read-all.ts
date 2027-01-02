@@ -289,7 +289,6 @@ export async function readAllProviderGates(
     q
       .select({
         ledgerPartyId: mailboxCursor.ledgerPartyId,
-        provider: mailboxCursor.provider,
         updatedAt: mailboxCursor.updatedAt,
       })
       .from(mailboxCursor),
