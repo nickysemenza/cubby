@@ -4061,10 +4061,13 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
     const { vendorA, arrive, questionFor, openVendorIds } =
       await seedConsensusSender("consensus-replace");
     const sender = "orders@mail.synth-consensus-replace.example";
-    const named = await arrive(sender, "aName");
     await arrive(sender, "aSubject");
     await arrive(sender, "bSubject");
+    const named = await arrive(sender, "aName");
     expect(await openVendorIds(sender)).toEqual([vendorA.entityId]);
+    expect((await questionFor(sender, vendorA.entityId))?.primaryEntityId).toBe(
+      named.id,
+    );
 
     await getDb(ctx.db)
       .update(emailTable)

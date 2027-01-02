@@ -146,7 +146,9 @@ jobs:
               - 'apps/web/src/styles.css'
               - 'apps/web/src/contracts/**'
               - 'apps/web/src/server/{db,entity-kernel,http,auth,worker}/**'
+              - 'apps/web/src/domains/needs-you/server/repo/**'
               - 'apps/web/src/domains/purchase-money/server/repo/**'
+              - 'apps/web/src/lib/vendor/**'
               - 'apps/web/src/server/generic/problems/repo/**'
             wasm:
               - 'crates/recipebridge/**'
