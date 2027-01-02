@@ -802,10 +802,12 @@ export function NewApiKeyAction({
         id={formId}
         onSubmit={(event) => {
           event.preventDefault();
+          const trimmed = name.trim();
+          if (!trimmed || isPending) return;
           if (isOther && target) {
             createOther.mutate({
               member: target.shortcode,
-              name: name.trim(),
+              name: trimmed,
             });
           } else {
             createSelf.mutate();

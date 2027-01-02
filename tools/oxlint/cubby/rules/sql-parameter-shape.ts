@@ -24,9 +24,13 @@ function calls(
   );
 }
 
+function isStaticSqlCall(node: ESTree.Node | undefined): boolean {
+  return calls(node, "sql", "raw") || calls(node, "sql", "identifier");
+}
+
 /**
  * The mapper binds each element as a parameter. Mappers that render
- * `sql.raw`, enum constants or literals emit static SQL, not parameters.
+ * `sql.raw`, `sql.identifier`, enum constants or literals emit static SQL, not parameters.
  */
 function bindsElement(mapper: ESTree.Node | undefined): boolean {
   if (
@@ -35,10 +39,10 @@ function bindsElement(mapper: ESTree.Node | undefined): boolean {
   )
     return false;
   const body = mapper.body;
-  if (body.type === "CallExpression") return false;
+  if (isStaticSqlCall(body)) return false;
   if (body.type !== "TaggedTemplateExpression") return true;
   return body.quasi.expressions.some(
-    (expression) => expression.type !== "CallExpression",
+    (expression) => !isStaticSqlCall(expression),
   );
 }
 

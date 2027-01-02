@@ -44,14 +44,39 @@ const KEYWORDS = new Set(
 );
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** The text inside the parenthesis at `open`, skipping quoted strings. */
+/** The text inside the parenthesis at `open`, skipping quoted strings and SQL comments. */
 function balanced(text: string, open: number): string | undefined {
   let depth = 0;
   for (let index = open; index < text.length; index++) {
     const char = text[index];
     if (char === "'" || char === '"') {
-      index = text.indexOf(char, index + 1);
-      if (index < 0) return;
+      for (index++; index < text.length; index++) {
+        if (text[index] === char) {
+          if (text[index + 1] === char) {
+            index++;
+            continue;
+          }
+          break;
+        }
+      }
+      if (index >= text.length) return;
+    } else if (char === "-" && text[index + 1] === "-") {
+      const nl = text.indexOf("\n", index + 2);
+      if (nl < 0) return;
+      index = nl;
+    } else if (char === "/" && text[index + 1] === "*") {
+      let commentDepth = 1;
+      for (index += 2; index < text.length && commentDepth > 0; index++) {
+        if (text[index] === "/" && text[index + 1] === "*") {
+          commentDepth++;
+          index++;
+        } else if (text[index] === "*" && text[index + 1] === "/") {
+          commentDepth--;
+          index++;
+        }
+      }
+      if (commentDepth > 0) return;
+      index--;
     } else if (char === "(") depth++;
     else if (char === ")" && --depth === 0) return text.slice(open + 1, index);
   }

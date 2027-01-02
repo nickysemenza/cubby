@@ -89,6 +89,10 @@ describe("size helpers", () => {
       expect(isApparelShoeSizeText("38 IT")).toBe(true);
       expect(isApparelShoeSizeText("2 m")).toBe(false);
       expect(isApparelShoeSizeText("1 in x 55 yd")).toBe(false);
+      expect(isApparelShoeSizeText("US 10 ft cord")).toBe(false);
+      expect(isApparelShoeSizeText("DE 12 mm socket")).toBe(false);
+      expect(isApparelShoeSizeText("EU 24 cm skillet")).toBe(false);
+      expect(isApparelShoeSizeText("AU 50 ml bottle")).toBe(false);
     });
 
     it("sorts sizes naturally within each scale without converting across scales", () => {

@@ -93,4 +93,23 @@ it("applies explicit discounts ahead of a nominal SDK charge estimate", () => {
     chargedCost: 0.007,
     costEvidence: { charged: { source: "provider_reported" } },
   });
+
+  // Forced-zero free billing reasons must not label charged cost as provider_reported.
+  expect(
+    accountAiUsage(
+      standard,
+      {
+        billingReason: "plan",
+        chargedCost: 0.007,
+        charged: { source: "provider_reported" },
+      },
+      usage,
+    ),
+  ).toMatchObject({
+    chargedCost: 0,
+    costEvidence: {
+      billingReason: "plan",
+      charged: { source: "estimate", pricingSource: "caller" },
+    },
+  });
 });

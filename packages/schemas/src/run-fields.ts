@@ -740,7 +740,11 @@ export function runWorkLabel(run: {
   const kind = z.object({ kind: z.string() }).safeParse(run.input);
   switch (kind.success ? kind.data.kind : null) {
     case "research_objectives": {
-      const objectives = researchObjectivesRunInput.parse(run.input).objectives;
+      const parsed = researchObjectivesRunInput.safeParse(run.input);
+      if (!parsed.success) {
+        return run.vendorId ? "Order history sync" : "Unknown sender review";
+      }
+      const { objectives } = parsed.data;
       if (objectives.some((objective) => objective.kind === "receipt_hunt"))
         return "Receipt research";
       if (objectives.some((objective) => objective.kind === "charge_hunt"))

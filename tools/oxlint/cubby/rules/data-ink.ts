@@ -402,6 +402,15 @@ export const noRepeatedMatrixCurrencyRule = defineRule({
           }
         }
       },
+      Property(node) {
+        const key = propertyKey(node);
+        if (key === "renderCell" || key === "getCell") {
+          const expr = unwrapExpression(node.value);
+          if (expr.type === "Identifier" && !isBoundaryHelperName(expr.name)) {
+            matrixCallbackNames.add(expr.name);
+          }
+        }
+      },
       ArrowFunctionExpression: enterFunction,
       "ArrowFunctionExpression:exit": exitFunction,
       FunctionExpression: enterFunction,

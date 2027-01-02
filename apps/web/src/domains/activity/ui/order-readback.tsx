@@ -51,7 +51,11 @@ export function OrderReadback(
       ) : (
         rows.map((row) => (
           <div
-            key={row.externalKey + row.checksum + row.purchaseId}
+            key={JSON.stringify([
+              row.externalKey,
+              row.checksum,
+              row.purchaseId,
+            ])}
             className="flex flex-wrap items-center gap-2"
           >
             {row.purchaseId ? (

@@ -177,8 +177,9 @@ const ASIN_DOMAINS = [
 export function extractUrlAsin(raw: string | null | undefined): string | null {
   const url = raw ? URL.parse(raw.trim()) : null;
   if (url?.protocol !== "https:" && url?.protocol !== "http:") return null;
+  const host = url.hostname.toLowerCase().replace(/\.$/u, "");
   const usesAsins = ASIN_DOMAINS.some((domain) =>
-    browserHostMatchesDomain(url.hostname, domain),
+    browserHostMatchesDomain(host, domain),
   );
   return usesAsins
     ? (PRODUCT_ASIN_PATH.exec(url.pathname)?.[1]?.toUpperCase() ?? null)

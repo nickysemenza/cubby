@@ -795,7 +795,7 @@ export function AiLaddersMatrix({ overview }: { overview: AiLadderOverview }) {
             >
               {std.display}
             </span>
-            {grandTotals.comparedCalls > 0 ? (
+            {grandTotals.comparedCalls > 0 && grandTotals.savings > 0 ? (
               <span className="text-positive-ink">
                 {" "}
                 · −

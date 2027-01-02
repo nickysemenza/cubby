@@ -48,5 +48,8 @@ describe("normalizeKnownUrl", () => {
       "B0SYNMUG01",
     );
     expect(extractUrlAsin("https://shop.example/dp/B0SYNMUG01")).toBeNull();
+    expect(extractUrlAsin("https://www.amazon.com./dp/B0SYNMUG01")).toBe(
+      "B0SYNMUG01",
+    );
   });
 });

@@ -1276,6 +1276,14 @@ function computeFormulaTotal(
     const multiplier = rootNode.scale === "percent" ? 100 : 1;
     const hasAveraged = refs.some((s) => s.aggregation === "avg");
     if (hasPercentile || hasAveraged) {
+      if (
+        hasPercentile &&
+        !refs.every((s) => s.aggregation === "p50" || s.aggregation === "p90")
+      ) {
+        return because(
+          "ratio_of_sums mixes percentile and non-percentile series",
+        );
+      }
       if (!hasPercentile && !refs.every((s) => s.aggregation === "avg")) {
         return because("ratio_of_sums mixes averaged and non-averaged series");
       }

@@ -33,8 +33,20 @@ async function request<T>(
   method = "GET",
 ): Promise<T> {
   const response = await fetch(`/api/ai/chatgpt${query}`, { method });
-  const body: unknown = await response.json();
-  if (!response.ok) throw new Error(responseError.parse(body).error);
+  const statusLabel = `${response.status}${response.statusText ? ` ${response.statusText}` : ""}`;
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    if (!response.ok) throw new Error(`Request failed (${statusLabel})`);
+    throw new Error("Received an unreadable response from the server.");
+  }
+  if (!response.ok) {
+    const parsed = responseError.safeParse(body);
+    throw new Error(
+      parsed.success ? parsed.data.error : `Request failed (${statusLabel})`,
+    );
+  }
   return schema.parse(body);
 }
 

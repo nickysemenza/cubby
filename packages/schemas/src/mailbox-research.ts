@@ -6,7 +6,7 @@ import {
   mailImportWaitingOnOut,
 } from "./email-fields";
 import { financialMailEventKindValues } from "./financial-mail-event";
-import { currencyCode } from "./money";
+import { currencyCode, settledMoney } from "./money";
 import { shipmentEvidence } from "./shipment-evidence";
 import { supportedDecisionModelSchema } from "@cubby/schemas/values/ai/models";
 import {
@@ -713,14 +713,7 @@ const mailFinancialReview = z.strictObject({
   reviewReason: z.string().trim().min(1).max(1_000),
 });
 const mailSettlementReview = z.strictObject({
-  refundAmount: z
-    .number()
-    .finite()
-    .negative()
-    .refine(
-      (amount) => Math.abs(amount * 100 - Math.round(amount * 100)) < 0.0000001,
-      "Refund amount must be whole cents.",
-    ),
+  refundAmount: settledMoney.negative(),
   associations: z
     .array(mailFinancialReview)
     .min(1)

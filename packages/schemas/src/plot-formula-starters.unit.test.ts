@@ -366,4 +366,25 @@ describe("starter URL codec round-trip and repair handling", () => {
     expect(longFormula.length).toBeGreaterThan(PLOT_FORMULA_URL_MAX_LENGTH);
     expect(longFormula.exceedsRecommendedLength).toBe(true);
   });
+
+  it("elides default starter series and formulas regardless of key order or nullish groupBy", () => {
+    const starter = SHIPPED_PLOT_STARTERS.find((s) => s.formulas.length > 0)!;
+    const reorderedSeries = starter.series.map((s) => ({
+      metric: s.metric,
+      groupBy: s.groupBy ?? null,
+      ...(s.topN !== undefined ? { topN: s.topN } : {}),
+      ...(s.seriesKey ? { seriesKey: s.seriesKey } : {}),
+    }));
+    const reorderedFormulas = starter.formulas.map((f) => ({
+      ...Object.fromEntries(Object.entries(f).reverse()),
+      semanticTone: f.semanticTone ?? null,
+    })) as typeof starter.formulas;
+    const encoded = encodeStarterUrlState({
+      starterId: starter.id,
+      series: reorderedSeries,
+      formulas: reorderedFormulas,
+    });
+    expect(encoded.params.series).toBeUndefined();
+    expect(encoded.params.formula).toBeUndefined();
+  });
 });

@@ -4,7 +4,7 @@ import type {
 } from "@cubby/schemas/needs-you";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { Link } from "@tanstack/react-router";
-import { useRef, type RefObject } from "react";
+import { useRef, useState, type RefObject } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { sameCompareEntity } from "~/entity/machinery/duplicate-compare-rows";
@@ -94,6 +94,10 @@ export function DecisionSheet({
   onOpenRecord: () => void;
   repairApproveRef?: RefObject<(() => void) | null>;
 }) {
+  const [pendingAction, setPendingAction] = useState<{
+    itemId: string;
+    actionId: string;
+  } | null>(null);
   const repair = item.clusterKey.startsWith("nutrition-repair:");
   const comparisons = comparedRefs(item);
   const actions = inlineActions(item);
@@ -110,9 +114,14 @@ export function DecisionSheet({
       : item.unrankedActions
         ? undefined
         : actions[0]?.id;
+  const activePendingActionId = pending
+    ? pendingAction?.itemId === item.id
+      ? pendingAction.actionId
+      : (primaryActionId ?? actions[0]?.id)
+    : undefined;
   const renderFooterButtons = (repairSaving = false) => (
     <>
-      {actions.map((action, index) => {
+      {actions.map((action) => {
         const isPrimary = primaryActionId === action.id;
         return (
           <span
@@ -127,14 +136,19 @@ export function DecisionSheet({
               data-suggested={
                 action.id === item.aiSuggestion?.actionId ? "true" : undefined
               }
-              onClick={() => decision.apply(item, action)}
+              onClick={() => {
+                setPendingAction({ itemId: item.id, actionId: action.id });
+                decision.apply(item, action);
+              }}
             >
               {onSkip && isPrimary ? (
                 <Kbd className="bg-primary-foreground/20 text-primary-foreground">
                   A
                 </Kbd>
               ) : null}
-              {pending && index === 0 ? "Applying…" : action.label}
+              {pending && action.id === activePendingActionId
+                ? "Applying…"
+                : action.label}
             </Button>
             {action.ref ? (
               <EntityRefLink

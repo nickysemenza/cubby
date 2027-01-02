@@ -126,7 +126,14 @@ const bulkUpdateInputSchema = <const Fields extends z.ZodRawShape>(
   collectionFields: readonly string[],
 ) =>
   z.strictObject(fieldRules).superRefine((data, context) => {
-    if (collectionFields.some((key) => key in data)) return;
+    if (
+      collectionFields.some(
+        (key) =>
+          Object.hasOwn(data, key) &&
+          (data as Record<string, unknown>)[key] !== undefined,
+      )
+    )
+      return;
     const parsed = normalUpdate.safeParse(data);
     if (!parsed.success) {
       for (const issue of parsed.error.issues) context.addIssue({ ...issue });

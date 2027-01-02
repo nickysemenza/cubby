@@ -5,7 +5,12 @@ import { browserInvestigateInput } from "./browser-companion";
 import {
   browserRepairProposalPayload,
   browserRepairUndoRecord,
+  repairWritesLabel,
+  runRepairWrite,
 } from "./browser-repair";
+import { financialTransactionSettlementViolation } from "./financial-transaction";
+import { linkProductsInput, linkProductsRequest } from "./repair-writes";
+import vendor from "./entity-definitions/11-vendor.entity";
 import { calendarDetailInput, calendarWindowInput } from "./calendar";
 import { buildActorContext } from "./context";
 import product from "./entity-definitions/00-product.entity";
@@ -167,5 +172,99 @@ describe("browser repair wire shapes", () => {
     });
     expect(undo.before).toEqual({ locatorExisted: true, orderId: "A" });
     expect(undo.after).toEqual({ orderId: "B" });
+  });
+
+  it("counts link_products with explicit undefined pageOnly as linked items, not store pages", () => {
+    expect(
+      repairWritesLabel([
+        runRepairWrite.parse({
+          kind: "link_products",
+          receiptRef: "repair_00000000000000000000000000000001",
+          purchaseShortcode: "PUR-2CRC",
+          expenseShortcode: "EXP-2CRC",
+          productShortcode: "PRD-2CRC",
+          pageOnly: undefined,
+          undone: false,
+        }),
+        runRepairWrite.parse({
+          kind: "link_products",
+          receiptRef: "repair_00000000000000000000000000000002",
+          purchaseShortcode: "PUR-2CRC",
+          expenseShortcode: "EXP-2CRD",
+          productShortcode: "PRD-2CRD",
+          pageOnly: true,
+          undone: false,
+        }),
+      ]),
+    ).toBe("Linked 1 item · Added 1 store page");
+  });
+
+  it("enforces mutually exclusive pageRef / acceptedReceipt on linkProducts schemas", () => {
+    const base = {
+      requestKey: "synthetic-link-1",
+      purchaseShortcode: "PUR-2CRC",
+      lines: [
+        {
+          expenseShortcode: "EXP-2CRC",
+          choices: [{ existing: "PRD-2CRC" }],
+        },
+      ],
+    };
+    const pageRef = "page_00000000000000000000000000000001";
+    expect(linkProductsRequest.safeParse(base).success).toBe(false);
+    expect(
+      linkProductsRequest.safeParse({
+        ...base,
+        pageRef,
+        acceptedReceipt: true,
+      }).success,
+    ).toBe(false);
+    expect(linkProductsRequest.safeParse({ ...base, pageRef }).success).toBe(
+      true,
+    );
+    expect(
+      linkProductsRequest.safeParse({ ...base, acceptedReceipt: true }).success,
+    ).toBe(true);
+    expect(linkProductsInput.safeParse(base).success).toBe(false);
+    expect(
+      linkProductsInput.safeParse({ ...base, pageRef, acceptedReceipt: true })
+        .success,
+    ).toBe(false);
+  });
+
+  it("uses linked-specific wording for linked-only positive settlement kinds", () => {
+    expect(
+      financialTransactionSettlementViolation({
+        linked: true,
+        kind: "interest",
+        amount: -5,
+      }),
+    ).toEqual({
+      path: "amount",
+      message: "interest linked to a Purchase must be positive",
+    });
+    expect(
+      financialTransactionSettlementViolation({
+        linked: false,
+        kind: "interest",
+        amount: -5,
+      }),
+    ).toBeNull();
+  });
+
+  it("assigns unique fkEdge policy order values for product and vendor", () => {
+    for (const declaration of [product, vendor]) {
+      const orders = declaration.edges.flatMap((edge) =>
+        "policies" in edge &&
+        "to" in edge.policies &&
+        edge.policies.to.delete.kind === "disposition"
+          ? [edge.policies.to.delete.order]
+          : [],
+      );
+      expect(
+        new Set(orders).size,
+        `${declaration.key} has duplicate fkEdge order values`,
+      ).toBe(orders.length);
+    }
   });
 });

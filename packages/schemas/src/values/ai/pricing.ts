@@ -197,7 +197,8 @@ export function parseAiModelPricingSnapshot(
   if (parsed.data.modelSetHash !== expectedHash) return null;
   if (options?.maxAgeMs !== undefined) {
     const now = options.now ?? Date.now();
-    if (now - parsed.data.fetchedAt > options.maxAgeMs) return null;
+    const ageMs = now - parsed.data.fetchedAt;
+    if (ageMs < 0 || ageMs > options.maxAgeMs) return null;
   }
 
   const declaredIds = recordKeys(AI_MODELS);
@@ -526,8 +527,8 @@ export function createAiModelPricing(options: AiModelPricingOptions) {
     try {
       const stored = await snapshotStore.read(modelSetHash);
       if (!stored || stored.modelSetHash !== modelSetHash) return null;
-      const ageMs = Math.max(0, now() - stored.fetchedAt);
-      if (ageMs > snapshotMaxAgeMs) return null;
+      const ageMs = now() - stored.fetchedAt;
+      if (ageMs < 0 || ageMs > snapshotMaxAgeMs) return null;
       return { snapshot: stored, ageMs };
     } catch (error) {
       options.onStoreError?.(toError(error));
@@ -852,16 +853,21 @@ export function accountAiUsage(
                 }
               : {}),
           }
-        : (billing.charged ?? {
-            source: "estimate",
-            pricingSource:
-              billing.chargedCost != null
-                ? "caller"
-                : standard.evidence?.pricingSource,
-            ...(!free && standard.evidence?.pricingSnapshot
-              ? { pricingSnapshot: standard.evidence.pricingSnapshot }
-              : {}),
-          });
+        : free
+          ? {
+              source: "estimate",
+              pricingSource: "caller",
+            }
+          : (billing.charged ?? {
+              source: "estimate",
+              pricingSource:
+                billing.chargedCost != null
+                  ? "caller"
+                  : standard.evidence?.pricingSource,
+              ...(standard.evidence?.pricingSnapshot
+                ? { pricingSnapshot: standard.evidence.pricingSnapshot }
+                : {}),
+            });
   const costEvidence: AiCostEvidence = {
     standard: standard.evidence,
     charged,

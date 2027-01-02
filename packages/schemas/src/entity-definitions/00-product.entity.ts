@@ -479,7 +479,7 @@ const entity = defineEntity(
               "Proposals cascade on hard delete and refuse application if the Product was deleted.",
           },
         },
-        order: 16,
+        order: 17,
         onDelete: {
           code: "preserve-browser-companion",
           effect: "preserve",
@@ -662,7 +662,7 @@ const entity = defineEntity(
           description:
             "A rebuildable record of which group of sizes, colors or flavors this product belongs to.",
         },
-        order: 18,
+        order: 21,
         onDelete: {
           code: "hard-delete-group-entry",
           effect: "hard-delete",
@@ -765,7 +765,7 @@ const entity = defineEntity(
           label: "prices",
           description: "Prices this Product was offered for.",
         },
-        order: 16,
+        order: 18,
         onDelete: {
           code: "soft-delete-price",
           effect: "soft-delete",
@@ -785,7 +785,7 @@ const entity = defineEntity(
           label: "wishlist items",
           description: "Per-party wishlist items referencing this Product.",
         },
-        order: 15,
+        order: 16,
         onDelete: {
           code: "soft-delete-wishlist-item",
           effect: "soft-delete",
@@ -814,7 +814,7 @@ const entity = defineEntity(
           description:
             "Occasions when members tried this product, with their notes and scores.",
         },
-        order: 16,
+        order: 19,
         onDelete: {
           code: "block-live-experiences",
           effect: "block",
@@ -854,7 +854,7 @@ const entity = defineEntity(
             reason: "Correction history keeps the product it moved from.",
           },
         },
-        order: 17,
+        order: 20,
         onDelete: {
           code: "preserve-correction-source",
           effect: "preserve",
@@ -888,7 +888,7 @@ const entity = defineEntity(
               "A vote keeps the product it was cast on; reads follow the voter's own experiences.",
           },
         },
-        order: 18,
+        order: 22,
         onDelete: {
           code: "preserve-ranking-comparisons",
           effect: "preserve",
@@ -919,7 +919,7 @@ const entity = defineEntity(
               "A vote keeps the product it was cast on; reads follow the voter's own experiences.",
           },
         },
-        order: 19,
+        order: 23,
         onDelete: {
           code: "preserve-ranking-comparisons",
           effect: "preserve",

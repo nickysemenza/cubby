@@ -118,7 +118,7 @@ export const productChoice = z.union([
       .describe("A new Product, named by the item's title."),
   }),
 ]);
-export const linkProductsRequest = z.strictObject({
+const linkProductsBase = z.strictObject({
   requestKey: repairRequestKey,
   purchaseShortcode,
   pageRef: browserPageRef
@@ -150,10 +150,26 @@ export const linkProductsRequest = z.strictObject({
       "Give each item once.",
     ),
 });
+const hasSingleLinkProductsSource = ({
+  pageRef,
+  acceptedReceipt,
+}: {
+  pageRef?: string;
+  acceptedReceipt?: true;
+}) => Boolean(pageRef) !== Boolean(acceptedReceipt);
+const LINK_PRODUCTS_SOURCE_MESSAGE =
+  "Give exactly one of pageRef or acceptedReceipt.";
+
+export const linkProductsRequest = linkProductsBase.refine(
+  hasSingleLinkProductsSource,
+  LINK_PRODUCTS_SOURCE_MESSAGE,
+);
 export type LinkProductsRequest = z.output<typeof linkProductsRequest>;
-export const linkProductsInput = linkProductsRequest.extend({
-  runId: runShortcode.optional(),
-});
+export const linkProductsInput = linkProductsBase
+  .extend({
+    runId: runShortcode.optional(),
+  })
+  .refine(hasSingleLinkProductsSource, LINK_PRODUCTS_SOURCE_MESSAGE);
 
 /** Each line is written or refused by itself. */
 export const linkProductsResult = z.object({
