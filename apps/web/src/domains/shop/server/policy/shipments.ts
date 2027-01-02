@@ -279,30 +279,20 @@ export function shopShipmentCaptures(
       "unknown";
     const stamp =
       nonBlankText(event.occurred_at) ?? nonBlankText(event.updated_at);
-    const instant = z.iso.datetime({ offset: true }).safeParse(stamp).data;
-    const local = instant
-      ? undefined
-      : z.iso.datetime({ local: true }).safeParse(stamp).data;
-    const day =
-      instant || local ? undefined : z.iso.date().safeParse(stamp).data;
-    const time = instant
-      ? { kind: "instant" as const, value: instant }
-      : local
-        ? { kind: "local" as const, value: local, timezone: null }
-        : {
-            kind: "date" as const,
-            value: day ?? householdLocalDate(capturedAt),
-          };
+    const parsedTime = shopEventTime(stamp);
+    const time = parsedTime ?? {
+      kind: "date" as const,
+      value: householdLocalDate(capturedAt),
+    };
     const sourceEventKey =
       entry === raw ? null : boundedIdentityText(event.id, 500);
     const observation = {
       sourceEventKey,
       kind,
       time,
-      timeBasis:
-        instant || local || day
-          ? ("stated_event" as const)
-          : ("notification_received" as const),
+      timeBasis: parsedTime
+        ? ("stated_event" as const)
+        : ("notification_received" as const),
       rawStatus:
         cappedDisplayText(event.description, 4000) ??
         cappedDisplayText(rawStatus, 4000) ??

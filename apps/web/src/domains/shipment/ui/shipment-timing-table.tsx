@@ -739,11 +739,6 @@ function ShipmentContributingRow({
   );
 }
 
-/**
- * Server-paginated, server-sorted contributing records table below the Shipping
- * plots. Backed directly by `plot.shipmentRows` so counts, exclusions, Other
- * complement, and percentiles reconcile with the delivery-cohort timing metrics.
- */
 function ShipmentContributingEmptyState({
   isLoading,
   filteredTotal,
@@ -794,6 +789,11 @@ function ShipmentContributingEmptyState({
   );
 }
 
+/**
+ * Server-paginated, server-sorted contributing records table below the Shipping
+ * plots. Backed directly by `plot.shipmentRows` so counts, exclusions, Other
+ * complement, and percentiles reconcile with the delivery-cohort timing metrics.
+ */
 export function ShipmentContributingTable({
   timingSpec,
   dateFrom,

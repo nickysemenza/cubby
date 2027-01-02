@@ -77,13 +77,10 @@ export function PlacementDetail({
 }
 
 const productFamilyPlacementCount = (group: ProductSearchGroup) =>
-  Math.max(group.placements.length, group.placementCount ?? 0);
+  Math.max(group.placements.length, group.placementCount);
 
 const productFamilyComponentPlacementCount = (group: ProductSearchGroup) =>
-  Math.max(
-    group.componentPlacements.length,
-    group.componentPlacementCount ?? 0,
-  );
+  Math.max(group.componentPlacements.length, group.componentPlacementCount);
 
 export const productFamilyHasPlacements = (group: ProductSearchGroup) =>
   productFamilyPlacementCount(group) > 0 ||
@@ -101,10 +98,6 @@ export const foldedSiblingsLabel = (
   const kind = group.foldedKind ?? "versions";
   return `${count + 1} ${kind}`;
 };
-
-export const foldedSiblingFactText = (
-  sibling: SearchFoldedSibling,
-): string | null => sibling.factSummary ?? null;
 
 export const productFamilyHasChildren = (group: ProductSearchGroup) =>
   productFamilyHasPlacements(group) ||
@@ -169,7 +162,7 @@ export function productFamilySummary(group: ProductSearchGroup) {
 
   const locationPaths = [
     ...new Set([
-      ...(group.locationPaths ?? []),
+      ...group.locationPaths,
       ...group.placements.map((placement) => placement.locationPath),
       ...group.componentPlacements.map(
         ({ placement }) => placement.locationPath,
@@ -332,6 +325,50 @@ export function ProductFamilyChildContent({
 export const SEARCH_RESULT_SCROLL_MARGIN =
   "scroll-mt-[calc(var(--app-chrome-top)+6.75rem)] scroll-mb-20";
 
+export function FoldedSiblingRowContent({
+  sibling,
+  queryTerms,
+  compact = false,
+}: {
+  sibling: SearchFoldedSibling;
+  queryTerms?: readonly string[];
+  compact?: boolean;
+}) {
+  const factText = sibling.factSummary;
+  return (
+    <>
+      <SearchResultMedia item={sibling.primary} />
+      <span className="min-w-0 flex-1">
+        <span
+          className={cn(
+            "block truncate font-medium text-foreground",
+            !compact && "text-xs",
+          )}
+        >
+          {queryTerms ? (
+            <HighlightMatch text={sibling.primary.title} terms={queryTerms} />
+          ) : (
+            sibling.primary.title
+          )}
+        </span>
+        {factText ? (
+          <span className="block truncate text-2xs text-muted-foreground">
+            {factText}
+          </span>
+        ) : null}
+      </span>
+      <span
+        className={cn(
+          "font-mono text-2xs text-muted-foreground tabular-nums",
+          !compact && "shrink-0",
+        )}
+      >
+        {sibling.primary.id}
+      </span>
+    </>
+  );
+}
+
 export function FoldedSiblingLinks({
   siblings,
   queryTerms,
@@ -349,7 +386,6 @@ export function FoldedSiblingLinks({
   return (
     <>
       {siblings.map((sibling) => {
-        const factText = foldedSiblingFactText(sibling);
         const selected = sibling.primary.id === selectedId;
         return (
           <Link
@@ -365,23 +401,10 @@ export function FoldedSiblingLinks({
               selected ? "bg-accent/70" : "hover:bg-muted/60",
             )}
           >
-            <SearchResultMedia item={sibling.primary} />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-xs font-medium text-foreground">
-                <HighlightMatch
-                  text={sibling.primary.title}
-                  terms={queryTerms}
-                />
-              </span>
-              {factText ? (
-                <span className="block truncate text-2xs text-muted-foreground">
-                  {factText}
-                </span>
-              ) : null}
-            </span>
-            <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
-              {sibling.primary.id}
-            </span>
+            <FoldedSiblingRowContent
+              sibling={sibling}
+              queryTerms={queryTerms}
+            />
           </Link>
         );
       })}
@@ -426,11 +449,9 @@ export function useExpandedFamilies() {
       }),
     [],
   );
-  const collapseAll = useCallback(() => setExpanded(new Set()), []);
   return {
     isExpanded: (key: string) => expanded.has(key),
     toggle,
-    collapseAll,
   };
 }
 

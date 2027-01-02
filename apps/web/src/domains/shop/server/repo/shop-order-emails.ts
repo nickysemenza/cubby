@@ -100,28 +100,32 @@ const trackingKeysSchema = z.array(
 
 const orderKeysSchema = z.array(z.string());
 
-export function extractShopTrackingNumbers(rawPayload: unknown): string[] {
-  const parsed = fulfillmentEventsSchema.safeParse(rawPayload);
-  if (!parsed.success) return [];
+function normalizeTrackingKeys(
+  candidates: readonly (string | null | undefined)[],
+): string[] {
   const out = new Set<string>();
-  for (const event of parsed.data.fulfillment?.events ?? []) {
-    if (!event.tracking_number) continue;
-    const normalized = shipmentTrackingComparisonKey(event.tracking_number);
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    const normalized = shipmentTrackingComparisonKey(candidate);
     if (normalized.length >= 8) out.add(normalized);
   }
   return [...out];
 }
 
+export function extractShopTrackingNumbers(rawPayload: unknown): string[] {
+  const parsed = fulfillmentEventsSchema.safeParse(rawPayload);
+  if (!parsed.success) return [];
+  return normalizeTrackingKeys(
+    (parsed.data.fulfillment?.events ?? []).map(
+      (event) => event.tracking_number,
+    ),
+  );
+}
+
 function extractEmailTrackingNumbers(trackingKeys: unknown): string[] {
   const parsed = trackingKeysSchema.safeParse(trackingKeys);
   if (!parsed.success) return [];
-  const out = new Set<string>();
-  for (const key of parsed.data) {
-    if (!key.number) continue;
-    const normalized = shipmentTrackingComparisonKey(key.number);
-    if (normalized.length >= 8) out.add(normalized);
-  }
-  return [...out];
+  return normalizeTrackingKeys(parsed.data.map((key) => key.number));
 }
 
 /**

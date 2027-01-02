@@ -55,8 +55,6 @@ export type ParcelAccountHandle = Pick<
 >;
 
 export function parcelAccount(ledgerPartyId: string) {
-  // SAFETY: the stub's RPC methods return the ExternalAccountCoreRpc shapes;
-  // every argument and result is structured-cloneable plain data.
   return externalAccountStub("parcel", ledgerPartyId);
 }
 

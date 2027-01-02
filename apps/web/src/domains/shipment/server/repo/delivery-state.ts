@@ -83,6 +83,27 @@ function formatTwelveHour(hour24: number, minute: number): string {
   return `${hour12}:${String(minute).padStart(2, "0")} ${period}`;
 }
 
+export const deliveryStateFor = (
+  states: ReadonlyMap<string, ShipmentDeliveryState>,
+  id: string,
+) => states.get(id) ?? states.get(id.toLowerCase());
+
+export function formatEtaWindowLabel(
+  dayLabel: string,
+  bounds: ShipmentEstimateBounds | null | undefined,
+  window: string | null | undefined,
+  requireWindowForRange = false,
+): string | null {
+  if (
+    bounds &&
+    bounds.from !== bounds.until &&
+    (!requireWindowForRange || window)
+  ) {
+    return window ?? null;
+  }
+  return [dayLabel, window].filter(Boolean).join(" · ");
+}
+
 function parseClockMinutes(
   hourRaw: string,
   minuteRaw: string | undefined,
@@ -98,14 +119,6 @@ function parseClockMinutes(
     label: `${hour}:${String(minute).padStart(2, "0")} ${period}`,
     minutes: hour24 * 60 + minute,
   };
-}
-
-function normalizeClockToken(
-  hourRaw: string,
-  minuteRaw: string | undefined,
-  meridiemRaw: string,
-): string | null {
-  return parseClockMinutes(hourRaw, minuteRaw, meridiemRaw)?.label ?? null;
 }
 
 const CLOCK_PART = String.raw`(\d{1,2})(?::(\d{2}))?\s*([ap](?:\.?\s?m\.?)?)`;
@@ -140,7 +153,8 @@ function explicitEtaClock(raw: string): {
 
   const deadline = DEADLINE_CLOCK_PATTERN.exec(raw);
   if (!deadline) return null;
-  const clock = normalizeClockToken(deadline[2]!, deadline[3], deadline[4]!);
+  const clock =
+    parseClockMinutes(deadline[2]!, deadline[3], deadline[4]!)?.label ?? null;
   return clock
     ? {
         label: `${deadline[1]!.toLowerCase()} ${clock}`,
@@ -188,8 +202,7 @@ export function resolveDeliveryEstimate(
         etaDay &&
         /^\d{4}-\d{2}-\d{2}$/u.test(etaDay) &&
         clock?.startMinutes != null &&
-        clock.endMinutes != null &&
-        clock.startMinutes < clock.endMinutes
+        clock.endMinutes != null
       ) {
         const start = householdDateTime(etaDay, clock.startMinutes);
         const end = householdDateTime(etaDay, clock.endMinutes);
@@ -920,10 +933,8 @@ export async function resolveOrderShipmentTargetsFromStates(
   reached: { shipmentIds: string[]; shopOrderIds: string[] },
   states: ReadonlyMap<string, ShipmentDeliveryState>,
 ): Promise<OrderShipmentMatch> {
-  const stateFor = (id: string) =>
-    states.get(id) ?? states.get(id.toLowerCase());
   const open = reached.shipmentIds.flatMap((id) => {
-    const state = stateFor(id);
+    const state = deliveryStateFor(states, id);
     return state?.lifecycle === "active" ? [state] : [];
   });
   if (!open.length) return { kind: "none" };
@@ -956,7 +967,7 @@ export async function resolveOrderShipmentTargetsFromStates(
             ...new Set([
               ...(input.purchaseIds ?? []),
               ...reached.shipmentIds.flatMap((id) => {
-                const purchaseId = stateFor(id)?.purchaseId;
+                const purchaseId = deliveryStateFor(states, id)?.purchaseId;
                 return purchaseId ? [purchaseId] : [];
               }),
             ]),

@@ -141,13 +141,11 @@ export function shopPrintedOrderNumber(raw: ShopRecord): string | null {
   return null;
 }
 
-const lenientInfo = z.object({
-  id: identifier,
-  source: shopOrderSource,
-  label: z.string().nullish().catch(null),
-  status: z.string().nullish().catch(null),
-  delivery_status: z.string().nullish().catch(null),
-  payment_status: z.string().nullish().catch(null),
+const lenientInfo = info.omit({ totals: true }).extend({
+  label: info.shape.label.catch(null),
+  status: info.shape.status.catch(null),
+  delivery_status: info.shape.delivery_status.catch(null),
+  payment_status: info.shape.payment_status.catch(null),
   seller: z
     .object({
       name: z.string().nullish().catch(null),
@@ -157,11 +155,11 @@ const lenientInfo = z.object({
     })
     .nullish()
     .catch(null),
-  shopify_shop_id: identifier.nullish().catch(null),
-  shopify_order_id: identifier.nullish().catch(null),
-  placed_at: z.iso.datetime({ offset: true }).nullish().catch(null),
-  permalink_url: z.string().nullish().catch(null),
-  currency: z.string().nullish().catch(null),
+  shopify_shop_id: info.shape.shopify_shop_id.catch(null),
+  shopify_order_id: info.shape.shopify_order_id.catch(null),
+  placed_at: info.shape.placed_at.catch(null),
+  permalink_url: info.shape.permalink_url.catch(null),
+  currency: info.shape.currency.catch(null),
 });
 
 function buildShopOrderRow(

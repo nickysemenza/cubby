@@ -12,9 +12,8 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 
 /**
- * Shared inline PostgreSQL SQL builders replacing the 6 read-only `shipment_*`
- * SQL/PLpgSQL functions in `apps/web/tooling/db-ddl/shipment-identity-ddl.ts`
- * so runtime callers never invoke database-stored `shipment_*(` functions.
+ * Shared inline PostgreSQL SQL builders for the 6 read-only `shipment_*`
+ * helpers so runtime callers never invoke database-stored `shipment_*(` functions.
  *
  * Every helper preserves exact PostgreSQL 17 semantics (timezone conversion,
  * `22007`/`22008`-only invalid-datetime handling via `pg_input_error_info`,
@@ -43,10 +42,8 @@ const SOURCE_KIND_EMAIL_SQL = sql.raw("'email'");
  *
  * Uses PostgreSQL 16+ `pg_input_error_info(...)` inside nested `CASE`
  * expressions so ONLY `invalid_datetime_format` (`22007`) and
- * `datetime_field_overflow` (`22008`) evaluate to `NULL::date` (matching the
- * legacy `EXCEPTION WHEN invalid_datetime_format OR datetime_field_overflow`
- * block) while other errors such as `22009` (`invalid_time_zone_displacement_value`)
- * raise identically to legacy DDL.
+ * `datetime_field_overflow` (`22008`) evaluate to `NULL::date` while other
+ * errors such as `22009` (`invalid_time_zone_displacement_value`) still raise.
  */
 export function shipmentEventDaySql(eventExpr: SQLWrapper): SQL<string | null> {
   return sql<string | null>`(CASE

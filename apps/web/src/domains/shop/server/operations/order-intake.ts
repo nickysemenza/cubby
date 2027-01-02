@@ -273,7 +273,7 @@ async function healUnlinkedShopLines(
 
   const paired: Array<{
     expenseRow: (typeof principalExpenses)[number];
-    line: (typeof indexedLines)[number];
+    line: (typeof indexedLines)[number] & { sku: string };
   }> = [];
 
   // Require both a known cost and a strictly unique 1-to-1 `(normalizedTitle, minorCost)` match.
@@ -292,15 +292,16 @@ async function healUnlinkedShopLines(
     );
     for (const [key, expBucket] of Object.entries(expenseGroups)) {
       const lineBucket = lineGroups[key];
+      const line = lineBucket?.[0];
       if (
         expBucket.length === 1 &&
         lineBucket?.length === 1 &&
         !expBucket[0]!.productId &&
-        lineBucket[0]!.sku
+        line?.sku
       ) {
         paired.push({
           expenseRow: expBucket[0]!,
-          line: lineBucket[0]!,
+          line: { ...line, sku: line.sku },
         });
       }
     }
@@ -309,7 +310,7 @@ async function healUnlinkedShopLines(
 
   const owners = await loadVariantOwners(
     tx,
-    paired.map(({ line }) => line.sku!),
+    paired.map(({ line }) => line.sku),
   );
   const candidatesByLine = await prepareProductCandidates(
     tx,
@@ -319,7 +320,6 @@ async function healUnlinkedShopLines(
   let createdSource = false;
   const productLinks: Parameters<typeof updateExpenses>[1][number][] = [];
   for (const { expenseRow, line } of paired) {
-    if (!line.sku) continue;
     const owner = owners.get(line.sku);
     if (owner === null) continue;
     const candidates = candidatesByLine.get(line) ?? [];

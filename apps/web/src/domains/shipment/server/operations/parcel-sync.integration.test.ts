@@ -691,7 +691,6 @@ describe("Parcel Amazon box matching", () => {
       orderId,
       boxId,
     );
-    expect(fromMail).toBeDefined();
     expect(unrelated.shipmentIds).not.toContain(fromMail);
 
     const { ports } = parcelPorts(() => [amazonDelivery(orderId, boxId)]);

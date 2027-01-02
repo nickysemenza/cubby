@@ -192,19 +192,6 @@ function orderSearch(
   };
 }
 
-function searchInspectorVisible(hasQuery: boolean, mode: SearchMode) {
-  return hasQuery && (mode === "all" || mode === "related");
-}
-
-function searchInitiallyLoading(
-  hasQuery: boolean,
-  waiting: boolean,
-  data: unknown,
-  pending: boolean,
-) {
-  return hasQuery && (waiting || (data === undefined && pending));
-}
-
 function searchIncomplete(
   mode: SearchMode,
   related: { error: unknown; data?: { status: string } },
@@ -408,12 +395,9 @@ export function SearchPage({ query = "", type, selected }: SearchPageProps) {
     () => (hasQuery && !waitingForDraft ? (primary.data?.groups ?? []) : []),
     [hasQuery, waitingForDraft, primary.data],
   );
-  const isInitialLoading = searchInitiallyLoading(
-    hasQuery,
-    waitingForDraft,
-    primary.data,
-    primary.isPending,
-  );
+  const isInitialLoading =
+    hasQuery &&
+    (waitingForDraft || (primary.data === undefined && primary.isPending));
   const isRefreshing = hasQuery && !isInitialLoading && primary.isFetching;
   const queryTerms = useMemo(() => splitHighlightTerms(draft), [draft]);
 
@@ -427,7 +411,7 @@ export function SearchPage({ query = "", type, selected }: SearchPageProps) {
     draft.trim().length >= 3 &&
     (relatedDraft !== draft || related.isFetching);
 
-  const showInspector = searchInspectorVisible(hasQuery, mode);
+  const showInspector = hasQuery && (mode === "all" || mode === "related");
   const { inventoryCount, hasInventoryKinds } = inventoryFilterOptions(
     mode,
     primaryResults,
@@ -915,10 +899,13 @@ function SearchPageMainContent({
             onRetry={onRetryRelated}
           />
         ) : relatedData?.status === "unavailable" ? (
-          <RelatedStatusNotice
+          <SearchServiceNotice
             visible
+            title="Related matches"
             error={null}
-            data={relatedData}
+            status={relatedData.status}
+            reason={relatedData.reason}
+            detail={relatedData.detail}
             onRetry={onRetryRelated}
           />
         ) : relatedResults.length === 0 ? (
@@ -1097,7 +1084,6 @@ function SearchPageMainContent({
             onOpen={onOpen}
             isLoading={false}
             error={null}
-            onRetry={() => undefined}
             onPreview={onPreview}
             onPrefetch={onPrefetch}
             onPrefetchEnd={onPrefetchEnd}
@@ -1154,10 +1140,17 @@ function SearchPageMainContent({
           onRetry={media.refetchDocuments}
         />
       )}
-      <RelatedStatusNotice
+      <SearchServiceNotice
         visible={showRelatedStatus}
+        title="Related matches"
         error={relatedError}
-        data={relatedData}
+        status={relatedData?.status}
+        reason={
+          relatedData?.status === "unavailable" ? relatedData.reason : undefined
+        }
+        detail={
+          relatedData?.status === "unavailable" ? relatedData.detail : undefined
+        }
         onRetry={onRetryRelated}
       />
     </Stack>
@@ -1336,33 +1329,6 @@ function PhotoSearchSection({
   );
 }
 
-function RelatedStatusNotice({
-  visible,
-  error,
-  data,
-  onRetry,
-}: {
-  visible: boolean;
-  error: unknown;
-  data:
-    | { status: "ready" }
-    | { status: "unavailable"; reason?: string; detail?: string }
-    | undefined;
-  onRetry: () => void;
-}) {
-  return (
-    <SearchServiceNotice
-      visible={visible}
-      title="Related matches"
-      error={error}
-      status={data?.status}
-      reason={data?.status === "unavailable" ? data.reason : undefined}
-      detail={data?.status === "unavailable" ? data.detail : undefined}
-      onRetry={onRetry}
-    />
-  );
-}
-
 function SearchResults({
   data,
   queryTerms,
@@ -1387,7 +1353,7 @@ function SearchResults({
   isLoading: boolean;
   isRefreshing?: boolean;
   error: unknown;
-  onRetry: () => void;
+  onRetry?: () => void;
   onPreview: SearchPreviewHandler;
   onPrefetch: SearchPreviewHandler;
   onPrefetchEnd: SearchPreviewHandler;
@@ -1413,11 +1379,13 @@ function SearchResults({
   };
   const isExpanded = (group: SearchResultGroup) =>
     group === siblingFamily || families.isExpanded(group.key);
-  const feedback = getSearchResultsFeedback({
-    isLoading,
-    error,
-    resultCount: data.length,
-  });
+  const feedback: SearchResultsFeedbackState | null = isLoading
+    ? "loading"
+    : error
+      ? "error"
+      : data.length === 0
+        ? "empty"
+        : null;
   if (feedback) {
     return (
       <SearchResultsFeedback
@@ -1477,8 +1445,13 @@ function SearchResults({
   );
 }
 
-function SearchRow({
+function SearchResultRowShell({
   group,
+  matchHit,
+  regionId,
+  hasChildren,
+  subtitleParts,
+  linkedProductTitle,
   expanded,
   selectedId,
   queryTerms,
@@ -1489,8 +1462,14 @@ function SearchRow({
   onPrefetch,
   onPrefetchEnd,
   onToggle,
+  children,
 }: {
-  group: Extract<SearchResultGroup, { kind: "entity" }>;
+  group: SearchResultGroup;
+  matchHit: SearchResultGroup["primary"];
+  regionId: string;
+  hasChildren: boolean;
+  subtitleParts: readonly string[];
+  linkedProductTitle?: string;
   expanded: boolean;
   selectedId: string | undefined;
   queryTerms: readonly string[];
@@ -1501,23 +1480,13 @@ function SearchRow({
   onPrefetch: SearchPreviewHandler;
   onPrefetchEnd: SearchPreviewHandler;
   onToggle: () => void;
+  children?: ReactNode;
 }) {
   const item = group.primary;
   const selected = selectedId === item.id;
   const previewRow = { original: item };
-  const snippet = getSearchMatchSnippet(item, true);
-  const hasSiblings = searchGroupHasFoldedSiblings(group);
+  const snippet = getSearchMatchSnippet(matchHit, true);
   const foldLabel = foldedSiblingsLabel(group);
-  const regionId = `search-siblings-${item.id}`;
-  const rawContext = searchHitContext(item);
-  const formattedContext = rawContext
-    ? formatSearchContextText(rawContext)
-    : null;
-  const subtitleParts = [
-    entities[item.entityKind].label,
-    item.typeHint && formatSearchContextText(item.typeHint),
-    formattedContext,
-  ].filter((part): part is string => Boolean(part));
 
   return (
     <div className="border-b border-border last:border-b-0">
@@ -1537,7 +1506,7 @@ function SearchRow({
           className="absolute inset-0 z-0 cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
         />
         {reserveToggleSlot ? (
-          hasSiblings ? (
+          hasChildren ? (
             <ProductFamilyToggle
               group={group}
               expanded={expanded}
@@ -1578,7 +1547,7 @@ function SearchRow({
               </button>
             ) : null}
           </div>
-          <SearchMatchOrigin hit={item} />
+          <SearchMatchOrigin hit={matchHit} />
           <span className="block truncate text-xs text-muted-foreground">
             <HighlightMatch
               text={subtitleParts.join(" · ")}
@@ -1590,9 +1559,9 @@ function SearchRow({
               <MatchSnippet snippet={snippet} />
             </span>
           ) : null}
-          {group.linkedProduct ? (
+          {linkedProductTitle ? (
             <span className="block truncate text-2xs text-muted-foreground">
-              Linked to {group.linkedProduct.title}
+              Linked to {linkedProductTitle}
             </span>
           ) : null}
         </div>
@@ -1606,7 +1575,69 @@ function SearchRow({
           className="pointer-events-none relative z-10 hidden sm:inline"
         />
       </div>
-      {expanded && hasSiblings && group.foldedSiblings ? (
+      {expanded && hasChildren ? children : null}
+    </div>
+  );
+}
+
+function SearchRow({
+  group,
+  expanded,
+  selectedId,
+  queryTerms,
+  reserveToggleSlot,
+  onSelect,
+  onOpen,
+  onPreview,
+  onPrefetch,
+  onPrefetchEnd,
+  onToggle,
+}: {
+  group: Extract<SearchResultGroup, { kind: "entity" }>;
+  expanded: boolean;
+  selectedId: string | undefined;
+  queryTerms: readonly string[];
+  reserveToggleSlot: boolean;
+  onSelect: (id: string) => void;
+  onOpen: (id: string) => void;
+  onPreview: SearchPreviewHandler;
+  onPrefetch: SearchPreviewHandler;
+  onPrefetchEnd: SearchPreviewHandler;
+  onToggle: () => void;
+}) {
+  const item = group.primary;
+  const hasSiblings = searchGroupHasFoldedSiblings(group);
+  const regionId = `search-siblings-${item.id}`;
+  const rawContext = searchHitContext(item);
+  const formattedContext = rawContext
+    ? formatSearchContextText(rawContext)
+    : null;
+  const subtitleParts = [
+    entities[item.entityKind].label,
+    item.typeHint && formatSearchContextText(item.typeHint),
+    formattedContext,
+  ].filter((part): part is string => Boolean(part));
+
+  return (
+    <SearchResultRowShell
+      group={group}
+      matchHit={item}
+      regionId={regionId}
+      hasChildren={hasSiblings}
+      subtitleParts={subtitleParts}
+      linkedProductTitle={group.linkedProduct?.title}
+      expanded={expanded}
+      selectedId={selectedId}
+      queryTerms={queryTerms}
+      reserveToggleSlot={reserveToggleSlot}
+      onSelect={onSelect}
+      onOpen={onOpen}
+      onPreview={onPreview}
+      onPrefetch={onPrefetch}
+      onPrefetchEnd={onPrefetchEnd}
+      onToggle={onToggle}
+    >
+      {group.foldedSiblings ? (
         <ProductFamilyRegion id={regionId} group={group} className="border-t">
           <FoldedSiblingLinks
             siblings={group.foldedSiblings}
@@ -1617,7 +1648,7 @@ function SearchRow({
           />
         </ProductFamilyRegion>
       ) : null}
-    </div>
+    </SearchResultRowShell>
   );
 }
 
@@ -1753,112 +1784,46 @@ function ProductSearchRow({
   onPrefetchEnd: SearchPreviewHandler;
   onToggle: () => void;
 }) {
-  const previewRow = { original: group.primary };
-  const selected = selectedId === group.primary.id;
   const regionId = `search-family-${group.primary.id}`;
   const hasChildren = productFamilyHasChildren(group);
-  const foldLabel = foldedSiblingsLabel(group);
-  const snippet = getSearchMatchSnippet(group.bestMatch, true);
+  const rawContext = searchHitContext(group.primary);
+  const formattedContext = rawContext
+    ? formatSearchContextText(rawContext)
+    : null;
   const summaryParts = [
     entities.product.label,
     group.primary.typeHint && formatSearchContextText(group.primary.typeHint),
-    formatSearchContextText(searchHitContext(group.primary) ?? ""),
+    formattedContext,
     productFamilySummary(group),
   ].filter((part): part is string => Boolean(part));
 
   return (
-    <div className="border-b border-border last:border-b-0">
-      <div
-        data-search-result={group.primary.id}
-        className={cn(
-          "group relative flex items-center gap-3 px-2.5 py-2 transition-colors",
-          SEARCH_RESULT_SCROLL_MARGIN,
-          selected ? "bg-accent/70" : "hover:bg-muted/45",
-        )}
-      >
-        <button
-          type="button"
-          aria-label={`Inspect ${group.primary.title}`}
-          aria-pressed={selected}
-          onClick={() => onSelect(group.primary.id)}
-          className="absolute inset-0 z-0 cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
-        />
-        {reserveToggleSlot ? (
-          hasChildren ? (
-            <ProductFamilyToggle
-              group={group}
-              expanded={expanded}
-              regionId={regionId}
-              onToggle={onToggle}
-              className="relative z-10 size-7"
-            />
-          ) : (
-            <span
-              aria-hidden="true"
-              className="relative z-10 size-7 shrink-0"
-            />
-          )
-        ) : null}
-        <span className="pointer-events-none relative z-10 shrink-0">
-          <SearchResultMedia item={group.primary} variant="list" />
-        </span>
-        <div className="pointer-events-none relative z-10 min-w-0 flex-1">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <SearchResultTitleLink
-              item={group.primary}
-              previewRow={previewRow}
-              queryTerms={queryTerms}
-              onSelect={onSelect}
-              onOpen={onOpen}
-              onPrefetch={onPrefetch}
-              onPrefetchEnd={onPrefetchEnd}
-            />
-            {foldLabel ? (
-              <button
-                type="button"
-                aria-expanded={expanded}
-                aria-controls={regionId}
-                onClick={onToggle}
-                className="pointer-events-auto shrink-0 rounded-chip border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-2xs font-medium text-muted-foreground tabular-nums hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary"
-              >
-                {foldLabel}
-              </button>
-            ) : null}
-          </div>
-          <SearchMatchOrigin hit={group.bestMatch} />
-          <span className="block truncate text-xs text-muted-foreground">
-            <HighlightMatch
-              text={summaryParts.join(" · ")}
-              terms={queryTerms}
-            />
-          </span>
-          {snippet ? (
-            <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-              <MatchSnippet snippet={snippet} />
-            </span>
-          ) : null}
-        </div>
-        <PreviewButton onClick={() => onPreview(previewRow)} />
-        <SearchFacts
-          item={group.primary}
-          className="pointer-events-none relative z-10 hidden sm:block"
-        />
-        <SearchShortcode
-          item={group.primary}
-          className="pointer-events-none relative z-10 hidden sm:inline"
-        />
-      </div>
-      {expanded && hasChildren ? (
-        <ProductFamilyLinks
-          id={regionId}
-          group={group}
-          queryTerms={queryTerms}
-          selectedId={selectedId}
-          onSelect={onSelect}
-          onOpen={onOpen}
-        />
-      ) : null}
-    </div>
+    <SearchResultRowShell
+      group={group}
+      matchHit={group.bestMatch}
+      regionId={regionId}
+      hasChildren={hasChildren}
+      subtitleParts={summaryParts}
+      expanded={expanded}
+      selectedId={selectedId}
+      queryTerms={queryTerms}
+      reserveToggleSlot={reserveToggleSlot}
+      onSelect={onSelect}
+      onOpen={onOpen}
+      onPreview={onPreview}
+      onPrefetch={onPrefetch}
+      onPrefetchEnd={onPrefetchEnd}
+      onToggle={onToggle}
+    >
+      <ProductFamilyLinks
+        id={regionId}
+        group={group}
+        queryTerms={queryTerms}
+        selectedId={selectedId}
+        onSelect={onSelect}
+        onOpen={onOpen}
+      />
+    </SearchResultRowShell>
   );
 }
 
@@ -1936,20 +1901,6 @@ function DocumentSearchResults({
 
 type SearchResultsFeedbackState = "loading" | "error" | "empty";
 
-function getSearchResultsFeedback({
-  isLoading,
-  error,
-  resultCount,
-}: {
-  isLoading: boolean;
-  error: unknown;
-  resultCount: number;
-}): SearchResultsFeedbackState | null {
-  if (isLoading) return "loading";
-  if (error) return "error";
-  return resultCount === 0 ? "empty" : null;
-}
-
 function SearchResultsFeedback({
   state,
   error,
@@ -1958,7 +1909,7 @@ function SearchResultsFeedback({
 }: {
   state: SearchResultsFeedbackState;
   error?: unknown;
-  onRetry: () => void;
+  onRetry?: () => void;
   emptyHint?: string;
 }) {
   if (state === "loading") {

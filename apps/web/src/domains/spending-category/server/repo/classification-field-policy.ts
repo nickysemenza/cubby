@@ -208,15 +208,11 @@ export function assertClassificationPolicies(
           : Object.entries(declaration.byValue).find(
               ([value]) => value === String(classifier),
             )?.[1]) ?? declaration.otherwise;
-      if (status === "not_allowed" && value !== null && value !== undefined) {
-        if (!("refusal" in declaration) || !declaration.refusal)
-          throw new Error(`Missing classification refusal for ${id}`);
-        throw createAppError(
-          "CLASSIFICATION_POLICY_REFUSED",
-          declaration.refusal,
-        );
-      }
-      if (status === "required" && (value === null || value === undefined)) {
+      const hasValue = value !== null && value !== undefined;
+      if (
+        (status === "not_allowed" && hasValue) ||
+        (status === "required" && !hasValue)
+      ) {
         if (!("refusal" in declaration) || !declaration.refusal)
           throw new Error(`Missing classification refusal for ${id}`);
         throw createAppError(

@@ -422,6 +422,23 @@ async function captureExists(
   return existing !== undefined;
 }
 
+async function activeMemberLedgerPartyIds(
+  db: Database,
+  actorUserId: string,
+): Promise<string[]> {
+  const rows = await getDb(db)
+    .select({ id: ledgerParty.id })
+    .from(ledgerParty)
+    .where(
+      and(
+        eq(ledgerParty.userId, actorUserId),
+        eq(ledgerParty.kind, "member"),
+        notDeleted(ledgerParty),
+      ),
+    );
+  return rows.map((row) => row.id);
+}
+
 /**
  * Before a writer takes `cubby:money`: read a new Email capture's original,
  * extract its evidence and upload it to R2 without any lock, so the locked
@@ -446,19 +463,10 @@ export async function prepareSourceCapture(
     .where(and(eq(email.id, emailId), notDeleted(email)))
     .limit(1);
   if (!message?.orderMailId) return;
-  const parties = await getDb(db)
-    .select({ id: ledgerParty.id })
-    .from(ledgerParty)
-    .where(
-      and(
-        eq(ledgerParty.userId, actor.userId),
-        eq(ledgerParty.kind, "member"),
-        notDeleted(ledgerParty),
-      ),
-    );
-  if (!parties.length) return;
+  const ledgerPartyIds = await activeMemberLedgerPartyIds(db, actor.userId);
+  if (!ledgerPartyIds.length) return;
   const [identity] = await readRetainedMailIdentity(db, {
-    ledgerPartyIds: parties.map((row) => row.id),
+    ledgerPartyIds,
     orderMailIds: [message.orderMailId],
   });
   if (
@@ -620,22 +628,13 @@ export async function retainSourceCapture(
       return constraintViolation(
         "Shipment Email requires a retained original.",
       );
-    const parties = await getDb(db)
-      .select({ id: ledgerParty.id })
-      .from(ledgerParty)
-      .where(
-        and(
-          eq(ledgerParty.userId, actor.userId),
-          eq(ledgerParty.kind, "member"),
-          notDeleted(ledgerParty),
-        ),
-      );
+    const ledgerPartyIds = await activeMemberLedgerPartyIds(db, actor.userId);
     // Identity only: the original's content is an R2 read, needed just to
     // create a capture that was not prepared before the lock.
     const [original] = await readRetainedMailIdentity(
       db,
       {
-        ledgerPartyIds: parties.map((row) => row.id),
+        ledgerPartyIds,
         orderMailIds: [message.orderMailId],
       },
       "share",

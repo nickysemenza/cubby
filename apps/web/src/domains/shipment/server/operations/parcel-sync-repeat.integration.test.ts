@@ -1306,11 +1306,14 @@ describe("Repeated Parcel polls", () => {
     const newest = world.now;
     world.now = new Date(newest.getTime() - 5 * 60_000);
     await runParcelSync(ctx.db, "burst", {}, world.ports);
-    for (const row of await getDb(ctx.db).select().from(shipmentObservation))
-      expect(row.lastSeenAt).toEqual(newest);
-    for (const row of await getDb(ctx.db)
+    const observations = await getDb(ctx.db).select().from(shipmentObservation);
+    expect(observations.length).toBeGreaterThan(0);
+    for (const row of observations) expect(row.lastSeenAt).toEqual(newest);
+    const observationCaptures = await getDb(ctx.db)
       .select()
-      .from(shipmentObservationCapture))
+      .from(shipmentObservationCapture);
+    expect(observationCaptures.length).toBeGreaterThan(0);
+    for (const row of observationCaptures)
       expect(row.lastSeenAt).toEqual(newest);
     expect(await getDb(ctx.db).$count(shipmentSourceCapture)).toBe(3);
   });

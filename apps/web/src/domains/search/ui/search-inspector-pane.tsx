@@ -6,7 +6,7 @@ import { cn } from "cn";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
-  foldedSiblingFactText,
+  FoldedSiblingRowContent,
   productFamilyChildren,
   productFamilyHasPlacements,
   type ProductSearchGroup,
@@ -78,9 +78,7 @@ export function SearchInspectorPane({
 
   const family = useProductFamilyDetails(
     activeProduct,
-    activeProduct !== null &&
-      productFamilyHasPlacements(activeProduct) &&
-      dwellKey === activeProduct.key,
+    activeProduct !== null && dwellKey === activeProduct.key,
   );
 
   const activeKeyRef = useRef<string | null>(activeKey);
@@ -272,32 +270,16 @@ export function SearchInspectorPane({
               {group.foldedSiblings.length})
             </div>
             <div className="space-y-1">
-              {group.foldedSiblings.map((sibling) => {
-                const factText = foldedSiblingFactText(sibling);
-                return (
-                  <button
-                    key={sibling.primary.id}
-                    type="button"
-                    onClick={() => onSelect(sibling.primary)}
-                    className="flex w-full items-center gap-2 rounded-sm border border-border/80 bg-background/70 px-2.5 py-1.5 text-left text-xs hover:bg-accent"
-                  >
-                    <SearchResultMedia item={sibling.primary} />
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate font-medium text-foreground">
-                        {sibling.primary.title}
-                      </div>
-                      {factText ? (
-                        <div className="truncate text-2xs text-muted-foreground">
-                          {factText}
-                        </div>
-                      ) : null}
-                    </div>
-                    <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-                      {sibling.primary.id}
-                    </span>
-                  </button>
-                );
-              })}
+              {group.foldedSiblings.map((sibling) => (
+                <button
+                  key={sibling.primary.id}
+                  type="button"
+                  onClick={() => onSelect(sibling.primary)}
+                  className="flex w-full items-center gap-2 rounded-sm border border-border/80 bg-background/70 px-2.5 py-1.5 text-left text-xs hover:bg-accent"
+                >
+                  <FoldedSiblingRowContent sibling={sibling} compact />
+                </button>
+              ))}
             </div>
           </div>
         ) : null}

@@ -42,11 +42,10 @@ const SHIPMENT_INCOMING_PURPOSE_SQL = sqlEnumConstant(
   "incoming",
 );
 
-const smsKinds = [
+export const SMS_KINDS_IN_SQL = sqlStringListLiteral([
   "sms_export",
   "sms_message",
-] satisfies ShipmentEvidenceSource["kind"][];
-const SMS_KINDS_IN_SQL = sqlStringListLiteral(smsKinds);
+] satisfies ShipmentEvidenceSource["kind"][]);
 const GENERIC_SENDER_ADDRESSES_IN_SQL = sqlStringListLiteral([
   ...GENERIC_SENDER_ADDRESSES,
 ]);

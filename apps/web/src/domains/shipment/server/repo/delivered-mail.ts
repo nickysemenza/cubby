@@ -18,6 +18,7 @@ import {
 } from "~/domains/mail/server/repo/retained-mail";
 import { mailReadContent } from "~/domains/purchase-import/server/repo/gmail/read-content";
 import {
+  deliveryStateFor,
   loadShipmentDeliveryStates,
   orderShipmentIds,
   orderShipmentIdsBatch,
@@ -233,11 +234,6 @@ const deliveredTargetKey = (item: PendingDeliveredOrderMail) =>
 
 const mailAndPartyKey = (orderMailId: string, ledgerPartyId: string) =>
   `${orderMailId.toLowerCase()}:${ledgerPartyId.toLowerCase()}`;
-
-const deliveryStateFor = (
-  states: ReadonlyMap<string, ShipmentDeliveryState>,
-  id: string,
-) => states.get(id) ?? states.get(id.toLowerCase());
 
 /**
  * Batch-preflights a page of pending `delivered` order Emails in constant O(1)

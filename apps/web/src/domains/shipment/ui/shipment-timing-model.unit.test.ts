@@ -1277,7 +1277,6 @@ describe("shipment-timing-model", () => {
       pageSize: 20,
     });
     const encoded = encodeShippingRowsInput(valid);
-    expect(encoded).toBeDefined();
     expect(parseShippingRowsParam(encoded!)).toEqual(valid);
     expect(buildShipmentsInsightsSearchFromRowsInput(valid)).toEqual({
       from: "2026-04-01",

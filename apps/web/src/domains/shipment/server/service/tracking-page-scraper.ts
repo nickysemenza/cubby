@@ -375,6 +375,38 @@ function trackingExcerpt(text: string, limit: number) {
   return text.slice(0, end);
 }
 
+function extractMarkupRead(
+  document: WebFetchDocument,
+  today: string,
+): JudgedPageRead | null {
+  if (document.format !== "html") return null;
+  const markup = readMarkupParcels(document.body, today);
+  return markup.parcels.length
+    ? {
+        kind: "json_ld",
+        parcels: markup.parcels,
+        content: JSON.stringify(markup.rawParcels),
+      }
+    : null;
+}
+
+function extractPageTextRead(
+  markdown: string,
+  expectedNumbers: readonly string[],
+  today: string,
+  trackingless: boolean,
+): JudgedPageRead | null {
+  const parsed = parseTrackingPageText(
+    markdown,
+    expectedNumbers,
+    today,
+    trackingless,
+  );
+  return parsed
+    ? { kind: "page_text", parcels: parsed, content: markdown }
+    : null;
+}
+
 /**
  * The gateway's semantic check for a tracking page: JSON-LD parcels or a known
  * status layout accept it; a sign-in form or a missing-order notice ends the
@@ -398,18 +430,8 @@ function judgeTrackingPage(
         reason: "shows a sign-in form",
       },
     };
-  if (html) {
-    const markup = readMarkupParcels(document.body, today);
-    if (markup.parcels.length)
-      return {
-        verdict: { accepted: true },
-        read: {
-          kind: "json_ld",
-          parcels: markup.parcels,
-          content: JSON.stringify(markup.rawParcels),
-        },
-      };
-  }
+  const markupRead = extractMarkupRead(document, today);
+  if (markupRead) return { verdict: { accepted: true }, read: markupRead };
   const head = document.markdown.slice(0, 4000);
   if (NOT_FOUND.test(head))
     return {
@@ -430,17 +452,13 @@ function judgeTrackingPage(
       },
     };
   const markdown = trackingExcerpt(document.markdown, MAX_MARKDOWN_CHARS);
-  const parsed = parseTrackingPageText(
+  const textRead = extractPageTextRead(
     markdown,
     expectedNumbers,
     today,
     trackingless,
   );
-  if (parsed)
-    return {
-      verdict: { accepted: true },
-      read: { kind: "page_text", parcels: parsed, content: markdown },
-    };
+  if (textRead) return { verdict: { accepted: true }, read: textRead };
   const shell = html
     ? detectJsShellOrChallenge(document.markdown, document.body)
     : null;
@@ -587,30 +605,28 @@ export async function readTrackingPage(
   if (cached) {
     markdown = cached.content;
   } else {
-    if (page.format === "html") {
-      const markup = readMarkupParcels(page.body, input.today);
-      if (markup.parcels.length)
-        return {
-          outcome: "read",
-          via: "json_ld",
-          parcels: markup.parcels,
-          content: JSON.stringify(markup.rawParcels),
-          finalUrl: page.finalUrl,
-        };
-    }
+    const markupRead = extractMarkupRead(page, input.today);
+    if (markupRead)
+      return {
+        outcome: "read",
+        via: markupRead.kind,
+        parcels: markupRead.parcels,
+        content: markupRead.content,
+        finalUrl: page.finalUrl,
+      };
     markdown = trackingExcerpt(page.markdown, MAX_MARKDOWN_CHARS);
-    const parsed = parseTrackingPageText(
+    const textRead = extractPageTextRead(
       markdown,
       input.expectedNumbers,
       input.today,
       input.trackingless,
     );
-    if (parsed)
+    if (textRead)
       return {
         outcome: "read",
-        via: "page_text",
-        parcels: parsed,
-        content: markdown,
+        via: textRead.kind,
+        parcels: textRead.parcels,
+        content: textRead.content,
         finalUrl: page.finalUrl,
       };
   }

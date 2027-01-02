@@ -194,9 +194,11 @@ export function redactTrackingUrl(href: string): string {
     (_match, token: string) => `/orders/…${token.slice(-4)}`,
   );
   // Click wrappers encode the whole target, including secrets, in the path.
-  if (isClickWrapper(href)) url.search = "";
+  // Check before clearing `url.search` because branded SendGrid detection reads `upn`.
+  const clickWrapper = isClickWrapper(url);
+  if (clickWrapper) url.search = "";
   if (url.hostname === "tracking.route.com") url.pathname = "/…";
-  if (isClickWrapper(href))
+  if (clickWrapper)
     url.pathname =
       url.pathname.length > 24 ? `${url.pathname.slice(0, 16)}…` : url.pathname;
   return url.toString();

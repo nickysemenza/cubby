@@ -36,7 +36,6 @@ export const USPS_NUMBER = USPS_TRACKING_NUMBER_PATTERN;
 export const trackingIdentityNumber = shipmentTrackingIdentityNumber;
 
 const USPS_INTERNATIONAL = USPS_INTERNATIONAL_TRACKING_PATTERN;
-// OnTrac prints C or D followed by 14 digits.
 const ONTRAC_NUMBER = ONTRAC_TRACKING_NUMBER_PATTERN;
 export const TRACKING_TOKEN = new RegExp(
   "^[" +

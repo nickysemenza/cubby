@@ -127,10 +127,10 @@ const makeCapture = (
   shipments,
 });
 
-describe("Wave 2 shipment identity correctness and lock ordering (#5255)", () => {
+describe("shipment identity correctness and lock ordering", () => {
   const ctx = withTestDb();
 
-  it("preserves multi-carrier evidence regardless of UUID order, matches pre-#5255 oracle, and stays live on date/merge updates", async () => {
+  it("preserves multi-carrier evidence regardless of UUID order, matches full-scan oracle, and stays live on date/merge updates", async () => {
     const q = getDb(ctx.db);
 
     // Fixed UUID order: A < B < C, plus D that merges into A.
@@ -391,7 +391,7 @@ describe("Wave 2 shipment identity correctness and lock ordering (#5255)", () =>
     });
 
     // Helper comparing live ShipmentTrackingKey-narrowed shipmentIdentityCandidatesSql
-    // against the exact pre-#5255 full-scan oracle SQL.
+    // against the full-scan oracle SQL.
     const assertParity = async (
       refs: { trackingNumber: string; carrier: string | null }[],
       first: string | null,
@@ -540,7 +540,7 @@ describe("Wave 2 shipment identity correctness and lock ordering (#5255)", () =>
     expect(mergedHit[0]?.carrier_conflict).toBe(false);
 
     // 6. Deferred app-owned identity validation rejects a duplicate overlapping Shipment on carrier A
-    //    when existing Shipment 1 holds A+B (the exact #5255 baseline repro that used to escape!).
+    //    when existing Shipment 1 holds A+B.
     await expect(
       withTransactionDatabase(ctx.db, async (txDb) => {
         const tq = getDb(txDb);
@@ -958,22 +958,14 @@ describe("Wave 2 shipment identity correctness and lock ordering (#5255)", () =>
     if (!ship1 || !obs1) throw new Error("Missing seeded shipment/observation");
 
     await withRawPg(ctx.databaseUrl, async (observer) => {
-      let resolveTx1Pid!: (pid: number) => void;
-      let resolveTx2Pid!: (pid: number) => void;
-      let markTx1Updated!: () => void;
-      let releaseTx1!: () => void;
-      const tx1PidP = new Promise<number>((resolve) => {
-        resolveTx1Pid = resolve;
-      });
-      const tx2PidP = new Promise<number>((resolve) => {
-        resolveTx2Pid = resolve;
-      });
-      const tx1UpdatedP = new Promise<void>((resolve) => {
-        markTx1Updated = resolve;
-      });
-      const tx1GateP = new Promise<void>((resolve) => {
-        releaseTx1 = resolve;
-      });
+      const { promise: tx1PidP, resolve: resolveTx1Pid } =
+        Promise.withResolvers<number>();
+      const { promise: tx2PidP, resolve: resolveTx2Pid } =
+        Promise.withResolvers<number>();
+      const { promise: tx1UpdatedP, resolve: markTx1Updated } =
+        Promise.withResolvers<void>();
+      const { promise: tx1GateP, resolve: releaseTx1 } =
+        Promise.withResolvers<void>();
 
       const tx1Promise = withTransaction(ctx.db, async (tx) => {
         const pidRes = await tx.execute<{ pid: number }>(
