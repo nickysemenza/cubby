@@ -148,9 +148,11 @@ package struct FoodEditUndoSection: View {
     private func pendingRecalculationNotice(_ recalculation: FoodEditUndoRecalculation) -> some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
-                Text((recalculation.message.valueIfPresent ?? nil) ?? "Edit undone · Nutrition update pending")
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(CubbyTokens.warning)
+                Text(
+                    (recalculation.message.valueIfPresent ?? nil) ?? "Edit undone · Nutrition update pending"
+                )
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(CubbyTokens.warning)
                 Spacer(minLength: CubbyTokens.Space.sm)
                 Button(isMutating ? "Retrying…" : "Retry update") {
                     Task { await runRetry() }

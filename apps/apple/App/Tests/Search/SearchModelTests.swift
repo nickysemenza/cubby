@@ -229,27 +229,37 @@ struct SearchModelTests {
         #expect(inventory.hits.map(\.id) == ["INV-2D20"])
     }
 
-    nonisolated private static let couplingLeaderDest: [String: Any] = [
-        "id": "PRD-2D01", "entityKind": "product", "title": "Alder 1/2 in Coupling",
-        "subtitle": "Alder", "typeHint": "Pipe fittings", "imageUrl": NSNull(), "facts": [],
-    ]
+    nonisolated private static var couplingLeaderDest: [String: Any] {
+        [
+            "id": "PRD-2D01", "entityKind": "product", "title": "Alder 1/2 in Coupling",
+            "subtitle": "Alder", "typeHint": "Pipe fittings", "imageUrl": NSNull(), "facts": [],
+        ]
+    }
 
-    nonisolated private static let couplingLeaderHit: [String: Any] = [
-        "id": "PRD-2D01", "entityKind": "product", "title": "Alder 1/2 in Coupling",
-        "subtitle": "Alder", "typeHint": "Pipe fittings", "imageUrl": NSNull(), "matchKind": "text",
-        "matchField": "title", "matchReason": "Title", "matchTerms": ["coupling"], "facts": [],
-    ]
+    nonisolated private static var couplingLeaderHit: [String: Any] {
+        [
+            "id": "PRD-2D01", "entityKind": "product", "title": "Alder 1/2 in Coupling",
+            "subtitle": "Alder", "typeHint": "Pipe fittings", "imageUrl": NSNull(),
+            "matchKind": "text", "matchField": "title", "matchReason": "Title",
+            "matchTerms": ["coupling"], "facts": [],
+        ]
+    }
 
-    nonisolated private static let couplingSiblingDest: [String: Any] = [
-        "id": "PRD-2D02", "entityKind": "product", "title": "Alder 3/4 in Coupling",
-        "subtitle": "Alder", "typeHint": "Pipe fittings", "imageUrl": NSNull(), "facts": [],
-    ]
+    nonisolated private static var couplingSiblingDest: [String: Any] {
+        [
+            "id": "PRD-2D02", "entityKind": "product", "title": "Alder 3/4 in Coupling",
+            "subtitle": "Alder", "typeHint": "Pipe fittings", "imageUrl": NSNull(), "facts": [],
+        ]
+    }
 
-    nonisolated private static let couplingSiblingHit: [String: Any] = [
-        "id": "PRD-2D02", "entityKind": "product", "title": "Alder 3/4 in Coupling",
-        "subtitle": "Alder", "typeHint": "Pipe fittings", "imageUrl": NSNull(), "matchKind": "text",
-        "matchField": "title", "matchReason": "Title", "matchTerms": ["coupling"], "facts": [],
-    ]
+    nonisolated private static var couplingSiblingHit: [String: Any] {
+        [
+            "id": "PRD-2D02", "entityKind": "product", "title": "Alder 3/4 in Coupling",
+            "subtitle": "Alder", "typeHint": "Pipe fittings", "imageUrl": NSNull(),
+            "matchKind": "text", "matchField": "title", "matchReason": "Title",
+            "matchTerms": ["coupling"], "facts": [],
+        ]
+    }
 
     nonisolated private static func groupedSearchPayload(
         groups: [[String: Any]],

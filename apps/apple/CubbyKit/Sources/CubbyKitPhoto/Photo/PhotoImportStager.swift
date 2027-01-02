@@ -1020,7 +1020,9 @@ public actor PhotoImportCommitTransaction {
                 else {
                     throw PhotoImportCommitFailure.commitInvariant(imageIDs)
                 }
-                let associations = detail.associations.filter { $0.entityKind.rawValue == route.target.rawValue }
+                let associations = detail.associations.filter {
+                    $0.entityKind.rawValue == route.target.rawValue
+                }
                 // An already-active image may carry an older association of the same type; without
                 // a known created id that cannot prove this commit won.
                 if entry.item.staged.reusedExisting {
@@ -1039,7 +1041,9 @@ public actor PhotoImportCommitTransaction {
                 else {
                     throw PhotoImportCommitFailure.commitInvariant(imageIDs)
                 }
-                let associations = detail.associations.filter { $0.entityKind.rawValue == route.target.rawValue }
+                let associations = detail.associations.filter {
+                    $0.entityKind.rawValue == route.target.rawValue
+                }
                 guard detail.status == .uploaded, associations.contains(where: { $0.entityId == candidateID })
                 else { throw PhotoImportCommitFailure.commitInvariant(imageIDs) }
             }

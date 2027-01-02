@@ -207,7 +207,9 @@ struct ReportChoiceAnswersTests {
         let evidence = try #require(resolution["distinctFrom"]?.arrayValue)
         #expect(evidence.map { $0.objectValue?["productId"]?.stringValue } == ["PRD-7Q2W", "PRD-9X3Z"])
         #expect(
-            evidence.map { $0.objectValue?["url"]?.stringValue } == ["https://example.com/a", "https://example.com/b"])
+            evidence.map { $0.objectValue?["url"]?.stringValue } == [
+                "https://example.com/a", "https://example.com/b",
+            ])
         #expect(evidence.map { $0.objectValue?["quote"]?.stringValue } == ["Family size", "Unscented"])
         // A line with no exact-name candidate still sends a bare new decision.
         #expect(lines[1]["resolution"]?.objectValue?.keys.sorted() == ["kind"])

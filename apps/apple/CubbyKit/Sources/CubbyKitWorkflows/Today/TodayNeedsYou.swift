@@ -117,42 +117,54 @@ extension NeedsYouQuestionWire {
                 clusterCount: q.clusterCount, primaryRef: q.primaryRef,
                 aiSuggestion: q.aiSuggestion, urgency: q.urgency, missingFact: q.missingFact,
                 anomaly: q.anomaly,
-                actions: q.actions.map { Self.action(id: $0.id, kind: $0.kind.rawValue, label: $0.label, standing: $0.standing) })
+                actions: q.actions.map {
+                    Self.action(id: $0.id, kind: $0.kind.rawValue, label: $0.label, standing: $0.standing)
+                })
         case .duplicateOrConflict(let q):
             Common(
                 id: q.id, prompt: q.prompt, reason: q.reason, clusterKey: q.clusterKey,
                 clusterCount: q.clusterCount, primaryRef: q.primaryRef,
                 aiSuggestion: q.aiSuggestion, urgency: q.urgency, missingFact: q.missingFact,
                 anomaly: q.anomaly,
-                actions: q.actions.map { Self.action(id: $0.id, kind: $0.kind.rawValue, label: $0.label, standing: $0.standing) })
+                actions: q.actions.map {
+                    Self.action(id: $0.id, kind: $0.kind.rawValue, label: $0.label, standing: $0.standing)
+                })
         case .ambiguousPurchaser(let q):
             Common(
                 id: q.id, prompt: q.prompt, reason: q.reason, clusterKey: q.clusterKey,
                 clusterCount: q.clusterCount, primaryRef: q.primaryRef,
                 aiSuggestion: q.aiSuggestion, urgency: q.urgency, missingFact: q.missingFact,
                 anomaly: q.anomaly,
-                actions: q.actions.map { Self.action(id: $0.id, kind: $0.kind.rawValue, label: $0.label, standing: $0.standing) })
+                actions: q.actions.map {
+                    Self.action(id: $0.id, kind: $0.kind.rawValue, label: $0.label, standing: $0.standing)
+                })
         case .triageDecision(let q):
             Common(
                 id: q.id, prompt: q.prompt, reason: q.reason, clusterKey: q.clusterKey,
                 clusterCount: q.clusterCount, primaryRef: q.primaryRef,
                 aiSuggestion: q.aiSuggestion, urgency: q.urgency, missingFact: q.missingFact,
                 anomaly: q.anomaly,
-                actions: q.actions.map { Self.action(id: $0.id, kind: $0.kind.rawValue, label: $0.label, standing: $0.standing) })
+                actions: q.actions.map {
+                    Self.action(id: $0.id, kind: $0.kind.rawValue, label: $0.label, standing: $0.standing)
+                })
         case .worldAnomaly(let q):
             Common(
                 id: q.id, prompt: q.prompt, reason: q.reason, clusterKey: q.clusterKey,
                 clusterCount: q.clusterCount, primaryRef: q.primaryRef,
                 aiSuggestion: q.aiSuggestion, urgency: q.urgency, missingFact: q.missingFact,
                 anomaly: q.anomaly,
-                actions: q.actions.map { Self.action(id: $0.id, kind: $0.kind.rawValue, label: $0.label, standing: $0.standing) })
+                actions: q.actions.map {
+                    Self.action(id: $0.id, kind: $0.kind.rawValue, label: $0.label, standing: $0.standing)
+                })
         case .vendorSender(let q):
             Common(
                 id: q.id, prompt: q.prompt, reason: q.reason, clusterKey: q.clusterKey,
                 clusterCount: q.clusterCount, primaryRef: q.primaryRef,
                 aiSuggestion: q.aiSuggestion, urgency: q.urgency, missingFact: q.missingFact,
                 anomaly: q.anomaly,
-                actions: q.actions.map { Self.action(id: $0.id, kind: $0.kind.rawValue, label: $0.label, standing: $0.standing) })
+                actions: q.actions.map {
+                    Self.action(id: $0.id, kind: $0.kind.rawValue, label: $0.label, standing: $0.standing)
+                })
         case .unrecognized: nil
         }
     }

@@ -2215,7 +2215,7 @@ struct SimilarRecordsCard: View {
 }
 
 private struct SquarePhotoTile: View {
-    let photo: DetailHeroMedia.Photo
+    let photo: PhotoAttachment
     let renderedWidth: CGFloat
 
     var body: some View {

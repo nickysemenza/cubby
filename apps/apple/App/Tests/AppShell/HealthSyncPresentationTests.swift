@@ -213,15 +213,18 @@ struct HealthSyncPresentationTests {
         let decoded = try JSONDecoder.cubby().decode(HealthStatus.self, from: Data(json.utf8))
 
         // Evaluated 10s after report: syncing, not stale, retry is still in the future.
-        let fresh = HealthArchiveSummary(
-            status: decoded, live: nil, now: reportedAt.addingTimeInterval(10))
-        #expect(fresh.statusBadge.text == "Syncing")
-        #expect(fresh.attentionSummary?.contains("retrying at ") == true)
+        let freshNow = reportedAt.addingTimeInterval(10)
+        let fresh = HealthArchiveSummary(status: decoded, live: nil, now: freshNow)
+        #expect(fresh.statusBadge(now: freshNow).text == "Syncing")
+        #expect(fresh.attentionSummary(now: freshNow)?.contains("retrying at ") == true)
 
         // Evaluated 10 minutes after report: stale run and retry timestamp has passed.
-        let stale = HealthArchiveSummary(
-            status: decoded, live: nil, now: reportedAt.addingTimeInterval(600))
-        #expect(stale.statusBadge.text == "Waiting for iPhone")
-        #expect(stale.attentionSummary?.contains("retrying at ") == false)
+        let staleNow = reportedAt.addingTimeInterval(600)
+        let stale = HealthArchiveSummary(status: decoded, live: nil, now: staleNow)
+        #expect(stale.statusBadge(now: staleNow).text == "Waiting for iPhone")
+        #expect(stale.attentionSummary(now: staleNow)?.contains("retrying at ") == false)
+        // A cached summary also drops the expired retry time and marks the run stale as time advances.
+        #expect(fresh.statusBadge(now: staleNow).text == "Waiting for iPhone")
+        #expect(fresh.attentionSummary(now: staleNow)?.contains("retrying at ") == false)
     }
 }

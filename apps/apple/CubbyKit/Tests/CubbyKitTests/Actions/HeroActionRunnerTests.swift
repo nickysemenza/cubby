@@ -24,7 +24,7 @@ enum ActionRunnerTestHarness {
         HeroActionRunner(client: try Fixtures.client(session: session))
     }
 
-    static func capture<T: AnyObject>(
+    static func capture<T>(
         on stub: StubURLProtocol<T>.Type,
         _ respond: @escaping @Sendable (URLRequest) -> (Int, Data)
     ) -> Recorder {

@@ -206,7 +206,7 @@ struct HealthArchiveView: View {
     @ViewBuilder private func overviewSection(status: HealthStatus, summary: HealthArchiveSummary)
         -> some View
     {
-        let badge = summary.statusBadge
+        let badge = summary.statusBadge()
         Section {
             LabeledContent {
                 StatusPill(text: badge.text, tone: badge.tone, symbol: badge.icon)
@@ -473,7 +473,7 @@ private struct HealthSyncStatusBlock: View {
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if let attention = summary.attentionSummary {
+                if let attention = summary.attentionSummary(now: context.date) {
                     Text(attention)
                         .font(.caption)
                         .foregroundStyle(

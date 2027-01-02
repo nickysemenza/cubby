@@ -701,31 +701,32 @@ private struct PhotoAttachReview {
             )
         }
         let matches = remaining.map(\.match)
-        let checks: [(
-            keyPath: KeyPath<PhotoAttachMatch, PhotoAttachMatch.Evidence?>,
-            sameBytes: String,
-            sameAsset: String,
-            similar: String
-        )] = [
-            (
-                \.onTarget,
-                "This record already has an attachment with identical bytes.",
-                "The same Photos asset was used in an import for an attachment on this record.",
-                "An attachment on this record looks similar to a selected photo."
-            ),
-            (
-                \.elsewhere,
-                "A photo with identical bytes is attached to another record.",
-                "A photo from the same Photos asset is attached to another record.",
-                "A photo attached to another record looks similar to a selected photo."
-            ),
-            (
-                \.withoutOwner,
-                "An image in Cubby with identical bytes has no known record link.",
-                "An image from the same Photos asset in Cubby has no known record link.",
-                "An image in Cubby with no known record link looks similar to a selected photo."
-            ),
-        ]
+        let checks:
+            [(
+                keyPath: KeyPath<PhotoAttachMatch, PhotoAttachMatch.Evidence?>,
+                sameBytes: String,
+                sameAsset: String,
+                similar: String
+            )] = [
+                (
+                    \.onTarget,
+                    "This record already has an attachment with identical bytes.",
+                    "The same Photos asset was used in an import for an attachment on this record.",
+                    "An attachment on this record looks similar to a selected photo."
+                ),
+                (
+                    \.elsewhere,
+                    "A photo with identical bytes is attached to another record.",
+                    "A photo from the same Photos asset is attached to another record.",
+                    "A photo attached to another record looks similar to a selected photo."
+                ),
+                (
+                    \.withoutOwner,
+                    "An image in Cubby with identical bytes has no known record link.",
+                    "An image from the same Photos asset in Cubby has no known record link.",
+                    "An image in Cubby with no known record link looks similar to a selected photo."
+                ),
+            ]
         for check in checks {
             let evidence = matches.map { $0[keyPath: check.keyPath] }
             if evidence.contains(.sameBytes) { notes.append(check.sameBytes) }

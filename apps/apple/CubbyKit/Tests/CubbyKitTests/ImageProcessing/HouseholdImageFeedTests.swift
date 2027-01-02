@@ -36,7 +36,8 @@ struct HouseholdImageFeedTests {
                 #"""
                 {"type":"ring","revision":"r2","previous":"r1",
                 "changes":{"imageStatus":["IMG-A"],"imagePicture":["IMG-B"]}}
-                """#)).images
+                """#)
+        ).images
         #expect(images == ImageChanges(status: ["IMG-A"], pictures: ["IMG-B"]))
         #expect(images?.concerns("IMG-A") == true)
         #expect(images?.concerns("IMG-C") == false)
@@ -45,7 +46,8 @@ struct HouseholdImageFeedTests {
                 #"""
                 {"type":"ring","revision":"r3","previous":"r2",
                 "changes":{"expense":["EXP-A"],"meal":null}}
-                """#)).images
+                """#)
+        ).images
         #expect(other == nil)
     }
 
@@ -57,7 +59,8 @@ struct HouseholdImageFeedTests {
                 #"""
                 {"type":"ring","revision":"r2","previous":"r1",
                 "changes":{"imagePicture":null}}
-                """#)).images
+                """#)
+        ).images
         #expect(images == ImageChanges(status: [], pictures: nil))
     }
 
@@ -73,13 +76,17 @@ struct HouseholdImageFeedTests {
         #expect(skipped.revision == "r3")
 
         var reconnected = try cursor(at: "r1")
-        #expect(reconnected.receiveHousehold(try frame(#"{"type":"greeting","revision":"r9"}"#)).images == .unknown)
+        #expect(
+            reconnected.receiveHousehold(try frame(#"{"type":"greeting","revision":"r9"}"#)).images
+                == .unknown)
     }
 
     @Test("A reconnect that missed nothing changes nothing")
     func quietReconnect() throws {
         var cursor = try cursor(at: "r1")
-        #expect(cursor.receiveHousehold(try frame(#"{"type":"greeting","revision":"r1","changes":{}}"#)).images == nil)
+        #expect(
+            cursor.receiveHousehold(try frame(#"{"type":"greeting","revision":"r1","changes":{}}"#)).images
+                == nil)
     }
 
     @Test("Merging keeps every name, and any image wins over names")

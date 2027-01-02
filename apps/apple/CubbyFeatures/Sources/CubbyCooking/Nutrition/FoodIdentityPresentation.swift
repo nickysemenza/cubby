@@ -87,7 +87,8 @@ enum FoodIdentityPresentation {
             servingWeight.map { "1 serving = \(ValueFormat.amount(unit: "g", value: $0))" },
             brand, usda?["description"]?.stringValue, usda?["dataTypeLabel"]?.stringValue,
             kcal.map { value in
-                ["\(ValueFormat.count(value.rounded())) kcal", basis].compactMap { $0 }.joined(separator: " · ")
+                ["\(ValueFormat.count(value.rounded())) kcal", basis].compactMap { $0 }.joined(
+                    separator: " · ")
             },
         ].compactMap { $0 }.filter { !$0.isEmpty }
         return .init(

@@ -199,7 +199,8 @@ struct PhotoMealShelfTests {
                 "draftOnly": [draft],
             ])
 
-        #expect(PhotoMealShelfModel.strongStoredImageID(for: "mixed", in: membership) == ImageCode("IMG-REAL"))
+        #expect(
+            PhotoMealShelfModel.strongStoredImageID(for: "mixed", in: membership) == ImageCode("IMG-REAL"))
         #expect(PhotoMealShelfModel.strongStoredImageID(for: "draftOnly", in: membership) == nil)
     }
 

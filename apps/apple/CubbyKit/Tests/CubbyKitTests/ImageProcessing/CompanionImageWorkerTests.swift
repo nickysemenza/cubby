@@ -147,7 +147,8 @@ struct CompanionImageWorkerTests {
     @Test func aDrainPullsUntilEmptyAndDeliversEveryResult() async throws {
         let store = try outbox()
         let transport = QueuedCompanionTransport(commands: [
-            try describeCommand(), try describeCommand(attempt: "00000000-0000-4000-8000-000000000003"),
+            try Self.describeCommand(),
+            try Self.describeCommand(attempt: "00000000-0000-4000-8000-000000000003"),
         ])
         let worker = CompanionImageWorker(
             baseURL: Self.unreachable, credentials: try credentials(bearer: "tok"),
@@ -165,8 +166,8 @@ struct CompanionImageWorkerTests {
     @Test func acknowledgedResultDoesNotReportLostLeaseWhileAnotherIsPending() async throws {
         let store = try outbox()
         for command in [
-            try describeCommand(),
-            try describeCommand(
+            try Self.describeCommand(),
+            try Self.describeCommand(
                 job: "00000000-0000-4000-8000-000000000003",
                 attempt: "00000000-0000-4000-8000-000000000004"),
         ] {
@@ -220,7 +221,7 @@ struct CompanionImageWorkerTests {
     /// A renewal already sent can answer after the result was acknowledged. Its refusal is stale.
     @Test func acknowledgedResultIgnoresAnInFlightRenewalRefusal() async throws {
         let store = try outbox()
-        let result = try Self.failedResult(try describeCommand())
+        let result = try Self.failedResult(try Self.describeCommand())
         try await store.record(result, for: result.jobId)
         let completion = Gate()
         let heartbeat = Gate()
@@ -264,8 +265,8 @@ struct CompanionImageWorkerTests {
         let execution = Gate(open: true)
         let transport = QueuedCompanionTransport(
             commands: [
-                try describeCommand(),
-                try describeCommand(
+                try Self.describeCommand(),
+                try Self.describeCommand(
                     job: "00000000-0000-4000-8000-000000000003",
                     attempt: "00000000-0000-4000-8000-000000000004"),
             ], completionGate: completion)
@@ -301,9 +302,9 @@ struct CompanionImageWorkerTests {
         let activity = ActivityRecorder()
         let execution = Gate()
         let transport = QueuedCompanionTransport(commands: [
-            try describeCommand(),
-            try describeCommand(attempt: "00000000-0000-4000-8000-000000000003"),
-            try describeCommand(attempt: "00000000-0000-4000-8000-000000000004"),
+            try Self.describeCommand(),
+            try Self.describeCommand(attempt: "00000000-0000-4000-8000-000000000003"),
+            try Self.describeCommand(attempt: "00000000-0000-4000-8000-000000000004"),
         ])
         let worker = CompanionImageWorker(
             baseURL: Self.unreachable, credentials: try credentials(bearer: "tok"),
@@ -330,7 +331,7 @@ struct CompanionImageWorkerTests {
         await worker.drainIdle()
         // Restart the same worker with another command; the old completion count cannot leak.
         await worker.start()
-        await worker.startCommand(try describeCommand())
+        await worker.startCommand(try Self.describeCommand())
         await execution.arrivals(4)
         #expect(activity.activity?.queueProgress?.id != firstSession)
         #expect(activity.activity?.queueProgress?.completedCount == 0)
@@ -344,7 +345,8 @@ struct CompanionImageWorkerTests {
     @Test func pullsOnlyIntoAFreeSlotAndAWiderPoolPullsAtOnce() async throws {
         let execution = Gate()
         let transport = QueuedCompanionTransport(commands: [
-            try describeCommand(), try describeCommand(attempt: "00000000-0000-4000-8000-000000000003"),
+            try Self.describeCommand(),
+            try Self.describeCommand(attempt: "00000000-0000-4000-8000-000000000003"),
         ])
         let worker = CompanionImageWorker(
             baseURL: Self.unreachable, credentials: try credentials(bearer: "tok"),
@@ -374,7 +376,7 @@ struct CompanionImageWorkerTests {
         let description = Gate()
         let first = try ImageProcessingCommand.syntheticLift(1)
         let transport = QueuedCompanionTransport(commands: [
-            first, try .syntheticLift(2), try describeCommand(),
+            first, try .syntheticLift(2), try Self.describeCommand(),
         ])
         let worker = CompanionImageWorker(
             baseURL: Self.unreachable, credentials: try credentials(bearer: "tok"),
@@ -410,7 +412,8 @@ struct CompanionImageWorkerTests {
         let pullGate = Gate()
         let transport = QueuedCompanionTransport(
             commands: [
-                try describeCommand(), try describeCommand(attempt: "00000000-0000-4000-8000-000000000003"),
+                try Self.describeCommand(),
+                try Self.describeCommand(attempt: "00000000-0000-4000-8000-000000000003"),
             ], pullGate: pullGate)
         let executions = ExecutionCounter()
         let worker = CompanionImageWorker(
@@ -437,7 +440,7 @@ struct CompanionImageWorkerTests {
     @Test func quittingDuringAPullReleasesItsClaimBeforeReturning() async throws {
         let pullGate = Gate()
         let stopped = Gate()
-        let transport = QueuedCompanionTransport(commands: [try describeCommand()], pullGate: pullGate)
+        let transport = QueuedCompanionTransport(commands: [try Self.describeCommand()], pullGate: pullGate)
         let worker = CompanionImageWorker(
             baseURL: Self.unreachable, credentials: try credentials(bearer: "tok"),
             deviceID: UUID(), deviceName: "Test phone", foreground: true,
@@ -460,7 +463,8 @@ struct CompanionImageWorkerTests {
     /// Regression: a drain whose delivery failed went idle, and with no more work no ring arrived,
     /// so the recorded result stayed pending and `companion --once` never settled.
     @Test func aFailedDeliveryIsRetriedWithoutAnotherRing() async throws {
-        let transport = QueuedCompanionTransport(commands: [try describeCommand()], failingCompletions: 1)
+        let transport = QueuedCompanionTransport(
+            commands: [try Self.describeCommand()], failingCompletions: 1)
         let worker = CompanionImageWorker(
             baseURL: Self.unreachable, credentials: try credentials(bearer: "tok"),
             deviceID: UUID(), deviceName: "Test phone", foreground: true,
@@ -557,7 +561,7 @@ struct CompanionImageWorkerTests {
                 try await store.record(result, for: key)
             })
         await worker.start()
-        await worker.startCommand(try describeCommand())
+        await worker.startCommand(try Self.describeCommand())
         await execution.arrivals(1)
         #expect(
             try await worker.drainState()
@@ -572,7 +576,7 @@ struct CompanionImageWorkerTests {
 
         // A concurrent replay must not prune the heartbeat transferred to the unfinished write.
         let replay = try Self.failedResult(
-            try describeCommand(
+            try Self.describeCommand(
                 job: "00000000-0000-4000-8000-000000000003",
                 attempt: "00000000-0000-4000-8000-000000000004"))
         try await store.record(replay, for: "synthetic-replay")
@@ -604,7 +608,7 @@ struct CompanionImageWorkerTests {
             outbox: try outbox(), transport: QueuedCompanionTransport(commands: [], delivers: false),
             execute: { try await deterministicExecutions.run($0) })
         #expect(try await deterministicWorker.pauseAcceptingIfSettled() == true)
-        #expect(await deterministicWorker.startCommand(try describeCommand()) == .notStarted)
+        #expect(await deterministicWorker.startCommand(try Self.describeCommand()) == .notStarted)
         await deterministicWorker.commandsIdle()
         #expect(await deterministicExecutions.count == 0)
         #expect(try await deterministicWorker.drainState().outstandingCommands == 0)
@@ -617,7 +621,7 @@ struct CompanionImageWorkerTests {
                 deviceID: UUID(), deviceName: "Test phone", foreground: true, isParticipating: false,
                 outbox: try outbox(), transport: QueuedCompanionTransport(commands: [], delivers: false),
                 execute: { try await executions.run($0) })
-            let command = try describeCommand()
+            let command = try Self.describeCommand()
             async let settled = worker.pauseAcceptingIfSettled()
             async let started = worker.startCommand(command)
             let wasSettled = try await settled
@@ -641,7 +645,7 @@ struct CompanionImageWorkerTests {
                 try? await gate.pass()
                 return try Self.failedResult(command)
             })
-        await worker.startCommand(try describeCommand())
+        await worker.startCommand(try Self.describeCommand())
         await gate.arrivals(1)
         #expect(try await worker.pauseAcceptingIfSettled() == false)
         gate.release()
@@ -659,7 +663,7 @@ struct CompanionImageWorkerTests {
             outbox: try outbox(), transport: QueuedCompanionTransport(commands: [], delivers: false),
             execute: { try await executions.run($0) })
         await worker.stopAccepting()
-        await worker.startCommand(try describeCommand())
+        await worker.startCommand(try Self.describeCommand())
         #expect(try await worker.pauseAcceptingIfSettled())
         await worker.commandsIdle()
         #expect(await executions.count == 0)
@@ -672,7 +676,7 @@ struct CompanionImageWorkerTests {
     @Test func stoppingReleasesARunningCommandWithoutDeliveringIt() async throws {
         let execution = Gate()
         let store = try outbox()
-        let transport = QueuedCompanionTransport(commands: [try describeCommand()])
+        let transport = QueuedCompanionTransport(commands: [try Self.describeCommand()])
         let worker = CompanionImageWorker(
             baseURL: Self.unreachable, credentials: try credentials(bearer: "tok"),
             deviceID: UUID(), deviceName: "Test phone", foreground: true,
@@ -698,11 +702,11 @@ struct CompanionImageWorkerTests {
     @Test func anUndeliverableResultIsSetAsideAndPullingContinues() async throws {
         let store = try outbox()
         let stuckJob = "00000000-0000-4000-8000-0000000000aa"
-        let stuck = try Self.failedResult(try describeCommand(job: stuckJob))
+        let stuck = try Self.failedResult(try Self.describeCommand(job: stuckJob))
         try await store.record(stuck, for: "\(stuckJob):stuck")
         let activity = ActivityRecorder()
         let transport = QueuedCompanionTransport(
-            commands: [try describeCommand()], undeliverableJobs: [stuckJob])
+            commands: [try Self.describeCommand()], undeliverableJobs: [stuckJob])
         let worker = CompanionImageWorker(
             baseURL: Self.unreachable, credentials: try credentials(bearer: "tok"),
             deviceID: UUID(), deviceName: "Test phone", foreground: true,
@@ -755,7 +759,7 @@ struct CompanionImageWorkerTests {
         let execution = Gate()
         let store = try outbox()
         let transport = QueuedCompanionTransport(
-            commands: [try describeCommand()], renewal: .refused(reason: "lease_lost"))
+            commands: [try Self.describeCommand()], renewal: .refused(reason: "lease_lost"))
         let worker = CompanionImageWorker(
             baseURL: Self.unreachable, credentials: try credentials(bearer: "tok"),
             deviceID: UUID(), deviceName: "Test phone", foreground: true,
@@ -837,7 +841,7 @@ struct CompanionImageWorkerTests {
             from: Data(
                 #"{"kind":"future_kind","jobId":"00000000-0000-4000-8000-0000000000bb","attemptId":"00000000-0000-4000-8000-0000000000bc","deadline":"2099-01-01T00:00:00Z"}"#
                     .utf8))
-        let transport = QueuedCompanionTransport(commands: [unsupported, try describeCommand()])
+        let transport = QueuedCompanionTransport(commands: [unsupported, try Self.describeCommand()])
         let worker = CompanionImageWorker(
             baseURL: Self.unreachable, credentials: try credentials(bearer: "tok"),
             deviceID: UUID(), deviceName: "Test phone", foreground: true,

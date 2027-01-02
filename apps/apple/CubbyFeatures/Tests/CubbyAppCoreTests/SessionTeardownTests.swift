@@ -396,7 +396,7 @@ struct SessionTeardownTests {
 
         first.defaults.set(PhotoAnalysisWindow.all.rawValue, forKey: "photoAnalysisWindow")
         first.defaults.set(true, forKey: "photoAnalysisPaused")
-        second.defaults.set(PhotoAnalysisWindow.last90Days.rawValue, forKey: "photoAnalysisWindow")
+        second.defaults.set(PhotoAnalysisWindow.last12Months.rawValue, forKey: "photoAnalysisWindow")
         second.defaults.set(false, forKey: "photoAnalysisPaused")
 
         let firstModel = first.model()
@@ -404,7 +404,7 @@ struct SessionTeardownTests {
 
         #expect(firstModel.persistedAnalysisWindow == .all)
         #expect(firstModel.persistedAnalysisPaused)
-        #expect(secondModel.persistedAnalysisWindow == .last90Days)
+        #expect(secondModel.persistedAnalysisWindow == .last12Months)
         #expect(!secondModel.persistedAnalysisPaused)
     }
 }

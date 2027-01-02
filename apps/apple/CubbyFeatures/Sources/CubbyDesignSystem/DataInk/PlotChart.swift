@@ -91,8 +91,7 @@ package struct PlotChart: View {
             switch mode {
             case .bar, .stackedBar: bars
             case .area: areas
-            case .line: lines(frame.parts)
-            case .donut: break
+            case .line, .donut: lines(frame.parts)
             }
             // Parts never hold a rollup, so every mode draws it once, over them.
             lines(frame.lanes.filter { $0.role == .rollup })

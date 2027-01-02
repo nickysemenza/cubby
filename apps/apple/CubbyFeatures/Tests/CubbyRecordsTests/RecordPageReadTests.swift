@@ -829,9 +829,9 @@ struct RecordPageReadTests {
         #expect(projectExpenses.headingCountText == "2")
 
         // Non-additive relation-derived currency column (`product.expenseTotal`) never shows a total.
-        let locationSections = RelationSectionModel.pageSections(
-            of: EntityCatalog[.location], recordID: "LOC-1", client: client)
-        let products = try #require(locationSections.first(where: { $0.target.key == .product }))
+        let ingredientSections = RelationSectionModel.pageSections(
+            of: EntityCatalog[.ingredient], recordID: "ING-1", client: client)
+        let products = try #require(ingredientSections.first(where: { $0.target.key == .product }))
         await products.list.loadInitial()
         #expect(products.moneyTotal == nil)
         #expect(products.headingCountText == "2")

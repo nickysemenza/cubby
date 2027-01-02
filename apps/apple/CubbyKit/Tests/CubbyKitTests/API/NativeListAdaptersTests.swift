@@ -201,7 +201,8 @@ struct NativeListAdaptersTests {
     }()
 
     nonisolated private static func pagePayload(_ items: [JSONValue]) -> Data {
-        ListPageTestFixture.encode(items: items, pageIndex: 0, pageSize: 20, total: items.count, hasNextPage: false)
+        ListPageTestFixture.encode(
+            items: items, pageIndex: 0, pageSize: 20, total: items.count, hasNextPage: false)
     }
 
     nonisolated private static func cookbook(_ id: String, _ name: String) -> [String: JSONValue] {

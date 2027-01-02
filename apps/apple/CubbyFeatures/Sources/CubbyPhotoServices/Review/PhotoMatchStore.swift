@@ -656,11 +656,15 @@ package final class PhotoMatchStore {
                 uniqueKeysWithValues: pendingQueries.prefix(32).map { ($0.key, $0.value) })
             let published = await registerBatch(additions, reviewCandidates: [:], queued: true)
             if generation == token {
-                for id in published.keys where pendingQueries[id] == additions[id] {
+                for (id, query) in additions
+                where pendingQueries[id] == query
+                    && (published[id] != nil || queries[id] != query)
+                {
                     pendingQueries[id] = nil
                 }
                 registrationTask = nil
-                if !published.isEmpty {
+                // Without an index, `refresh` restarts the queue.
+                if hasIndex, !Task.isCancelled {
                     schedulePendingRegistrations()
                 }
             }

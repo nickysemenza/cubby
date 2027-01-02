@@ -70,7 +70,7 @@ extension PhotoPickerMode {
         return referenceDate(parsing: raw, calendar: calendar)
     }
 
-    package static func parseISO8601(_ raw: String) -> Date? {
+    package nonisolated static func parseISO8601(_ raw: String) -> Date? {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         if let date = formatter.date(from: raw) { return date }
